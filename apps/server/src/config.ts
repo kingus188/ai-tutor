@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const configSchema = z.object({
   PORT: z.coerce.number().int().positive().default(8787),
+  // 默认只监听本机：浏览器经 Next 或 Nginx 转发访问后端，不直接暴露到外网
+  HOST: z.string().default("127.0.0.1"),
   LLM_API_KEY: z.string().min(1, "缺少 LLM_API_KEY"),
   LLM_BASE_URL: z.url().default("https://dashscope.aliyuncs.com/compatible-mode/v1"),
   LLM_MODEL: z.string().min(1).default("qwen3-vl-plus"),

@@ -12,7 +12,7 @@ npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 
 其他命令都在根目录执行：`npm test`、`npm run typecheck`、`npm run build`。
 
-生产环境：后端运行 `npm run build && npm start -w @ai-tutor/server`，前端用 `API_ORIGIN` 环境变量指定后端地址。
+部署：`npm run package` 生成发布包（只含编译好的 JS），部署步骤见 [docs/deploy.md](docs/deploy.md)。
 
 手机测试：同一局域网下访问 `http://<电脑IP>:3000`。拍照用的是系统拍照控件（`<input type="file" capture>`），普通 HTTP 下也能直接调起相机，不需要 HTTPS。手机打不开时，检查 Mac 防火墙是否允许 node 接受传入连接。
 

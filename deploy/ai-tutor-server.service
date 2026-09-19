@@ -1,0 +1,20 @@
+# 后端服务。复制到 /etc/systemd/system/ 后：systemctl enable --now ai-tutor-server
+[Unit]
+Description=AI 学习辅导 - 后端
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aitutor
+WorkingDirectory=/opt/ai-tutor/current
+# 配置放在版本目录之外，升级时不会被覆盖
+EnvironmentFile=/opt/ai-tutor/.env
+# node 路径以服务器上 `which node` 的结果为准
+ExecStart=/usr/bin/node server/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
