@@ -1,0 +1,11 @@
+{
+  "name": "ai-tutor",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @ai-tutor/server & npm run dev -w @ai-tutor/web & wait",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}
