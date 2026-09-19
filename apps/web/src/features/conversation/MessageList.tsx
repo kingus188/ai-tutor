@@ -1,9 +1,11 @@
 import { Markdown } from "@/shared/ui/Markdown";
 import type { Entry } from "./entries";
+import { WaitingBubble } from "./WaitingBubble";
 
 interface MessageListProps {
   entries: Entry[];
   onRetake: () => void;
+  onCancelSolving: () => void;
 }
 
 function TeacherRow({ children }: { children: React.ReactNode }) {
@@ -15,7 +17,7 @@ function TeacherRow({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function MessageList({ entries, onRetake }: MessageListProps) {
+export function MessageList({ entries, onRetake, onCancelSolving }: MessageListProps) {
   const hasProblem = entries.some((e) => e.kind === "problem");
 
   return (
@@ -50,8 +52,10 @@ export function MessageList({ entries, onRetake }: MessageListProps) {
                 <div className="bubble teacher">
                   {e.text ? (
                     <Markdown text={e.text} />
+                  ) : hasProblem ? (
+                    <WaitingBubble stage="replying" />
                   ) : (
-                    <span className="typing">{hasProblem ? "思考中" : "正在看题"}</span>
+                    <WaitingBubble stage="solving" onCancel={onCancelSolving} />
                   )}
                 </div>
               </TeacherRow>

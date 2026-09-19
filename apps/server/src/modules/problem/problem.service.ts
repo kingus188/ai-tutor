@@ -15,7 +15,8 @@ interface ProblemServiceDeps {
 export type ProblemInput = { image: string } | { text: string };
 
 export interface ProblemService {
-  solve(input: ProblemInput): Promise<SolveProblemResponse>;
+  // signal：学生取消或断开连接时中断模型调用，不再继续消耗费用
+  solve(input: ProblemInput, signal?: AbortSignal): Promise<SolveProblemResponse>;
   openSolution(token: string): Solution;
 }
 
@@ -23,7 +24,7 @@ export interface ProblemService {
 // 解答目前加密放在客户端；接入数据库后改为保存到 problems 表，token 换成题目 id。
 export function createProblemService({ model, sealer }: ProblemServiceDeps): ProblemService {
   return {
-    async solve(input) {
+    async solve(input, signal) {
       const content: UserContent =
         "image" in input
           ? [imagePart(input.image), { type: "text", text: SOLVE_PROMPT }]
@@ -31,8 +32,9 @@ export function createProblemService({ model, sealer }: ProblemServiceDeps): Pro
 
       let text: string;
       try {
-        ({ text } = await generateText({ model, messages: [{ role: "user", content }] }));
+        ({ text } = await generateText({ model, messages: [{ role: "user", content }], abortSignal: signal }));
       } catch (err) {
+        if (signal?.aborted) throw new AppError(400, "REQUEST_CANCELLED", "已取消");
         console.error("problem solve: llm call failed", err);
         throw new AppError(502, "LLM_UNAVAILABLE", "AI 服务暂时不可用，请稍后再试");
       }

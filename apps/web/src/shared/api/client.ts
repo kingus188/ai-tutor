@@ -11,14 +11,17 @@ async function errorMessage(res: Response): Promise<string> {
   return body?.error?.message ?? `服务暂时连不上，请稍后再试（${res.status}）`;
 }
 
-async function postJson(path: string, body: unknown): Promise<Response> {
+async function postJson(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   try {
     return await fetch(`${API_PREFIX}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal,
     });
-  } catch {
+  } catch (err) {
+    // 主动取消时原样抛出，调用方据此区分“取消”和“网络故障”
+    if (signal?.aborted) throw err;
     throw new Error("网络连接失败，请检查网络后重试");
   }
 }
@@ -26,8 +29,8 @@ async function postJson(path: string, body: unknown): Promise<Response> {
 // 拍照或打字，二选一
 export type ProblemInput = { image: string } | { text: string };
 
-export async function solveProblem(input: ProblemInput): Promise<SolveProblemResponse> {
-  const res = await postJson("/problems", input);
+export async function solveProblem(input: ProblemInput, signal?: AbortSignal): Promise<SolveProblemResponse> {
+  const res = await postJson("/problems", input, signal);
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }

@@ -348,3 +348,7 @@ input[type="file"] { display: none; }
 
 /* 按钮看起来小，但点击区域扩大到 44px */
 .draft-remove::after { content: ""; position: absolute; inset: -8px; }
+
+/* 等待中的提示：阶段文字 + 已等待秒数 + 取消 */
+.waiting { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.waiting-elapsed { color: var(--muted); font-size: 12px; }

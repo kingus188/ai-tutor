@@ -18,8 +18,12 @@ interface Conversation {
   askProblem: (input: ProblemInput) => Promise<void>;
   // 针对当前题目回复老师。返回是否成功
   reply: (message: ChatMessage) => Promise<boolean>;
+  // 放弃正在识别的题目（复杂图形题可能要一两分钟）
+  cancelSolving: () => void;
   reset: () => void;
 }
+
+const CANCELLED_NOTICE = "已取消。可以重新拍一张更清楚的照片，或者直接打字输入题目。";
 
 // ponytail: 对话只存在内存里，刷新即丢失。做账号和错题本时改为服务端保存会话。
 export function useConversation(): Conversation {
@@ -27,6 +31,7 @@ export function useConversation(): Conversation {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const nextId = useRef(0);
+  const solveAbort = useRef<AbortController | null>(null);
 
   const problemEntry = entries.find((e) => e.kind === "problem");
   const problem = problemEntry?.kind === "problem" ? problemEntry.problem : null;
@@ -64,13 +69,19 @@ export function useConversation(): Conversation {
       { kind: "assistant", text: "", pending: true },
     );
 
+    const abort = new AbortController();
+    solveAbort.current = abort;
     let solved: SolveProblemResponse;
     try {
-      solved = await solveProblem(input);
+      solved = await solveProblem(input, abort.signal);
     } catch (err) {
-      replace(pendingId, { kind: "notice", text: err instanceof Error ? err.message : "没能识别出题目，请重试" });
+      let message = CANCELLED_NOTICE;
+      if (!abort.signal.aborted) message = err instanceof Error ? err.message : "没能识别出题目，请重试";
+      replace(pendingId, { kind: "notice", text: message });
       setBusy(false);
       return;
+    } finally {
+      solveAbort.current = null;
     }
 
     replace(pendingId, { kind: "problem", problem: solved });
@@ -106,10 +117,14 @@ export function useConversation(): Conversation {
     }
   }
 
+  function cancelSolving() {
+    solveAbort.current?.abort();
+  }
+
   function reset() {
     setEntries([]);
     setError("");
   }
 
-  return { entries, problem, busy, error, askProblem, reply, reset };
+  return { entries, problem, busy, error, askProblem, reply, cancelSolving, reset };
 }

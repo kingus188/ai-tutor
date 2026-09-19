@@ -8,7 +8,7 @@ import { Welcome } from "./Welcome";
 
 // 整个应用就是一个对话：没有内容时显示欢迎区，提问后在同一页展开对话
 export function ConversationPage() {
-  const { entries, problem, busy, error, askProblem, reply, reset } = useConversation();
+  const { entries, problem, busy, error, askProblem, reply, cancelSolving, reset } = useConversation();
   const [imageError, setImageError] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
   const started = entries.length > 0;
@@ -33,7 +33,7 @@ export function ConversationPage() {
 
       <main className="app-body">
         {started ? (
-          <MessageList entries={entries} onRetake={reset} />
+          <MessageList entries={entries} onRetake={reset} onCancelSolving={cancelSolving} />
         ) : (
           <Welcome busy={busy} onAsk={askProblem} onImageError={setImageError} />
         )}

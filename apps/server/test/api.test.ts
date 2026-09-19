@@ -28,7 +28,9 @@ interface SetupOptions {
 // 用 AI SDK 自带的 mock 模型代替真实模型，记录每次调用收到的 prompt
 function setup({ solveText = SOLVED, failSolve = false, failStream = false }: SetupOptions = {}) {
   const model = new MockLanguageModelV4({
-    doGenerate: async () => {
+    doGenerate: async ({ abortSignal }) => {
+      // 和真实接口一样：请求被中断时 fetch 会抛错
+      abortSignal?.throwIfAborted();
       if (failSolve) throw new Error("upstream down");
       return {
         content: [{ type: "text", text: solveText }],
@@ -174,4 +176,19 @@ test("模型连不上时，引导对话在开始流式响应之前返回 502", a
   const res = await post("/tutoring/chat", { token, messages: [{ role: "user", content: "hi" }] });
   assert.equal(res.status, 502);
   assert.equal((await res.json()).error.code, "LLM_UNAVAILABLE");
+});
+
+test("学生取消后，识别请求中断模型调用", async () => {
+  const { model } = setup();
+  const app = createApp({ model, sealer: createSealer("test-secret-0123456789") });
+  const controller = new AbortController();
+  controller.abort();
+  const res = await app.request(`${API_PREFIX}/problems`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "解方程 x/2+3=7" }),
+    signal: controller.signal,
+  });
+  assert.equal((await res.json()).error.code, "REQUEST_CANCELLED");
+  assert.equal(model.doGenerateCalls.at(-1)?.abortSignal?.aborted, true, "模型调用收到了中断信号");
 });
