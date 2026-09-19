@@ -30,8 +30,11 @@ packages/
 
 ## 当前流程（MVP）
 
-1. `POST /api/v1/problems`：图片或文字（二选一）→ 多模态模型一次完成识别和解题 → 返回学科、题目，以及用 AES-GCM 加密的标准解答 `token`。
-2. `POST /api/v1/tutoring/chat`：`token` + 对话记录 → 服务端解密出标准解答并放进 system prompt → 流式返回老师的回复。
+1. `POST /api/v1/problems/recognize`：图片或文字（二选一）→ 只识别题目和学科，尽快返回给前端显示。
+2. `POST /api/v1/problems/solve`：识别出的题目（拍照时附原图，图形条件以原图为准）→ 解题 → 返回用 AES-GCM 加密的标准解答 `token`。
+3. `POST /api/v1/tutoring/chat`：`token` + 对话记录 → 服务端解密出标准解答并放进 system prompt → 流式返回老师的回复。
+
+识别和解题拆成两次调用，是为了让学生先看到题目：复杂图形题识别约 20 秒，解题可能一分钟以上。代价是总耗时比一次调用略长（简单题约多 2 秒）。两个接口都接收请求的取消信号，学生取消或换题时会中断模型调用。
 
 服务端现在不保存任何数据，对话记录由前端保存，每轮完整发送。
 
@@ -45,7 +48,7 @@ packages/
 | 数据库 | 新建 `infra/db`，在 `AppDeps` 里注入，各模块自己写 repository |
 | 保存题目和会话 | problem 模块把解答存进数据库，`token` 换成题目 id；tutoring 模块保存对话，请求只发最新一条消息 |
 | 错题本、薄弱知识点 | 新建 `modules/mistakes`，数据来自 problem 的 `points` 和 tutoring 的对话结果 |
-| 难题解错率高 | problem 模块拆成两次调用：视觉模型只识别题目，推理模型负责解题。在 `AppDeps` 里按用途注入两个 `LanguageModel` |
+| 难题解错率高 / 想更快 | 识别和解题已经分开，可以在 `AppDeps` 里按用途注入两个 `LanguageModel`：识别用更快的视觉模型，解题用推理更强的模型 |
 | 图片太大、需要留存 | 新建 `infra/storage`（对象存储），接口里改为传图片 URL |
 | 微信小程序或 App | 新建 `apps/miniprogram`，直接调用 `/api/v1`，类型从 `@ai-tutor/shared` 引用 |
 | 不兼容的接口改动 | 新增 `/api/v2`，旧版本保留到所有客户端升级完 |

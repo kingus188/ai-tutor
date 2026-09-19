@@ -70,33 +70,55 @@ function parts(message: { content: unknown }): PromptPart[] {
   return typeof message.content === "string" ? [{ type: "text", text: message.content }] : (message.content as PromptPart[]);
 }
 
+// 完整走一遍：先识别，再带着识别结果和原图解题
 async function solve(post: ReturnType<typeof setup>["post"]) {
-  const res = await post("/problems", { image: IMAGE });
-  assert.equal(res.status, 200);
-  return (await res.json()) as { subject: string; question: string; token: string };
+  const recognized = await post("/problems/recognize", { image: IMAGE });
+  assert.equal(recognized.status, 200);
+  const problem = (await recognized.json()) as { subject: string; question: string };
+  const solved = await post("/problems/solve", { ...problem, image: IMAGE });
+  assert.equal(solved.status, 200);
+  return { ...problem, ...((await solved.json()) as { token: string }) };
 }
 
-test("拍题返回题目和加密凭证，不泄露答案", async () => {
+test("识别返回题目，解题只返回加密凭证，都不泄露答案", async () => {
   const { post } = setup();
-  const res = await post("/problems", { image: IMAGE });
-  const text = await res.text();
-  const body = JSON.parse(text);
-  assert.equal(body.subject, "数学");
-  assert.match(body.question, /\\frac\{x\}\{2\}/);
-  assert.ok(body.token);
-  assert.ok(!text.includes("x=8"), "响应里不能出现答案");
+  const recognized = await post("/problems/recognize", { image: IMAGE });
+  const recognizedText = await recognized.text();
+  const problem = JSON.parse(recognizedText);
+  assert.equal(problem.subject, "数学");
+  assert.match(problem.question, /\\frac\{x\}\{2\}/);
+
+  const solved = await post("/problems/solve", { ...problem, image: IMAGE });
+  const solvedText = await solved.text();
+  assert.deepEqual(Object.keys(JSON.parse(solvedText)), ["token"]);
+  for (const text of [recognizedText, solvedText]) assert.ok(!text.includes("x=8"), "响应里不能出现答案");
+});
+
+test("图形题解题时带上原图，并提示以原图为准", async () => {
+  const { post, model } = setup();
+  await solve(post);
+  const prompt = parts(model.doGenerateCalls.at(-1)!.prompt[0]);
+  assert.deepEqual(prompt.map((p) => p.type), ["file", "text"]);
+  assert.match(prompt[1].text!, /以原图为准/);
+});
+
+test("模型没给出答案时，解题返回 SOLVE_FAILED", async () => {
+  const { post } = setup({ solveText: "<subject>数学</subject><question>解方程 x/2+3=7</question>" });
+  const res = await post("/problems/solve", { subject: "数学", question: "解方程 x/2+3=7" });
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).error.code, "SOLVE_FAILED");
 });
 
 test("识别不出题目时返回 422 和原因", async () => {
   const { post } = setup({ solveText: "<error>图片太模糊</error>" });
-  const res = await post("/problems", { image: IMAGE });
+  const res = await post("/problems/recognize", { image: IMAGE });
   assert.equal(res.status, 422);
   assert.equal((await res.json()).error.message, "图片太模糊");
 });
 
 test("拒绝非图片 data URL", async () => {
   const { post } = setup();
-  const res = await post("/problems", { image: "http://example.com/a.png" });
+  const res = await post("/problems/recognize", { image: "http://example.com/a.png" });
   assert.equal(res.status, 400);
   assert.equal((await res.json()).error.code, "INVALID_REQUEST");
 });
@@ -143,14 +165,14 @@ test("客户端不能伪造 system 消息", async () => {
 
 test("缺少字段时返回中文提示", async () => {
   const { post } = setup();
-  const res = await post("/problems", {});
+  const res = await post("/problems/recognize", {});
   assert.equal(res.status, 400);
   assert.match((await res.json()).error.message, /[一-龥]/);
 });
 
 test("可以直接输入文字题目", async () => {
   const { post, model } = setup();
-  const res = await post("/problems", { text: "解方程 x/2+3=7" });
+  const res = await post("/problems/recognize", { text: "解方程 x/2+3=7" });
   assert.equal(res.status, 200);
   const prompt = parts(model.doGenerateCalls.at(-1)!.prompt[0]);
   assert.deepEqual(prompt.map((p) => p.type), ["text"]);
@@ -159,13 +181,13 @@ test("可以直接输入文字题目", async () => {
 
 test("图片和文字都没有、或者都有时拒绝", async () => {
   const { post } = setup();
-  assert.equal((await post("/problems", { text: "   " })).status, 400);
-  assert.equal((await post("/problems", { image: IMAGE, text: "题目" })).status, 400);
+  assert.equal((await post("/problems/recognize", { text: "   " })).status, 400);
+  assert.equal((await post("/problems/recognize", { image: IMAGE, text: "题目" })).status, 400);
 });
 
 test("模型调用失败时，识别接口返回 502", async () => {
   const { post } = setup({ failSolve: true });
-  const res = await post("/problems", { text: "解方程 x/2+3=7" });
+  const res = await post("/problems/recognize", { text: "解方程 x/2+3=7" });
   assert.equal(res.status, 502);
   assert.equal((await res.json()).error.code, "LLM_UNAVAILABLE");
 });
@@ -183,7 +205,7 @@ test("学生取消后，识别请求中断模型调用", async () => {
   const app = createApp({ model, sealer: createSealer("test-secret-0123456789") });
   const controller = new AbortController();
   controller.abort();
-  const res = await app.request(`${API_PREFIX}/problems`, {
+  const res = await app.request(`${API_PREFIX}/problems/recognize`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ text: "解方程 x/2+3=7" }),

@@ -18,8 +18,6 @@ function TeacherRow({ children }: { children: React.ReactNode }) {
 }
 
 export function MessageList({ entries, onRetake, onCancelSolving }: MessageListProps) {
-  const hasProblem = entries.some((e) => e.kind === "problem");
-
   return (
     <section className="messages" aria-live="polite">
       {entries.map((e) => {
@@ -52,10 +50,14 @@ export function MessageList({ entries, onRetake, onCancelSolving }: MessageListP
                 <div className="bubble teacher">
                   {e.text ? (
                     <Markdown text={e.text} />
-                  ) : hasProblem ? (
-                    <WaitingBubble stage="replying" />
                   ) : (
-                    <WaitingBubble stage="solving" onCancel={onCancelSolving} />
+                    // 识别和解题可能很久，可以取消；老师回复通常几秒，不提供取消。
+                    // key 用阶段：解题的等待消息会原地变成老师回复，换阶段时重新计时
+                    <WaitingBubble
+                      key={e.pending}
+                      stage={e.pending ?? "replying"}
+                      onCancel={e.pending === "replying" ? undefined : onCancelSolving}
+                    />
                   )}
                 </div>
               </TeacherRow>

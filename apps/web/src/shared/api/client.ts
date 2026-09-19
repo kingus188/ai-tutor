@@ -1,6 +1,8 @@
 import {
   API_PREFIX,
   type ApiErrorBody,
+  type RecognizeProblemResponse,
+  type SolveProblemRequest,
   type SolveProblemResponse,
   type TutoringChatRequest,
 } from "@ai-tutor/shared";
@@ -29,8 +31,16 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
 // 拍照或打字，二选一
 export type ProblemInput = { image: string } | { text: string };
 
-export async function solveProblem(input: ProblemInput, signal?: AbortSignal): Promise<SolveProblemResponse> {
-  const res = await postJson("/problems", input, signal);
+// 第一步：识别题目，较快
+export async function recognizeProblem(input: ProblemInput, signal?: AbortSignal): Promise<RecognizeProblemResponse> {
+  const res = await postJson("/problems/recognize", input, signal);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+// 第二步：解题，较慢，返回加密后的标准解答凭证
+export async function solveProblem(request: SolveProblemRequest, signal?: AbortSignal): Promise<SolveProblemResponse> {
+  const res = await postJson("/problems/solve", request, signal);
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }

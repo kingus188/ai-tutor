@@ -13,6 +13,12 @@ export function ConversationPage() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const started = entries.length > 0;
 
+  // 换题时先取消还在进行的识别或解题，不再继续消耗费用
+  function startOver() {
+    cancelSolving();
+    reset();
+  }
+
   useEffect(() => {
     if (started) bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [entries, started]);
@@ -24,7 +30,7 @@ export function ConversationPage() {
         <h1>{started ? "小智老师" : ""}</h1>
         <span className="header-side">
           {started && (
-            <button className="header-action" onClick={reset} disabled={busy} aria-label="新对话">
+            <button className="header-action" onClick={startOver} aria-label="新对话">
               新题
             </button>
           )}
@@ -33,7 +39,7 @@ export function ConversationPage() {
 
       <main className="app-body">
         {started ? (
-          <MessageList entries={entries} onRetake={reset} onCancelSolving={cancelSolving} />
+          <MessageList entries={entries} onRetake={startOver} onCancelSolving={cancelSolving} />
         ) : (
           <Welcome busy={busy} onAsk={askProblem} onImageError={setImageError} />
         )}
@@ -49,7 +55,7 @@ export function ConversationPage() {
           askProblem(input);
         }}
         onReply={reply}
-        onNewProblem={reset}
+        onNewProblem={startOver}
       />
     </div>
   );

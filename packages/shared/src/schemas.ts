@@ -14,13 +14,24 @@ export const imageDataUrlSchema = z
   .max(IMAGE_DATA_URL_MAX_CHARS, "图片太大了，请重新拍一张")
   .regex(/^data:image\/(jpeg|png|webp);base64,/, "仅支持 JPG、PNG、WebP 格式的图片");
 
-// 拍照或打字二选一
-export const solveProblemRequestSchema = z
+// 第一步：识别题目。拍照或打字二选一
+export const recognizeProblemRequestSchema = z
   .object({
     image: imageDataUrlSchema.optional(),
     text: z.string().trim().max(MESSAGE_MAX_CHARS, `题目不能超过 ${MESSAGE_MAX_CHARS} 字`).optional(),
   })
   .refine((v) => Boolean(v.image) !== Boolean(v.text), "请拍一道题，或者直接输入题目");
+export type RecognizeProblemRequest = z.infer<typeof recognizeProblemRequestSchema>;
+
+// 识别出的题目含 LaTeX 和图形描述，比学生输入的原文长
+const QUESTION_MAX_CHARS = 4000;
+
+// 第二步：解题。题目来自第一步的识别结果；拍照提问时带上原图，图形题以原图为准
+export const solveProblemRequestSchema = z.object({
+  subject: z.string().max(20),
+  question: z.string().trim().min(1, "缺少题目").max(QUESTION_MAX_CHARS, "题目太长了"),
+  image: imageDataUrlSchema.optional(),
+});
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
 export const chatMessageSchema = z.object({

@@ -1,25 +1,31 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { WaitStage } from "./entries";
 
 interface WaitingBubbleProps {
-  // solving：识别并解题，复杂图形题可能要一两分钟；replying：等老师回复，通常几秒
-  stage: "solving" | "replying";
+  stage: WaitStage;
   onCancel?: () => void;
 }
 
-// 按已等待的秒数切换提示，让学生知道还在处理、大概要等多久
-const SOLVING_STEPS = [
-  { from: 0, text: "正在看题" },
-  { from: 8, text: "正在识别题目和图形条件" },
-  { from: 20, text: "这道题比较复杂，老师正在仔细算" },
-  { from: 45, text: "图形题可能要一两分钟，再等等" },
-];
-
-const REPLYING_STEPS = [
-  { from: 0, text: "思考中" },
-  { from: 10, text: "老师在仔细想，稍等一下" },
-];
+// 按已等待的秒数切换提示，让学生知道还在处理、大概要等多久。
+// 实测图形题：识别约 20 秒，解题约 1 分钟；老师回复通常几秒
+const STEPS: Record<WaitStage, { from: number; text: string }[]> = {
+  recognizing: [
+    { from: 0, text: "正在看题" },
+    { from: 8, text: "正在识别题目和图形条件" },
+    { from: 20, text: "图比较复杂，还在仔细看" },
+  ],
+  solving: [
+    { from: 0, text: "老师正在解这道题，你可以先读一读题目" },
+    { from: 20, text: "这道题比较复杂，老师正在仔细算" },
+    { from: 45, text: "复杂的题可能要一分多钟，再等等" },
+  ],
+  replying: [
+    { from: 0, text: "思考中" },
+    { from: 10, text: "老师在仔细想，稍等一下" },
+  ],
+};
 
 // 等这么久之后才显示取消，避免学生在正常速度下误点
 const SHOW_CANCEL_AFTER_SECONDS = 10;
@@ -39,7 +45,7 @@ export function WaitingBubble({ stage, onCancel }: WaitingBubbleProps) {
     return () => clearInterval(timer);
   }, []);
 
-  const steps = stage === "solving" ? SOLVING_STEPS : REPLYING_STEPS;
+  const steps = STEPS[stage];
 
   return (
     <div className="waiting">
