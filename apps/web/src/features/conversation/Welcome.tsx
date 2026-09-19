@@ -58,9 +58,10 @@ export function Welcome({ busy, onAsk, onImageError }: WelcomeProps) {
               🖼️
             </span>
           </label>
+          {/* 语音输入交给手机输入法自带的麦克风：点这里弹出键盘即可 */}
           <button className="feature feature-type" onClick={() => document.getElementById(COMPOSER_INPUT_ID)?.focus()}>
-            <strong>打字提问</strong>
-            <span className="feature-desc">直接输入题目</span>
+            <strong>语音 / 打字</strong>
+            <span className="feature-desc">输入法🎤说出题目</span>
             <span className="feature-icon small" aria-hidden>
               ✏️
             </span>

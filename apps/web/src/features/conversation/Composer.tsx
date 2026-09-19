@@ -100,7 +100,7 @@ export function Composer({ tutoring, busy, error, onAsk, onReply, onNewProblem }
           maxLength={2000}
           value={input}
           enterKeyHint="send"
-          placeholder={tutoring ? (draftImage ? "说说卡在哪（选填）" : "写下你的想法或答案") : "拍照或输入一道题…"}
+          placeholder={tutoring ? (draftImage ? "说说卡在哪（选填）" : "写下或说出你的想法") : "打字或语音输入题目…"}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
