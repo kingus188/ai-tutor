@@ -14,7 +14,7 @@ npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 
 生产环境：后端运行 `npm run build && npm start -w @ai-tutor/server`，前端用 `API_ORIGIN` 环境变量指定后端地址。
 
-手机测试：同一局域网下访问 `http://<电脑IP>:3000`。手机浏览器只在 HTTPS 或 localhost 下才会直接调起相机，局域网 HTTP 会改为从相册选图。
+手机测试：同一局域网下访问 `http://<电脑IP>:3000`。拍照用的是系统拍照控件（`<input type="file" capture>`），普通 HTTP 下也能直接调起相机，不需要 HTTPS。手机打不开时，检查 Mac 防火墙是否允许 node 接受传入连接。
 
 ## 调教引导效果
 
