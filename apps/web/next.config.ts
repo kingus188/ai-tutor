@@ -10,6 +10,9 @@ const API_ORIGIN = process.env.API_ORIGIN ?? "http://127.0.0.1:8787";
 const PROXY_TIMEOUT_MS = 180_000;
 
 const nextConfig: NextConfig = {
+  // 构建期用 --build-arg BASE_PATH=/xxx 注入子路径前缀；不给值=普通部署（根路径）
+  basePath: process.env.NEXT_PUBLIC_BASE_PATH || "",
+  env: { NEXT_PUBLIC_BASE_PATH: process.env.NEXT_PUBLIC_BASE_PATH || "" },
   // 输出自带最小依赖的 server.js，部署时不需要 node_modules
   output: "standalone",
   // monorepo：从仓库根目录追踪依赖，否则会漏掉 packages/ 和根目录 node_modules 里的文件

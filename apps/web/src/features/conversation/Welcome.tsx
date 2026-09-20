@@ -33,7 +33,7 @@ export function Welcome({ busy, onAsk, onImageError }: WelcomeProps) {
           <h2>Hi，我是小智老师！</h2>
           <p>不会的题拍给我，我一步步带你想明白</p>
         </div>
-        <img className="hero-mascot" src="/mascot.webp" alt="" width={132} height={139} />
+        <img className="hero-mascot" src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/mascot.webp`} alt="" width={132} height={139} />
       </section>
 
       <section className="panel">

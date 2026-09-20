@@ -13,9 +13,11 @@ async function errorMessage(res: Response): Promise<string> {
   return body?.error?.message ?? `服务暂时连不上，请稍后再试（${res.status}）`;
 }
 
+const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
 async function postJson(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
   try {
-    return await fetch(`${API_PREFIX}${path}`, {
+    return await fetch(`${BASE}${API_PREFIX}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
