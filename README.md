@@ -14,6 +14,8 @@ Run all other commands from the repository root: `npm test`, `npm run typecheck`
 
 Deployment: `npm run package` creates a release package containing only compiled JS. See [docs/deploy.md](docs/deploy.md) for deployment steps.
 
+External clients: see the [tutoring API guide](docs/api.md) and [runnable Node client](examples/tutoring-client.mjs) for recognition, solving, streamed chat and cancellation. [Single-image Docker deployment](docs/deploy-docker.md) publishes only the web port, for example `3010:3000`, with an optional build-time URL prefix.
+
 Testing on a phone: open `http://<电脑IP>:3000` on the same local network. Photos use the system camera control (`<input type="file" capture>`), which can launch the camera over plain HTTP without HTTPS. If the phone cannot open the page, check whether the Mac firewall allows incoming connections to node.
 
 ## Tuning the tutoring behavior

@@ -26,6 +26,8 @@ export function tutoringRoutes(tutoring: TutoringService): Hono {
     }
 
     c.header("Content-Type", "text/plain; charset=utf-8");
+    // Prevent proxy compression from buffering small incremental text writes.
+    c.header("Cache-Control", "no-store, no-transform");
     return stream(c, async (out) => {
       // Body cancellation and socket/request cancellation stop the same model call.
       out.onAbort(() => operation.abort());
