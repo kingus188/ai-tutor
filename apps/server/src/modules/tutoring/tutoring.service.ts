@@ -11,7 +11,7 @@ interface TutoringServiceDeps {
 }
 
 export interface TutoringService {
-  chat(request: TutoringChatRequest): Promise<AsyncIterable<string>>;
+  chat(request: TutoringChatRequest, signal?: AbortSignal): Promise<AsyncIterable<string>>;
 }
 
 const DEFAULT_DRAFT_TEXT = "这是我的草稿，帮我看看哪里错了";
@@ -34,18 +34,21 @@ export function toModelMessages(messages: ChatMessage[]): ModelMessage[] {
 
 export function createTutoringService({ model, problems }: TutoringServiceDeps): TutoringService {
   return {
-    async chat({ token, messages }) {
+    async chat({ token, messages }, signal) {
       const solution = problems.openSolution(token);
-      const result = streamText({
-        model,
-        system: tutorPrompt(solution),
-        messages: toModelMessages(messages),
-        // 错误由下面的 startTextStream 和路由处理并记录，不再重复打印
-        onError: () => {},
-      });
       try {
-        return await startTextStream(result.stream);
+        signal?.throwIfAborted();
+        const result = streamText({
+          model,
+          abortSignal: signal,
+          system: tutorPrompt(solution),
+          messages: toModelMessages(messages),
+          // 错误由下面的 startTextStream 和路由处理并记录，不再重复打印
+          onError: () => {},
+        });
+        return await startTextStream(result.stream, signal);
       } catch (err) {
+        if (signal?.aborted) throw new AppError(400, "REQUEST_CANCELLED", "已取消");
         console.error("tutoring chat: llm call failed", err);
         throw new AppError(502, "LLM_UNAVAILABLE", "AI 服务暂时不可用，请稍后再试");
       }

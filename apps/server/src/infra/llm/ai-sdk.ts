@@ -23,21 +23,82 @@ export function imagePart(dataUrl: string): FilePart {
 // 把 streamText 的完整事件流转成纯文字流，并且先等到第一段文字再返回。
 // AI SDK 的 textStream 遇到模型报错时只会静默结束，所以这里读带 error 事件的完整流：
 // 第一段文字之前出错就抛出，调用方还能返回正常的错误状态码；之后出错在迭代时抛出
-export async function startTextStream(stream: AsyncIterable<TextStreamPart<ToolSet>>): Promise<AsyncIterable<string>> {
+export async function startTextStream(
+  stream: AsyncIterable<TextStreamPart<ToolSet>>,
+  signal?: AbortSignal,
+): Promise<AsyncIterableIterator<string>> {
   const iterator = stream[Symbol.asyncIterator]();
+  let finished = false;
+  let finishRead!: () => void;
+  const stopped = new Promise<IteratorResult<TextStreamPart<ToolSet>>>((resolve) => {
+    finishRead = () => resolve({ done: true, value: undefined });
+  });
 
-  async function nextText(): Promise<string | null> {
-    for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
+  function cleanup() {
+    if (finished) return;
+    finished = true;
+    finishRead();
+    signal?.removeEventListener("abort", onAbort);
+    // An async generator's return may wait behind a stalled next(). Start cleanup
+    // without letting an uncooperative source hold the HTTP operation open.
+    try { void Promise.resolve(iterator.return?.()).catch(() => {}); } catch {}
+  }
+
+  function onAbort() {
+    cleanup();
+  }
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+
+  async function nextText(): Promise<IteratorResult<string>> {
+    while (!finished) {
+      signal?.throwIfAborted();
+      // Promise.race observes both outcomes, including a late source rejection.
+      const next = await Promise.race([iterator.next(), stopped]);
+      signal?.throwIfAborted();
+      if (next.done || finished) break;
       const part = next.value;
-      if (part.type === "text-delta") return part.text;
+      if (part.type === "text-delta") return { done: false, value: part.text };
       if (part.type === "error") throw part.error;
       if (part.type === "abort") throw new Error("模型输出被中断");
     }
-    return null;
+    signal?.throwIfAborted();
+    cleanup();
+    return { done: true, value: undefined };
   }
 
-  const first = await nextText();
-  return (async function* () {
-    for (let text = first; text !== null; text = await nextText()) yield text;
-  })();
+  let first: IteratorResult<string> | undefined;
+  try {
+    first = await nextText();
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+
+  const chunks: AsyncIterableIterator<string> = {
+    [Symbol.asyncIterator]() { return this; },
+    async next() {
+      try {
+        if (finished) return { done: true, value: undefined };
+        if (first) {
+          const result = first;
+          first = undefined;
+          return result;
+        }
+        return await nextText();
+      } catch (err) {
+        cleanup();
+        throw err;
+      }
+    },
+    async return() {
+      cleanup();
+      return { done: true, value: undefined };
+    },
+    async throw(err) {
+      cleanup();
+      throw err;
+    },
+  };
+  return chunks;
 }
