@@ -1,6 +1,6 @@
-# 架构说明
+# Architecture
 
-## 目录
+## Directory structure
 
 ```
 apps/
@@ -20,35 +20,35 @@ packages/
     "@ai-tutor/shared/schemas"  zod 校验规则，只给后端用
 ```
 
-## 依赖方向
+## Dependency direction
 
-- `routes` 只做 HTTP：解析、校验、调用 service、返回结果。
-- `service` 写业务逻辑，通过参数拿到依赖（AI SDK 的 `LanguageModel`、`Sealer`），不直接 new 基础设施。测试时换成 AI SDK 自带的 `MockLanguageModelV4`，见 `apps/server/test/api.test.ts`。
-- 模块之间通过 service 接口调用。目前只有 `tutoring → problem`（取出标准解答）。
-- 模型调用统一用 [AI SDK](https://ai-sdk.dev)（`ai` 包）的 `generateText` / `streamText`，业务代码只依赖 `LanguageModel` 类型。具体接哪家模型只在 `infra/llm/ai-sdk.ts` 里决定，目前用 `@ai-sdk/openai-compatible` 走标准 chat completions 协议。
-- 流式回复读 `streamText` 的完整事件流（`result.stream`），不用 `textStream`：后者遇到模型报错会静默结束，学生会看到空白回复。
+- `routes` handles only HTTP: parsing, validation, calling the service, and returning results.
+- `service` contains business logic and receives dependencies (AI SDK's `LanguageModel` and `Sealer`) as parameters rather than instantiating infrastructure directly. Tests replace the model with AI SDK's `MockLanguageModelV4`; see `apps/server/test/api.test.ts`.
+- Modules call one another through service interfaces. Currently the only dependency is `tutoring → problem` (to retrieve the model answer).
+- All model calls use [AI SDK](https://ai-sdk.dev) (the `ai` package)'s `generateText` / `streamText`. Business code depends only on the `LanguageModel` type. The model provider is selected solely in `infra/llm/ai-sdk.ts`; currently `@ai-sdk/openai-compatible` uses the standard chat completions protocol.
+- Streaming replies read the complete event stream from `streamText` (`result.stream`) rather than `textStream`: the latter ends silently on model errors, leaving the student with an empty reply.
 
-## 当前流程（MVP）
+## Current flow (MVP)
 
-1. `POST /api/v1/problems/recognize`：图片或文字（二选一）→ 只识别题目和学科，尽快返回给前端显示。
-2. `POST /api/v1/problems/solve`：识别出的题目（拍照时附原图，图形条件以原图为准）→ 解题 → 返回用 AES-GCM 加密的标准解答 `token`。
-3. `POST /api/v1/tutoring/chat`：`token` + 对话记录 → 服务端解密出标准解答并放进 system prompt → 流式返回老师的回复。
+1. `POST /api/v1/problems/recognize`: image or text (one of the two) → recognize only the problem and subject, returning them promptly for the frontend to display.
+2. `POST /api/v1/problems/solve`: the recognized problem (with the original image for photographed problems; the original image is authoritative for diagram conditions) → solve → return a `token` containing the model answer encrypted with AES-GCM.
+3. `POST /api/v1/tutoring/chat`: `token` + conversation history → the server decrypts the model answer and adds it to the system prompt → stream the tutor's reply.
 
-识别和解题拆成两次调用，是为了让学生先看到题目：复杂图形题识别约 20 秒，解题可能一分钟以上。代价是总耗时比一次调用略长（简单题约多 2 秒）。两个接口都接收请求的取消信号，学生取消或换题时会中断模型调用。
+Recognition and solving use separate calls so the student can see the problem first: recognizing a complex diagram problem takes about 20 seconds, and solving it may take over a minute. The tradeoff is slightly more total time than a single call (about 2 extra seconds for simple problems). Both endpoints accept the request's cancellation signal, interrupting the model call when the student cancels or changes the problem.
 
-服务端现在不保存任何数据，对话记录由前端保存，每轮完整发送。
+The server currently stores no data. The frontend stores the conversation history and sends it in full on every turn.
 
-前端只有一个对话页：没有内容时显示欢迎区（拍题、相册、打字、示例题），提交题目后在同一页展开对话，识别出的题目作为老师发出的题目卡片显示。
+The frontend has a single conversation page: when empty, it shows a welcome area (camera, photo library, typing, and example problems). Submitting a problem opens the conversation on the same page, with the recognized problem displayed as a problem card from the tutor.
 
-## 以后怎么扩展
+## Future extensions
 
-| 需求 | 做法 |
+| Requirement | Approach |
 |---|---|
-| 账号登录 | 新建 `modules/auth`，在 `app.ts` 对 `/api/v1/*` 加鉴权中间件，service 通过参数拿到 `userId` |
-| 数据库 | 新建 `infra/db`，在 `AppDeps` 里注入，各模块自己写 repository |
-| 保存题目和会话 | problem 模块把解答存进数据库，`token` 换成题目 id；tutoring 模块保存对话，请求只发最新一条消息 |
-| 错题本、薄弱知识点 | 新建 `modules/mistakes`，数据来自 problem 的 `points` 和 tutoring 的对话结果 |
-| 难题解错率高 / 想更快 | 识别和解题已经分开，可以在 `AppDeps` 里按用途注入两个 `LanguageModel`：识别用更快的视觉模型，解题用推理更强的模型 |
-| 图片太大、需要留存 | 新建 `infra/storage`（对象存储），接口里改为传图片 URL |
-| 微信小程序或 App | 新建 `apps/miniprogram`，直接调用 `/api/v1`，类型从 `@ai-tutor/shared` 引用 |
-| 不兼容的接口改动 | 新增 `/api/v2`，旧版本保留到所有客户端升级完 |
+| Account login | Add `modules/auth`, add authentication middleware in `app.ts` for `/api/v1/*`, and pass `userId` to services as a parameter |
+| Database | Add `infra/db`, inject it through `AppDeps`, and let each module define its own repository |
+| Save problems and conversations | Have the problem module store answers in the database and replace `token` with a problem id; have the tutoring module store conversations so requests send only the latest message |
+| Mistake notebook and weak knowledge areas | Add `modules/mistakes`, using the problem module's `points` and the tutoring conversation results |
+| Too many errors on difficult problems / faster responses | Recognition and solving are already separate, so use `AppDeps` to inject two `LanguageModel` instances by purpose: a faster vision model for recognition and a stronger reasoning model for solving |
+| Images are too large or need to be retained | Add `infra/storage` (object storage) and change the API to pass image URLs |
+| WeChat mini program or app | Add `apps/miniprogram`, call `/api/v1` directly, and import types from `@ai-tutor/shared` |
+| Incompatible API changes | Add `/api/v2` and retain the old version until all clients have upgraded |

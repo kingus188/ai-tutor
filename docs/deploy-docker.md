@@ -1,21 +1,21 @@
-# Docker 单镜像部署
+# Single-image Docker deployment
 
-一个镜像装下整个应用：前端 Next（对外，默认 3000 端口）和后端（只监听容器内
-`127.0.0.1:8787`）由 `deploy/docker/entrypoint.mjs` 作为 PID 1 拉起，子进程崩溃 3 秒后
-自动重启。浏览器只需要访问前端一个端口，`/api` 由前端在编译期写死的地址转发给同容器的
-后端。配置通过环境变量注入（`--env-file`），`.env` 不会打进镜像。
+One image contains the entire application: the Next frontend (externally accessible, on port 3000 by default) and the backend (listening only on
+`127.0.0.1:8787` inside the container) are started by `deploy/docker/entrypoint.mjs` as PID 1. Crashed child processes restart automatically after 3 seconds.
+The browser needs only the frontend port; the frontend forwards `/api` to the backend in the same container using an address fixed at build time.
+Configuration is injected through environment variables (`--env-file`), and `.env` is excluded from the image.
 
-基础镜像默认 `node:22-bookworm-slim`，Docker Hub 拉不动时可以换已缓存的源：
+The default base image is `node:22-bookworm-slim`. If Docker Hub is inaccessible, switch to a cached source:
 
 ```bash
 docker build --build-arg BASE_IMAGE=public.ecr.aws/docker/library/node:24-alpine -t ai-tutor:版本 .
 ```
 
-产物是纯 JS（sharp 已在构建时剔除），`--platform linux/amd64` 可以直接交叉构建给 x86
-服务器，无原生依赖问题。本地构建需要 buildx（Docker Desktop 自带；Colima 需要
-`brew install docker-buildx`）。
+The build output is pure JS (sharp is excluded during the build), so `--platform linux/amd64` can cross-build directly for x86
+servers without native dependency problems. Local builds require buildx (included with Docker Desktop; for Colima, run
+`brew install docker-buildx`).
 
-## 启动
+## Starting the container
 
 ```bash
 cp .env.example .env                # 填 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL、SOLUTION_SECRET
@@ -24,41 +24,41 @@ docker run -d --name ai-tutor --restart unless-stopped \
   ai-tutor:版本
 ```
 
-或者直接用启动脚本（效果相同，会等健康检查通过才返回）：
+Alternatively, use the startup script (the same behavior, with a wait until the health check passes):
 
 ```bash
 deploy/docker/run.sh ai-tutor:版本
 PORT=8080 deploy/docker/run.sh ghcr.io/kingus188/ai-tutor:0.1.0
 ```
 
-发布 Release 时 CI 会自动构建 `ghcr.io/kingus188/ai-tutor` 的多架构镜像
-（amd64 / arm64），服务器上可以跳过本地构建直接拉取。
+Publishing a Release automatically triggers CI to build a multi-architecture image for `ghcr.io/kingus188/ai-tutor`
+(amd64 / arm64). The server can pull it directly without building locally.
 
-`.env` 缺必填项时后端会反复退出重启，容器变为 unhealthy，`docker logs ai-tutor` 里能看到
-「配置错误」的具体原因。
+If `.env` is missing required settings, the backend repeatedly exits and restarts, and the container becomes unhealthy. `docker logs ai-tutor` shows
+the specific reason alongside the configuration error message (「配置错误」).
 
-检查：
+Check:
 
 ```bash
 docker ps                                    # STATUS 应为 healthy
 curl -I http://127.0.0.1:3000                # 200
 ```
 
-## 容器外仍需要网关
+## An external gateway is still required
 
-镜像不含 TLS 和限流，公网部署时在容器前保留一层网关（宿主机 Nginx / 云 LB / Cloudflare
-等），沿用 [deploy.md](deploy.md) 里 Nginx 配置的这几项：
+The image does not include TLS or rate limiting. For public deployments, keep a gateway in front of the container (host Nginx / cloud LB / Cloudflare,
+etc.) and retain these Nginx settings from [deploy.md](deploy.md):
 
-| 配置 | 原因 |
+| Setting | Reason |
 |---|---|
-| `proxy_buffering off` | 老师的回复是流式输出 |
-| `proxy_read_timeout 300s` | 复杂图形题解题耗时 |
-| `client_max_body_size 10m` | 拍照上传 |
-| `limit_req` | 防止模型接口被刷（费用保护） |
+| `proxy_buffering off` | Tutor replies are streamed |
+| `proxy_read_timeout 300s` | Complex diagram problems take time to solve |
+| `client_max_body_size 10m` | Photo uploads |
+| `limit_req` | Prevent abuse of the model API (cost protection) |
 
-内网测试可以不加密钥直接裸跑 3000 端口（拍照在 HTTP 下也能调起相机）。
+For local network testing, port 3000 can be exposed directly without adding an access key (the camera can also launch over HTTP).
 
-## 升级与回滚
+## Upgrades and rollback
 
 ```bash
 docker build -t ai-tutor:新版本 .
@@ -67,4 +67,4 @@ docker run -d --name ai-tutor --restart unless-stopped -p 3000:3000 --env-file .
 # 回滚：用旧版本 tag 重复上面的 run
 ```
 
-重启时进行中的对话会失效（与 systemd 部署一致），`SOLUTION_SECRET` 保持不变即可。
+Conversations in progress become invalid on restart (the same as with systemd deployment); keep `SOLUTION_SECRET` unchanged.
