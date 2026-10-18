@@ -8,8 +8,9 @@
   "scripts": {
     "dev": "npm run dev -w @ai-tutor/server & npm run dev -w @ai-tutor/web & wait",
     "build": "npm run build --workspaces --if-present",
-    "test": "npm test --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "node --test examples/tutoring-client.test.mjs && npm test --workspaces --if-present",
+    "verify:public-api": "tsx scripts/verify-public-api.mts",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc -p scripts",
     "package": "bash scripts/package.sh"
   }
 }
