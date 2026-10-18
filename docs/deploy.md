@@ -1,8 +1,8 @@
-# 部署文档
+# Deployment guide
 
-发布包里是编译好的 JS，服务器上只需要装 Node，不需要源码，也不需要执行 `npm install`。
+The release package contains compiled JS. The server needs only Node, with no source code or `npm install` required.
 
-## 部署结构
+## Deployment structure
 
 ```
 浏览器 ──HTTPS──> Nginx（443）
@@ -11,32 +11,32 @@
                                                         后端 ──HTTPS──> 模型网关（LLM_BASE_URL）
 ```
 
-前端和后端都只监听本机，对外只开放 Nginx 的 80 和 443 端口。
+Both the frontend and backend listen only on localhost. Only Nginx ports 80 and 443 are exposed externally.
 
-## 一、服务器要求
+## 1. Server requirements
 
-| 项目 | 要求 |
+| Item | Requirement |
 |---|---|
-| 系统 | Linux（Ubuntu 22.04+ / Debian 12+ / CentOS Stream 9 等，使用 systemd） |
-| Node | 22 或 24（`node -v` 确认） |
-| Nginx | 1.18 以上。Ubuntu 24.04 直接 `apt install nginx`（1.24）即可 |
-| 配置 | 1 核 1G 就够，耗时主要在模型接口 |
-| 网络 | 服务器能访问 `LLM_BASE_URL`；有域名和 HTTPS 证书 |
+| System | Linux (Ubuntu 22.04+ / Debian 12+ / CentOS Stream 9, etc., using systemd) |
+| Node | 22 or 24 (check with `node -v`) |
+| Nginx | 1.18 or later. On Ubuntu 24.04, `apt install nginx` installs 1.24 |
+| Resources | 1 core and 1 GB are sufficient; most time is spent waiting for the model API |
+| Network | The server can reach `LLM_BASE_URL`; a domain name and HTTPS certificate are available |
 
-系统自带的 Node 通常太旧（Ubuntu 24.04 的 apt 源里是 18），用 NodeSource 安装，以 Ubuntu 为例：
+The system-provided Node is usually too old (Ubuntu 24.04's apt repository has version 18). Install through NodeSource; for example, on Ubuntu:
 
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 ```
 
-## 二、打包（在开发机上）
+## 2. Packaging (on the development machine)
 
 ```bash
 npm run package
 ```
 
-脚本依次执行安装依赖、类型检查、测试、编译，最后生成 `release/ai-tutor-<日期>-<提交号>.tar.gz`。包里的内容：
+The script installs dependencies, checks types, runs tests, and builds the application in sequence, then creates `release/ai-tutor-<日期>-<提交号>.tar.gz`. The package contains:
 
 ```
 ai-tutor-<版本>/
@@ -48,20 +48,20 @@ ai-tutor-<版本>/
 └── VERSION
 ```
 
-前端转发 `/api` 的地址是在编译时写死的，默认是 `http://127.0.0.1:8787`，也就是前后端在同一台机器。按本文档用 Nginx 部署时，`/api` 由 Nginx 直接转给后端，这个地址用不上，保持默认就行。只有不用 Nginx、后端又在别的机器上时，才需要在打包时指定：`API_ORIGIN=http://10.0.0.2:8787 npm run package`。
+The frontend's `/api` forwarding address is fixed at build time and defaults to `http://127.0.0.1:8787`, with the frontend and backend on the same machine. When deploying with Nginx as described here, Nginx forwards `/api` directly to the backend, so this address is unused and can remain at its default. Only when Nginx is not used and the backend runs on another machine must it be set during packaging: `API_ORIGIN=http://10.0.0.2:8787 npm run package`.
 
-## 三、首次部署
+## 3. Initial deployment
 
-以下命令都在服务器上执行。
+Run all commands below on the server.
 
-### 1. 创建运行用户和目录
+### 1. Create the service user and directories
 
 ```bash
 sudo useradd --system --home /opt/ai-tutor --shell /usr/sbin/nologin aitutor
 sudo mkdir -p /opt/ai-tutor/releases
 ```
 
-目录结构：每个版本解压到 `releases/` 下的独立目录，`current` 是指向当前版本的软链接，`.env` 放在版本目录之外，升级时不会被覆盖。
+Directory structure: extract each version into its own directory under `releases/`. `current` is a symbolic link to the active version. Keep `.env` outside the version directories so upgrades do not overwrite it.
 
 ```
 /opt/ai-tutor/
@@ -70,7 +70,7 @@ sudo mkdir -p /opt/ai-tutor/releases
 └── releases/
 ```
 
-### 2. 上传并解压
+### 2. Upload and extract
 
 ```bash
 # 在开发机上
@@ -81,32 +81,32 @@ sudo tar -xzf /tmp/ai-tutor-<版本>.tar.gz -C /opt/ai-tutor/releases/
 sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<版本> /opt/ai-tutor/current
 ```
 
-### 3. 配置
+### 3. Configure
 
 ```bash
 sudo cp /opt/ai-tutor/current/.env.example /opt/ai-tutor/.env
 sudo vim /opt/ai-tutor/.env
 ```
 
-必须填写的项：
+Required settings:
 
-| 配置项 | 说明 |
+| Setting | Description |
 |---|---|
-| `LLM_API_KEY` | 模型服务的 API Key |
-| `LLM_BASE_URL` | 模型接口地址，写到 `/v1` 为止，例如 `https://aiapi.guwave.com/v1` |
-| `LLM_MODEL` | 必须是多模态模型，例如 `gpt-5.6-sol`、`qwen3-vl-plus` |
-| `SOLUTION_SECRET` | 用 `openssl rand -hex 32` 生成。换了之后，正在进行的对话会失效 |
+| `LLM_API_KEY` | The model service's API Key |
+| `LLM_BASE_URL` | The model API address, ending at `/v1`, for example `https://aiapi.guwave.com/v1` |
+| `LLM_MODEL` | Must be a multimodal model, for example `gpt-5.6-sol` or `qwen3-vl-plus` |
+| `SOLUTION_SECRET` | Generate with `openssl rand -hex 32`. Changing it invalidates conversations in progress |
 
-`PORT` 默认 8787，`HOST` 默认 `127.0.0.1`，一般不用改。
+`PORT` defaults to 8787 and `HOST` to `127.0.0.1`; they generally do not need to be changed.
 
-`.env` 里有密钥，要收紧权限：
+Restrict permissions because `.env` contains secrets:
 
 ```bash
 sudo chown -R aitutor:aitutor /opt/ai-tutor
 sudo chmod 600 /opt/ai-tutor/.env
 ```
 
-### 4. 启动服务
+### 4. Start the services
 
 ```bash
 which node   # 如果不是 /usr/bin/node，先改两个 service 文件里的 ExecStart
@@ -115,7 +115,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ai-tutor-server ai-tutor-web
 ```
 
-检查：
+Check:
 
 ```bash
 systemctl status ai-tutor-server ai-tutor-web
@@ -123,9 +123,9 @@ curl http://127.0.0.1:8787/health          # 应返回 {"ok":true}
 curl -I http://127.0.0.1:3000              # 应返回 200
 ```
 
-后端启动时会校验配置。配置有问题时，服务会直接退出，`journalctl -u ai-tutor-server -n 50` 里能看到“配置错误：……”以及具体缺哪一项。
+The backend validates configuration at startup. If configuration is invalid, the service exits immediately; `journalctl -u ai-tutor-server -n 50` shows the configuration error (“配置错误：……”) and the specific missing setting.
 
-### 5. 配置 Nginx 和 HTTPS
+### 5. Configure Nginx and HTTPS
 
 ```bash
 sudo cp /opt/ai-tutor/current/deploy/nginx.conf /etc/nginx/conf.d/ai-tutor.conf
@@ -133,18 +133,18 @@ sudo vim /etc/nginx/conf.d/ai-tutor.conf   # 改域名和证书路径
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-配置里有几项和本项目直接相关，不要删：
+Keep these settings, which are directly relevant to this project:
 
-| 配置 | 原因 |
+| Setting | Reason |
 |---|---|
-| `proxy_buffering off` | 老师的回复是流式输出，开着缓冲会等全部生成完才显示 |
-| `proxy_read_timeout 300s` | 复杂图形题解题可能要一两分钟，Nginx 默认 60 秒就会断开 |
-| `client_max_body_size 10m` | 上传的照片压缩后通常只有几百 KB，这里留足余量 |
-| `limit_req` | 每次调用模型都会产生费用，按 IP 限制调用频率，防止被刷。学校等共用出口 IP 的场景按需调大 `rate` |
+| `proxy_buffering off` | Tutor replies are streamed; buffering delays display until generation is complete |
+| `proxy_read_timeout 300s` | Solving complex diagram problems may take one or two minutes; Nginx's default 60-second timeout would disconnect them |
+| `client_max_body_size 10m` | Uploaded photos are usually only a few hundred KB after compression; this leaves sufficient headroom |
+| `limit_req` | Every model call incurs a cost. Limit call frequency by IP to prevent abuse. Increase `rate` as needed for shared outbound IPs, such as schools |
 
-证书可以用云厂商的免费证书，或者用 certbot 申请 Let's Encrypt 证书。国内服务器使用域名需要先完成 ICP 备案。
+Use a cloud provider's free certificate, or request a Let's Encrypt certificate with certbot. Servers in mainland China need ICP filing before using a domain name.
 
-内网测试环境没有域名时，可以给 IP 签一张自签名证书（浏览器会提示证书不受信任，点“继续访问”即可），并把配置里的 `tutor.example.com` 换成服务器 IP：
+For local network testing without a domain name, create a self-signed certificate for the IP (the browser will warn that the certificate is untrusted; choose the option to continue), and replace `tutor.example.com` in the configuration with the server IP:
 
 ```bash
 sudo mkdir -p /etc/nginx/ssl
@@ -153,15 +153,15 @@ sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
   -subj "/CN=192.168.20.31" -addext "subjectAltName=IP:192.168.20.31"
 ```
 
-### 6. 验收
+### 6. Verify the deployment
 
-用手机打开 `https://你的域名`，完成以下操作：
+Open `https://你的域名` on a phone and complete these checks:
 
-1. 点“试试这样问”里的一道题，能看到题目卡片，老师开始引导。
-2. 拍一道题，识别正常。图形题要等几十秒，页面会显示等待提示。
-3. 回复老师，老师的回复逐段出现。
+1. Select an example problem under the “Try asking like this” area (“试试这样问”); the problem card should appear and the tutor should begin guiding you.
+2. Photograph a problem and check that recognition works. Diagram problems take tens of seconds; the page displays a waiting message.
+3. Reply to the tutor and check that the tutor's response appears incrementally.
 
-## 四、升级
+## 4. Upgrading
 
 ```bash
 # 解压新版本，切换软链接，重启
@@ -171,11 +171,11 @@ sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<新版本> /opt/ai-tutor/current
 sudo systemctl restart ai-tutor-server ai-tutor-web
 ```
 
-重启时正在进行的请求会中断，学生重新发送一次就行。`.env` 不用动。新版本如果新增了配置项，发布说明里会注明，对照 `.env.example` 补上。
+Restarting interrupts requests in progress; students can resend them. Leave `.env` in place. If a new version adds configuration settings, the release notes will describe them; add them using `.env.example` as a reference.
 
-## 五、回滚
+## 5. Rollback
 
-把软链接指回上一个版本，再重启：
+Point the symbolic link back to the previous version, then restart:
 
 ```bash
 ls /opt/ai-tutor/releases/
@@ -183,29 +183,29 @@ sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<上一个版本> /opt/ai-tutor/cur
 sudo systemctl restart ai-tutor-server ai-tutor-web
 ```
 
-旧版本目录可以保留最近几个，其余的直接删除。
+Keep the most recent few version directories and delete the rest.
 
-## 六、日常运维
+## 6. Routine operations
 
-| 操作 | 命令 |
+| Operation | Command |
 |---|---|
-| 看后端日志 | `journalctl -u ai-tutor-server -f` |
-| 看前端日志 | `journalctl -u ai-tutor-web -f` |
-| 重启 | `sudo systemctl restart ai-tutor-server ai-tutor-web` |
-| 修改配置后生效 | 改 `/opt/ai-tutor/.env`，然后 `sudo systemctl restart ai-tutor-server` |
-| 当前版本 | `cat /opt/ai-tutor/current/VERSION` |
+| View backend logs | `journalctl -u ai-tutor-server -f` |
+| View frontend logs | `journalctl -u ai-tutor-web -f` |
+| Restart | `sudo systemctl restart ai-tutor-server ai-tutor-web` |
+| Apply configuration changes | Edit `/opt/ai-tutor/.env`, then run `sudo systemctl restart ai-tutor-server` |
+| Current version | `cat /opt/ai-tutor/current/VERSION` |
 
-后端日志里每个请求都有一行，包含接口和耗时，例如 `--> POST /api/v1/problems/solve 200 88s`。模型调用失败时会记录 `llm call failed` 和原因，日志里不会出现 API Key。
+The backend logs one line per request, including the endpoint and elapsed time, for example `--> POST /api/v1/problems/solve 200 88s`. Failed model calls log `llm call failed` and the reason; API Keys do not appear in logs.
 
-## 七、常见问题
+## 7. Troubleshooting
 
-| 现象 | 原因和处理 |
+| Symptom | Cause and resolution |
 |---|---|
-| 页面提示“AI 服务暂时不可用” | 后端连不上模型网关，或 Key、模型名写错。看后端日志里 `llm call failed` 后面的原因 |
-| 后端日志提示“请检查 LLM_BASE_URL 是否以 /v1 结尾” | 地址少写了 `/v1`，请求打到了网关的网页上 |
-| 图形题等很久之后报错 | Nginx 的 `proxy_read_timeout` 太短，确认是 300s |
-| 老师的回复不是逐段出现，而是整段一起出现 | 确认 Nginx 配置了 `proxy_buffering off`。如果已经关了还是这样，是模型网关本身没有流式输出 |
-| 上传照片报 413 | Nginx 的 `client_max_body_size` 太小 |
-| 页面报 429 | 触发了频率限制，调大 `limit_req_zone` 的 `rate` |
-| 服务起不来，日志提示“配置错误” | `.env` 缺少必填项，按提示补上 |
-| 升级后所有进行中的对话都提示“题目已失效” | `SOLUTION_SECRET` 被改了。保持不变即可 |
+| The page reports that the AI service is temporarily unavailable (“AI 服务暂时不可用”) | The backend cannot reach the model gateway, or the Key or model name is incorrect. Check the reason following `llm call failed` in backend logs |
+| Backend logs ask whether LLM_BASE_URL ends in /v1 (“请检查 LLM_BASE_URL 是否以 /v1 结尾”) | The address is missing `/v1`, so requests reach the gateway's web page |
+| A diagram problem fails after a long wait | Nginx's `proxy_read_timeout` is too short; confirm it is 300s |
+| The tutor's reply appears all at once instead of incrementally | Confirm Nginx has `proxy_buffering off`. If buffering is already off, the model gateway itself is not streaming |
+| Photo upload returns 413 | Nginx's `client_max_body_size` is too small |
+| The page returns 429 | Rate limiting was triggered; increase `limit_req_zone`'s `rate` |
+| The service fails to start and logs a configuration error (“配置错误”) | `.env` is missing required settings; add them as indicated |
+| After an upgrade, all conversations in progress report that the problem has expired (“题目已失效”) | `SOLUTION_SECRET` was changed. Keep it unchanged |

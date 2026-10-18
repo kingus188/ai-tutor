@@ -1,8 +1,8 @@
-# AI 学习辅导（初中全学科）
+# AI Tutor (all middle school subjects)
 
-学生拍照上传题目 → AI 识别并解题（标准解答加密保存，学生看不到）→ 按学科策略一步步引导学生自己做出来。
+Students upload a photo of a problem → AI recognizes and solves it (the model answer is stored encrypted and hidden from the student) → subject-specific strategies guide the student toward solving it step by step.
 
-## 启动
+## Getting started
 
 ```bash
 npm install
@@ -10,16 +10,16 @@ cp .env.example .env   # 填 LLM_API_KEY 和 SOLUTION_SECRET
 npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 ```
 
-其他命令都在根目录执行：`npm test`、`npm run typecheck`、`npm run build`。
+Run all other commands from the repository root: `npm test`, `npm run typecheck`, and `npm run build`.
 
-部署：`npm run package` 生成发布包（只含编译好的 JS），部署步骤见 [docs/deploy.md](docs/deploy.md)。
+Deployment: `npm run package` creates a release package containing only compiled JS. See [docs/deploy.md](docs/deploy.md) for deployment steps.
 
-手机测试：同一局域网下访问 `http://<电脑IP>:3000`。拍照用的是系统拍照控件（`<input type="file" capture>`），普通 HTTP 下也能直接调起相机，不需要 HTTPS。手机打不开时，检查 Mac 防火墙是否允许 node 接受传入连接。
+Testing on a phone: open `http://<电脑IP>:3000` on the same local network. Photos use the system camera control (`<input type="file" capture>`), which can launch the camera over plain HTTP without HTTPS. If the phone cannot open the page, check whether the Mac firewall allows incoming connections to node.
 
-## 调教引导效果
+## Tuning the tutoring behavior
 
-- `apps/server/src/modules/tutoring/tutor.prompt.ts`：引导规则
-- `apps/server/src/modules/tutoring/subject-strategies.ts`：各学科策略
-- `apps/server/src/modules/problem/solve.prompt.ts`：识别和解题
+- `apps/server/src/modules/tutoring/tutor.prompt.ts`: tutoring rules
+- `apps/server/src/modules/tutoring/subject-strategies.ts`: strategies for each subject
+- `apps/server/src/modules/problem/solve.prompt.ts`: recognition and solving
 
-目录结构、模块边界和以后怎么扩展，见 [docs/architecture.md](docs/architecture.md)。
+See [docs/architecture.md](docs/architecture.md) for the directory structure, module boundaries, and future extensions.
