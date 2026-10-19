@@ -3,13 +3,10 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Keep this identical to packages/shared/src/constants.ts TUTOR_COMMANDS.fullSolution.
-export const FULL_SOLUTION = "【查看完整解答】";
 export const EXAMPLE_MESSAGES = [
-  "我准备好了，请开始引导我做这道题。",
-  "我想先整理等号两边。",
-  "我有点卡住了，给我一点提示。",
-  FULL_SOLUTION,
+  "能解释一下解答中用到的关键原理吗？",
+  "这道题用到了哪些知识点？",
+  "还有其他解法吗？",
 ];
 
 export class ApiError extends Error {
@@ -86,7 +83,7 @@ export function createClient(baseUrl, { fetchImpl = globalThis.fetch } = {}) {
   };
 }
 
-export function createConversation(client, token) {
+export function createConversation(client) {
   const history = [];
   let busy = false;
   return {
@@ -98,7 +95,7 @@ export function createConversation(client, token) {
       if (history.length + 1 > 80) throw new Error("History is full; start a new problem");
       busy = true;
       try {
-        const reply = await client.chat({ token, messages: [...history, user] }, { signal, onText });
+        const reply = await client.chat({ messages: [...history, user] }, { signal, onText });
         history.push(user, { role: "assistant", content: reply });
         return reply;
       } finally { busy = false; }
@@ -107,13 +104,12 @@ export function createConversation(client, token) {
   };
 }
 
-export async function runExample({ baseUrl, input, signal, onText = () => {}, onProblem = () => {} }) {
-  const client = createClient(baseUrl);
-  const problem = await client.recognize(input, { signal });
-  onProblem(problem);
-  const { token } = await client.solve({ ...problem, ...("image" in input ? { image: input.image } : {}) }, { signal });
-  // The returned token is only passed back unchanged; it is never decoded or printed.
-  const conversation = createConversation(client, token);
+export async function runExample({ baseUrl, input, signal, onText = () => {} }) {
+  const conversation = createConversation(createClient(baseUrl));
+  await conversation.send("image" in input ? "请解答图片中的题目。" : input.text, {
+    signal, onText, ...("image" in input ? { image: input.image } : {}),
+  });
+  await onText("\n");
   for (const message of EXAMPLE_MESSAGES) {
     await conversation.send(message, { signal, onText });
     await onText("\n");
@@ -137,7 +133,6 @@ async function main() {
   process.on("SIGINT", cancel);
   try {
     await runExample({ baseUrl, input, signal: abort.signal,
-      onProblem: ({ subject, question }) => console.log(`${subject}: ${question}`),
       onText: (piece) => { process.stdout.write(piece); },
     });
   } catch (error) {

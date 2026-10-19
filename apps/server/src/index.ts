@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
-import { createSealer } from "./infra/crypto/sealer";
 import { createChatModel } from "./infra/llm/ai-sdk";
 
 // 先找启动目录下的 .env（部署时是发布包根目录），再找仓库根目录的 .env（开发时，src/ 和 dist/ 都在根目录下三层）。
@@ -21,7 +20,6 @@ const app = createApp({
     baseURL: config.LLM_BASE_URL,
     model: config.LLM_MODEL,
   }),
-  sealer: createSealer(config.SOLUTION_SECRET),
 });
 
 serve({ fetch: app.fetch, port: config.PORT, hostname: config.HOST }, (info) => {

@@ -40,7 +40,7 @@ export async function recognizeProblem(input: ProblemInput, signal?: AbortSignal
   return res.json();
 }
 
-// 第二步：解题，较慢，返回加密后的标准解答凭证
+// 结构化解题接口，直接返回答案、步骤和知识点。
 export async function solveProblem(request: SolveProblemRequest, signal?: AbortSignal): Promise<SolveProblemResponse> {
   const res = await postJson("/problems/solve", request, signal);
   if (!res.ok) throw new Error(await errorMessage(res));
@@ -48,15 +48,25 @@ export async function solveProblem(request: SolveProblemRequest, signal?: AbortS
 }
 
 // 逐段产出老师回复的文字
-export async function* streamTutoringChat(request: TutoringChatRequest): AsyncGenerator<string> {
-  const res = await postJson("/tutoring/chat", request);
+export async function* streamTutoringChat(request: TutoringChatRequest, signal?: AbortSignal): AsyncGenerator<string> {
+  const res = await postJson("/tutoring/chat", request, signal);
   if (!res.ok || !res.body) throw new Error(await errorMessage(res));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    yield decoder.decode(value, { stream: true });
+  let completed = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const text = decoder.decode(value, { stream: true });
+      if (text) yield text;
+    }
+    const tail = decoder.decode();
+    if (tail) yield tail;
+    completed = true;
+  } finally {
+    try { if (!completed) await reader.cancel(); } catch {}
+    reader.releaseLock();
   }
 }

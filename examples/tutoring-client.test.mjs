@@ -1,31 +1,27 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { ApiError, createClient, createConversation, EXAMPLE_MESSAGES, FULL_SOLUTION, readReply } from "./tutoring-client.mjs";
+import { ApiError, createClient, createConversation, EXAMPLE_MESSAGES, readReply, runExample } from "./tutoring-client.mjs";
 
 const reply = (text) => new Response(text, { headers: { "content-type": "text/plain; charset=utf-8" } });
 
-test("client preserves root/nested prefixes and opaque token with complete ordered history", async () => {
-  assert.match(await readFile(new URL("../packages/shared/src/constants.ts", import.meta.url), "utf8"),
-    new RegExp(`fullSolution: "${FULL_SOLUTION}"`));
+test("client preserves root/nested prefixes and complete history without a token", async () => {
   for (const prefix of ["", "/tutor", "/nested/tutor/"]) {
     const calls = [];
-    const token = "opaque-test-value.do-not-parse";
     const client = createClient(`http://example.test${prefix}`, { fetchImpl: async (url, options) => {
       calls.push({ path: url.pathname, body: JSON.parse(options.body) });
       return reply(`回复${calls.length}😀`);
     } });
-    const conversation = createConversation(client, token);
+    const conversation = createConversation(client);
     for (const content of EXAMPLE_MESSAGES) await conversation.send(content);
     for (let i = 0; i < calls.length; i++) {
       assert.equal(calls[i].path, `${prefix.replace(/\/$/, "")}/api/v1/tutoring/chat`);
-      assert.equal(calls[i].body.token, token);
+      assert.equal(Object.hasOwn(calls[i].body, "token"), false);
       assert.deepEqual(calls[i].body.messages, conversation.messages.slice(0, i * 2 + 1));
     }
-    assert.equal(calls.at(-1).body.messages.at(-1).content, FULL_SOLUTION);
+    assert.equal(calls.at(-1).body.messages.at(-1).content, EXAMPLE_MESSAGES.at(-1));
     assert.equal(calls[2].body.messages.at(-1).role, "user");
     assert.equal(calls[2].body.messages.at(-1).content, EXAMPLE_MESSAGES[2]);
-    assert.equal(conversation.messages.length, 8);
+    assert.equal(conversation.messages.length, EXAMPLE_MESSAGES.length * 2);
     const snapshot = conversation.messages;
     snapshot[0].content = "mutated";
     assert.equal(conversation.messages[0].content, EXAMPLE_MESSAGES[0]);
@@ -50,8 +46,8 @@ test("UTF-8 survives every byte boundary and flushes buffered bytes at EOF", asy
 
 test("JSON/gateway failures remain structured; unexpected success framing is rejected", async () => {
   const client = createClient("http://example.test/tutor", { fetchImpl: async () =>
-    new Response(JSON.stringify({ error: { code: "PROBLEM_TOKEN_INVALID", message: "invalid" } }), { status: 400 }) });
-  await assert.rejects(client.chat({}), (error) => error instanceof ApiError && error.status === 400 && error.code === "PROBLEM_TOKEN_INVALID");
+    new Response(JSON.stringify({ error: { code: "INVALID_REQUEST", message: "invalid" } }), { status: 400 }) });
+  await assert.rejects(client.chat({}), (error) => error instanceof ApiError && error.status === 400 && error.code === "INVALID_REQUEST");
   await assert.rejects(readReply(new Response("gateway", { status: 504 })), (error) => error.code === "HTTP_ERROR" && error.status === 504);
   await assert.rejects(readReply(new Response("data: text", { headers: { "content-type": "text/event-stream" } })), /Expected text\/plain/);
 });
@@ -68,7 +64,7 @@ test("callback failure cancels/releases reader and failed/cancelled turns can be
     calls++;
     signal?.throwIfAborted();
     return "complete";
-  } }, "opaque");
+  } });
   abort.abort();
   await assert.rejects(conversation.send("retry", { signal: abort.signal }), { name: "AbortError" });
   assert.deepEqual(conversation.messages, []);
@@ -79,13 +75,31 @@ test("callback failure cancels/releases reader and failed/cancelled turns can be
 
 test("one conversation cannot race its history or silently drop old turns", async () => {
   let release;
-  const conversation = createConversation({ chat: () => new Promise((resolve) => { release = resolve; }) }, "opaque");
+  const conversation = createConversation({ chat: () => new Promise((resolve) => { release = resolve; }) });
   const pending = conversation.send("first");
   await assert.rejects(conversation.send("racing"), /current reply/);
   release("done");
   await pending;
-  const full = createConversation({ chat: async () => "done" }, "opaque");
+  const full = createConversation({ chat: async () => "done" });
   for (let i = 0; i < 40; i++) await full.send(`${i}`);
   await assert.rejects(full.send("overflow"), /History is full/);
   assert.equal(full.messages.length, 80);
+});
+
+test("example submits the original question or image directly without a recognition/solve preflight", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ path: url.pathname, body: JSON.parse(options.body) });
+    return reply("答案：x=2。两边减去1。");
+  });
+  for (const input of [{ text: "x+1=3" }, { image: "data:image/png;base64,QUJD" }]) {
+    calls.length = 0;
+    const history = await runExample({ baseUrl: "http://example.test/tutor", input });
+    assert.equal(history.length, 8);
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every((call) => call.path === "/tutor/api/v1/tutoring/chat"));
+    assert.deepEqual(Object.keys(calls[0].body), ["messages"]);
+    assert.equal(calls[0].body.messages[0].content, "text" in input ? input.text : "请解答图片中的题目。");
+    if ("image" in input) assert.equal(calls[3].body.messages[0].image, input.image);
+  }
 });

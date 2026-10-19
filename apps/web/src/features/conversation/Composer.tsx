@@ -1,13 +1,12 @@
 "use client";
 
-import { type ChatMessage, TUTOR_COMMANDS } from "@ai-tutor/shared";
+import { type ChatMessage } from "@ai-tutor/shared";
 import { useState } from "react";
 import type { ProblemInput } from "@/shared/api/client";
 import { compressImage } from "@/shared/lib/compress-image";
 import { CameraInput } from "@/shared/ui/CameraInput";
 
 export const COMPOSER_INPUT_ID = "composer-input";
-const HINT_MESSAGE = "我有点卡住了，给我一点提示。";
 
 interface ComposerProps {
   // 已经有题目时，输入内容是回复老师；否则是提交一道新题
@@ -24,15 +23,15 @@ export function Composer({ tutoring, busy, error, onAsk, onReply, onNewProblem }
   const [draftImage, setDraftImage] = useState<string | null>(null);
   const [imageError, setImageError] = useState("");
 
-  async function reply(content: string, typed: boolean) {
+  async function reply(content: string) {
     const text = content.trim();
     if (!text && !draftImage) return;
     const message: ChatMessage = draftImage ? { role: "user", content: text, image: draftImage } : { role: "user", content: text };
-    if (typed) setInput("");
+    setInput("");
     setDraftImage(null);
     // 发送失败时把学生输入的内容还回去，可以直接重发
     if (!(await onReply(message))) {
-      if (typed) setInput(content);
+      setInput(content);
       if (message.image) setDraftImage(message.image);
     }
   }
@@ -40,7 +39,7 @@ export function Composer({ tutoring, busy, error, onAsk, onReply, onNewProblem }
   function submitTyped() {
     if (busy) return;
     if (tutoring) {
-      reply(input, true);
+      reply(input);
     } else if (input.trim()) {
       onAsk({ text: input.trim() });
       setInput("");
@@ -78,12 +77,6 @@ export function Composer({ tutoring, busy, error, onAsk, onReply, onNewProblem }
       )}
       {tutoring && (
         <div className="chips">
-          <button className="chip" onClick={() => reply(HINT_MESSAGE, false)} disabled={busy}>
-            💡 给点提示
-          </button>
-          <button className="chip" onClick={() => reply(TUTOR_COMMANDS.fullSolution, false)} disabled={busy}>
-            📖 查看完整解答
-          </button>
           <button className="chip" onClick={onNewProblem} disabled={busy}>
             ➕ 换一道题
           </button>
@@ -100,7 +93,7 @@ export function Composer({ tutoring, busy, error, onAsk, onReply, onNewProblem }
           maxLength={2000}
           value={input}
           enterKeyHint="send"
-          placeholder={tutoring ? (draftImage ? "说说卡在哪（选填）" : "写下或说出你的想法") : "打字或语音输入题目…"}
+          placeholder={tutoring ? (draftImage ? "说说卡在哪（选填）" : "继续提问或追问解题步骤") : "打字或语音输入题目…"}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

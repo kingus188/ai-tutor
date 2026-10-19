@@ -34,15 +34,22 @@ export const solveProblemRequestSchema = z.object({
 });
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
-export const chatMessageSchema = z.object({
-  role: z.enum(["user", "assistant"]),
-  content: z.string().max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`),
-  image: imageDataUrlSchema.optional(),
-});
+// 完整解答可能较长，历史中的老师回复使用更大的上限。
+export const chatMessageSchema = z.discriminatedUnion("role", [
+  z.object({
+    role: z.literal("user"),
+    content: z.string().max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`),
+    image: imageDataUrlSchema.optional(),
+  }),
+  z.object({
+    role: z.literal("assistant"),
+    content: z.string().max(20_000, "老师回复太长了，请开启新对话"),
+    image: imageDataUrlSchema.optional(),
+  }),
+]);
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export const tutoringChatRequestSchema = z.object({
-  token: z.string().min(1, "缺少题目凭证，请重新拍题"),
   messages: z
     .array(chatMessageSchema)
     .min(1, "消息不能为空")

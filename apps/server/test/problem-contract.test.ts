@@ -4,11 +4,8 @@ import { API_PREFIX } from "@ai-tutor/shared";
 import { imageDataUrlSchema } from "@ai-tutor/shared/schemas";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
-import { AppError } from "../src/http/errors";
-import { createSealer } from "../src/infra/crypto/sealer";
-import { createProblemService } from "../src/modules/problem/problem.service";
 
-const SECRET = "synthetic-contract-test-secret";
+const INTERNAL_MARKER = "synthetic-internal-marker";
 const IMAGE = "data:image/png;base64,QUJD";
 const RECOGNIZED = "<subject>数学</subject><question>Synthetic question?</question>";
 const SOLVED = "<answer>synthetic answer</answer><steps>synthetic steps</steps><points>synthetic points</points>";
@@ -37,8 +34,7 @@ function setup(generate: (call: GenerateCall) => Promise<string> = async () => O
       };
     },
   });
-  const sealer = createSealer(SECRET);
-  const app = createApp({ model, sealer });
+  const app = createApp({ model });
   const rawPost = (path: Path, body: BodyInit, init: RequestInit = {}) =>
     app.request(`${API_PREFIX}${path}`, {
       method: "POST",
@@ -47,7 +43,7 @@ function setup(generate: (call: GenerateCall) => Promise<string> = async () => O
       ...init,
     });
   const post = (path: Path, body: unknown, signal?: AbortSignal) => rawPost(path, JSON.stringify(body), { signal });
-  return { model, sealer, post, rawPost };
+  return { model, post, rawPost };
 }
 
 async function errorResponse(response: Response, status: number, code: string) {
@@ -134,47 +130,28 @@ test("recognition rejects invalid inputs before model generation", async (t) => 
   assert.equal((await post(PATHS[0], { text: "", image: IMAGE })).status, 200);
 });
 
-test("solve keeps subject, trims question and seals only the specified state", async () => {
+test("solve trims question and returns the complete plaintext solution", async () => {
   const { post, model } = setup();
   const subject = "😀".repeat(20);
   const question = "😀".repeat(4_000);
   const response = await post(PATHS[1], { subject, question: `\n${question} `, ignored: "not forwarded" });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type")!, /^application\/json/);
-  const body = await response.json();
-  assert.deepEqual(Object.keys(body), ["token"]);
-  assert.equal(typeof body.token, "string");
-  for (const plaintext of ["synthetic answer", "synthetic steps", "synthetic points", SECRET]) {
-    assert.ok(!JSON.stringify(body).includes(plaintext));
-  }
-  // A newly created sealer represents restarting with the same configured secret.
-  assert.deepEqual(createSealer(SECRET).unseal(body.token), {
-    subject, question, answer: "synthetic answer", steps: "synthetic steps", points: "synthetic points",
-  });
+  assert.deepEqual(await response.json(), { answer: "synthetic answer", steps: "synthetic steps", points: "synthetic points" });
   const parts = promptParts(model.doGenerateCalls[0]);
   assert.equal(parts.length, 1);
   assert.ok("text" in parts[0] && parts[0].text.includes(`题目：\n${question}\n`));
   assert.ok(!JSON.stringify(parts).includes("not forwarded"));
-
-  const otherService = createProblemService({ model, sealer: createSealer("different synthetic secret") });
-  assert.throws(() => otherService.openSolution(body.token), (error: unknown) =>
-    error instanceof AppError && error.status === 400 && error.code === "PROBLEM_TOKEN_INVALID");
-  const sameService = createProblemService({ model, sealer: createSealer(SECRET) });
-  const bytes = Buffer.from(body.token, "base64url");
-  bytes[bytes.length - 1] ^= 1;
-  assert.throws(() => sameService.openSolution(bytes.toString("base64url")), (error: unknown) =>
-    error instanceof AppError && error.code === "PROBLEM_TOKEN_INVALID");
 });
 
 test("solve accepts empty/non-enum subjects and forwards an optional original image", async (t) => {
   for (const subject of ["", "  custom subject  "]) {
     await t.test(JSON.stringify(subject), async () => {
-      const { post, model, sealer } = setup();
+      const { post, model } = setup();
       const image = "data:image/png;base64," + "A".repeat(6_000_000 - "data:image/png;base64,".length);
       const response = await post(PATHS[1], { subject, question: "Q", image });
       assert.equal(response.status, 200);
-      const { token } = await response.json();
-      assert.equal(sealer.unseal<{ subject: string }>(token).subject, subject);
+      assert.equal((await response.json()).answer, "synthetic answer");
       const parts = promptParts(model.doGenerateCalls[0]);
       assert.deepEqual(parts.map((part) => part.type), ["file", "text"]);
       assert.equal(parts[0].type, "file");
@@ -280,10 +257,10 @@ test("recognition and solving keep business and upstream errors distinct", async
     await errorResponse(await post(PATHS[1], validBody(PATHS[1])), 502, "SOLVE_FAILED");
   }
   for (const path of PATHS) {
-    const { post } = setup(async () => { throw new Error(`internal upstream marker ${SECRET} ${SOLVED}`); });
+    const { post } = setup(async () => { throw new Error(`internal upstream marker ${INTERNAL_MARKER} ${SOLVED}`); });
     const body = await errorResponse(await post(path, validBody(path)), 502, "LLM_UNAVAILABLE");
     assert.equal(body.error.message, "AI 服务暂时不可用，请稍后再试");
-    for (const internal of [SECRET, "internal upstream marker", "synthetic answer", "stack"]) {
+    for (const internal of [INTERNAL_MARKER, "internal upstream marker", "synthetic answer", "stack"]) {
       assert.ok(!JSON.stringify(body).includes(internal));
     }
   }
@@ -337,7 +314,7 @@ test("aborting one stalled JSON call leaves a concurrent call unaffected on both
       const response = await surviving;
       assert.equal(response.status, 200);
       const body = await response.json();
-      assert.deepEqual(Object.keys(body).sort(), path.endsWith("recognize") ? ["question", "subject"] : ["token"]);
+      assert.deepEqual(Object.keys(body).sort(), path.endsWith("recognize") ? ["question", "subject"] : ["answer", "points", "steps"]);
     } finally {
       controller.abort();
       release.resolve(OUTPUT);

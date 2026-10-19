@@ -18,7 +18,7 @@ servers without native dependency problems. Local builds require buildx (include
 ## Starting the container
 
 ```bash
-cp .env.example .env                # 填 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL、SOLUTION_SECRET
+cp .env.example .env                # 填 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL
 docker run -d --name ai-tutor --restart unless-stopped \
   -p 3010:3000 --env-file .env \
   ai-tutor:版本
@@ -28,7 +28,7 @@ Alternatively, use the startup script (the same behavior, with a wait until the 
 
 ```bash
 PORT=3010 deploy/docker/run.sh ai-tutor:版本
-PORT=8080 deploy/docker/run.sh ghcr.io/kingus188/ai-tutor:0.1.0
+PORT=8080 deploy/docker/run.sh ghcr.io/kingus188/ai-tutor:0.1.2
 ```
 
 Publishing a Release automatically triggers CI to build a multi-architecture image for `ghcr.io/kingus188/ai-tutor`
@@ -46,7 +46,7 @@ curl -I http://127.0.0.1:3010                # 200
 
 ## External tutoring over the LAN
 
-Publish only the web port: host `3010:3000` forwards both the page and `/api/v1/*`. The backend remains bound to container loopback `127.0.0.1:8787`; do not publish 8787. An external Portal backend can use `http://<server-ip>:3010` as its base URL. See the [API guide](api.md) and [runnable Node client](../examples/tutoring-client.mjs) for the complete recognize/solve/chat sequence, history, limits, errors and cancellation.
+Publish only the web port: host `3010:3000` forwards both the page and `/api/v1/*`. The backend remains bound to container loopback `127.0.0.1:8787`; do not publish 8787. An external Portal backend can use `http://<server-ip>:3010` as its base URL. See the [API guide](api.md) and [runnable Node client](../examples/tutoring-client.mjs) for direct chat, optional recognition/structured solving, history, limits, errors and cancellation.
 
 For a URL prefix, build a separate image:
 
@@ -61,7 +61,7 @@ node examples/tutoring-client.mjs http://192.168.20.31:3010/tutor --text '解方
 
 Use one container per host port. `BASE_PATH` is a Docker **build argument** that sets `NEXT_PUBLIC_BASE_PATH` for Next and the browser API prefix. Use a leading slash and no trailing slash, such as `/tutor`; omit it for a root deployment. Changing a runtime environment variable alone does not change the built paths. Next removes the prefix when rewriting to the private backend's `/api/v1/*`. Its backend `API_ORIGIN` is also fixed at build time, defaulting to `http://127.0.0.1:8787`; keep that default for this single-container layout. The Dockerfile does not offer an `API_ORIGIN` build argument. For a custom non-Docker build, set `API_ORIGIN` before `npm run build`.
 
-Model keys, provider settings and `SOLUTION_SECRET` belong only in the server environment. The solution token is opaque encrypted state, not authentication. The integrating application and gateway own authentication, access control, stored history and forwarding caller cancellation. Direct LAN access relies on your network/access controls; the image adds no service-authentication scheme.
+Model keys and provider settings belong only in the server environment. Chat accepts the question and full conversation history directly; no solution secret or encrypted state is required. The integrating application and gateway own authentication, access control, stored history and forwarding caller cancellation. Direct LAN access relies on your network/access controls; the image adds no service-authentication scheme.
 
 ## An external gateway is still required
 
@@ -87,4 +87,4 @@ docker run -d --name ai-tutor --restart unless-stopped -p 3010:3000 --env-file .
 # 回滚：用旧版本 tag 重复上面的 run
 ```
 
-Restarting interrupts active HTTP requests. A stateless solution token remains usable after restart with the same `SOLUTION_SECRET`; it has no built-in expiry. Changing the secret invalidates old tokens. Clients retain their own token/history and choose whether to resend interrupted turns. Rollback uses the previous image and the same secret; no data migration is needed. Keep the image's build-time base path consistent with the client URL.
+Restarting interrupts active HTTP requests. Clients retain the question, images and history and choose whether to resend interrupted turns; there is no server-side conversation store or encryption key. Upgrade the frontend and backend together when moving from v0.1.1's encrypted-state API to direct answers. Rollback uses a matching older frontend/backend image and its previous configuration; no data migration is needed. Keep the image's build-time base path consistent with the client URL.
