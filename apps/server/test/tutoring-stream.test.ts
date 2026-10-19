@@ -8,7 +8,6 @@ import type { TextStreamPart, ToolSet } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp } from "../src/app";
-import { createSealer } from "../src/infra/crypto/sealer";
 import { handleError } from "../src/http/errors";
 import { startTextStream } from "../src/infra/llm/ai-sdk";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
@@ -100,10 +99,8 @@ function setup() {
       return { stream };
     },
   });
-  const sealer = createSealer("synthetic-stream-test-secret");
-  const token = sealer.seal({ subject: "数学", question: "1+1", answer: "2", steps: "相加", points: "加法" });
-  const app = createApp({ model, sealer });
-  const body = { token, messages: [{ role: "user", content: "开始" }] };
+  const app = createApp({ model });
+  const body = { messages: [{ role: "user", content: "开始" }] };
   const post = (signal?: AbortSignal) => app.request(PATH, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
   });
@@ -413,7 +410,7 @@ test("route removes its listeners on completion, failure and cancellation", asyn
       },
     }));
     app.onError(handleError);
-    const res = await bounded(app.request("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "synthetic", messages: [{ role: "user", content: "hi" }] }), signal: controller.signal }));
+    const res = await bounded(app.request("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }), signal: controller.signal }));
     assert.equal(res.status, end === "cancel-handoff" ? 400 : end === "fail-before" ? 500 : 200);
     if (res.status === 200) {
       const reader = res.body!.getReader();
@@ -439,15 +436,15 @@ test("route removes its listeners on completion, failure and cancellation", asyn
   }
 });
 
-test("invalid tokens and unsupported system roles are rejected before the model", async () => {
+test("invalid history and unsupported system roles are rejected before the model", async () => {
   const s = setup();
   for (const body of [
-    { ...s.body, token: "tampered" },
+    { messages: [] },
     { ...s.body, messages: [{ role: "system", content: "synthetic" }] },
   ]) {
     const res = await s.app.request(PATH, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     assert.equal(res.status, 400);
-    assert.ok(["PROBLEM_TOKEN_INVALID", "INVALID_REQUEST"].includes((await res.json()).error.code));
+    assert.equal((await res.json()).error.code, "INVALID_REQUEST");
   }
   assert.equal(s.model.doStreamCalls.length, 0);
 });

@@ -4,7 +4,6 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
 import { errorBody, handleError } from "./http/errors";
-import type { Sealer } from "./infra/crypto/sealer";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
@@ -15,13 +14,12 @@ const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 export interface AppDeps {
   model: LanguageModel;
-  sealer: Sealer;
 }
 
 // 在这里装配各个模块。新增模块时：创建 service，注入依赖，挂载路由
 export function createApp(deps: AppDeps): Hono {
   const problems = createProblemService(deps);
-  const tutoring = createTutoringService({ model: deps.model, problems });
+  const tutoring = createTutoringService({ model: deps.model });
 
   const app = new Hono();
   app.use(logger());

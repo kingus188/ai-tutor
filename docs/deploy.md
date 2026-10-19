@@ -95,7 +95,6 @@ Required settings:
 | `LLM_API_KEY` | The model service's API Key |
 | `LLM_BASE_URL` | The model API address, ending at `/v1`, for example `https://aiapi.guwave.com/v1` |
 | `LLM_MODEL` | Must be a multimodal model, for example `gpt-5.6-sol` or `qwen3-vl-plus` |
-| `SOLUTION_SECRET` | Generate with `openssl rand -hex 32`. Changing it invalidates conversations in progress |
 
 `PORT` defaults to 8787 and `HOST` to `127.0.0.1`; they generally do not need to be changed.
 
@@ -208,4 +207,3 @@ The backend logs one line per request, including the endpoint and elapsed time, 
 | Photo upload returns 413 | Nginx's `client_max_body_size` is too small |
 | The page returns 429 | Rate limiting was triggered; increase `limit_req_zone`'s `rate` |
 | The service fails to start and logs a configuration error (“配置错误”) | `.env` is missing required settings; add them as indicated |
-| After an upgrade, all conversations in progress report that the problem has expired (“题目已失效”) | `SOLUTION_SECRET` was changed. Keep it unchanged |

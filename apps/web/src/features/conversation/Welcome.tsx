@@ -31,7 +31,7 @@ export function Welcome({ busy, onAsk, onImageError }: WelcomeProps) {
       <section className="hero">
         <div className="hero-text">
           <h2>Hi，我是小智老师！</h2>
-          <p>不会的题拍给我，我一步步带你想明白</p>
+          <p>不会的题拍给我，详细解答并讲清每一步</p>
         </div>
         <img className="hero-mascot" src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/mascot.webp`} alt="" width={132} height={139} />
       </section>
@@ -44,8 +44,8 @@ export function Welcome({ busy, onAsk, onImageError }: WelcomeProps) {
         <div className="feature-grid">
           <label className="feature feature-main">
             <CameraInput disabled={busy} onFile={askWithImage} />
-            <strong>拍题辅导</strong>
-            <span className="feature-desc">拍下题目，老师一步步引导你</span>
+            <strong>拍题解答</strong>
+            <span className="feature-desc">拍下题目，直接获得详细解答</span>
             <span className="feature-icon" aria-hidden>
               📷
             </span>

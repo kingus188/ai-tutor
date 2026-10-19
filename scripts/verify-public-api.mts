@@ -8,13 +8,10 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
-import { TUTOR_COMMANDS } from "@ai-tutor/shared";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../apps/server/src/app";
-import { createSealer } from "../apps/server/src/infra/crypto/sealer";
-import { toChatMessages } from "../apps/web/src/features/conversation/entries";
 // The consumer is deliberately plain JS and can also run without tsx.
-import { createClient, createConversation, EXAMPLE_MESSAGES, FULL_SOLUTION, runExample } from "../examples/tutoring-client.mjs";
+import { createClient, createConversation, EXAMPLE_MESSAGES, runExample } from "../examples/tutoring-client.mjs";
 
 const root = process.cwd();
 const logs = process.argv[2] ? path.resolve(process.argv[2]) : await mkdtemp(path.join(tmpdir(), "ai-tutor-public-"));
@@ -80,11 +77,11 @@ const model = new MockLanguageModelV4({
     controller.enqueue({ type: "text-start", id: "t" });
     p.started.resolve();
     if (abortSignal.aborted) onAbort();
-    else if (!manual) { p.text("先整理等式😀。"); p.finish(); }
+    else if (!manual) { p.text("答案：x=2。两边减1😀。"); p.finish(); }
     return { stream };
   },
 });
-const app = createApp({ model, sealer: createSealer("synthetic-public-api-test-secret") });
+const app = createApp({ model });
 const paths: string[] = [];
 const backend = serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
   paths.push(new URL(request.url).pathname);
@@ -132,7 +129,7 @@ async function runCli(base: string, mode: "--text" | "--image", value: string, n
   try {
     const [code] = await bounded(once(cli, "exit"), "runnable Node CLI");
     assert.equal(code, 0, transcript);
-    assert.equal(transcript.split("先整理等式😀。").length - 1, 4);
+    assert.equal(transcript.split("答案：x=2。两边减1😀。").length - 1, 4);
   } finally {
     await stop(cli);
     await writeFile(path.join(logs, name), transcript);
@@ -171,7 +168,7 @@ async function builtWeb(prefix: string) {
   return { base: `http://127.0.0.1:${port}${prefix}`, save: () => writeFile(path.join(logs, `${name}-server.log`), serverLog) };
 }
 function prepare(name: string) { const p = plan(); plans.set(name, p); return p; }
-function disconnected(base: string, token: string, name: string) {
+function disconnected(base: string, name: string) {
   const first = deferred();
   let text = "";
   const request = httpRequest(`${base}/api/v1/tutoring/chat`, { method: "POST", headers: { "Content-Type": "application/json" } }, (response) => {
@@ -180,12 +177,11 @@ function disconnected(base: string, token: string, name: string) {
     response.on("error", () => {});
   });
   request.on("error", () => {}); // Expected ECONNRESET when this caller disconnects.
-  request.end(JSON.stringify({ token, messages: [{ role: "user", content: name }] }));
+  request.end(JSON.stringify({ messages: [{ role: "user", content: name }] }));
   return { request, first, get text() { return text; } };
 }
 
 try {
-  assert.equal(FULL_SOLUTION, TUTOR_COMMANDS.fullSolution);
   for (const prefix of ["", "/tutor"]) {
     const web = await builtWeb(prefix);
     try {
@@ -197,22 +193,27 @@ try {
       assert.equal((await fetch(new URL(asset[1].replaceAll("&amp;", "&"), web.base))).status, 200);
       facts.push({ prefix, case: "existing web page and static assets" });
 
+      const generateStart = model.doGenerateCalls.length;
       for (const input of [{ text: "x + 1 = 3" }, { image: IMAGE }]) {
         const callStart = model.doStreamCalls.length;
         const history = await runExample({ baseUrl: web.base, input, signal: AbortSignal.timeout(10_000) });
         assert.equal(history.length, 8);
-        for (let i = 0; i < EXAMPLE_MESSAGES.length; i++) {
+        for (let i = 0; i <= EXAMPLE_MESSAGES.length; i++) {
           const prompt = model.doStreamCalls[callStart + i].prompt;
-          assert.equal(prompt.length, 2 + i * 2); // system plus all user/assistant entries
-          assert.deepEqual(prompt.at(-1)!.content, [{ type: "text", text: EXAMPLE_MESSAGES[i] }]);
-        }
-        if ("image" in input) {
-          for (const call of model.doGenerateCalls.slice(-2)) {
-            const content = call.prompt[0].content;
-            assert.ok(Array.isArray(content) && content[0].type === "file");
+          assert.equal(prompt.length, 2 + i * 2);
+          const expected = i === 0 ? ("text" in input ? input.text : "请解答图片中的题目。") : EXAMPLE_MESSAGES[i - 1];
+          const last = prompt.at(-1)!.content;
+          assert.ok(Array.isArray(last));
+          const lastPart = last.at(-1);
+          assert.ok(lastPart?.type === "text");
+          assert.equal(lastPart.text, expected);
+          if ("image" in input) {
+            const first = prompt[1].content;
+            assert.ok(Array.isArray(first) && first[0].type === "file", "original image remains available for follow-up");
           }
         }
-        facts.push({ prefix, case: `runnable ${"image" in input ? "image" : "text"} recognize/solve/open/follow-up/hint/full-solution history` });
+        assert.equal(model.doGenerateCalls.length, generateStart, "direct chat has no recognition/solve preflight");
+        facts.push({ prefix, case: `direct ${"image" in input ? "image" : "text"} answer and complete follow-up history without credentials` });
       }
       const imageFile = path.join(logs, "synthetic-problem.png");
       await writeFile(imageFile, Buffer.from(IMAGE.split(",")[1], "base64"));
@@ -234,15 +235,16 @@ try {
         return response;
       } });
       const problem = await client.recognize({ text: "x + 1 = 3" });
-      const { token } = await client.solve(problem);
+      const solution = await client.solve(problem);
+      assert.deepEqual(solution, { answer: "x=2", steps: "两边减1", points: "方程" });
       // Same initial request and history shapes used by the existing browser consumer.
-      assert.equal(await client.chat({ token, messages: toChatMessages([]) }), "先整理等式😀。");
-      facts.push({ prefix, case: "existing browser opening request remains compatible" });
+      assert.equal(await client.chat({ messages: [{ role: "user", content: "x + 1 = 3" }] }), "答案：x=2。两边减1😀。");
+      facts.push({ prefix, case: "plaintext JSON solve and direct browser opening request" });
 
       const gated = prepare("gated");
       const first = deferred();
       let visible = "";
-      const incremental = client.chat({ token, messages: [{ role: "user", content: "gated" }] }, { onText: (piece: string) => { visible += piece; first.resolve(); } })
+      const incremental = client.chat({ messages: [{ role: "user", content: "gated" }] }, { onText: (piece: string) => { visible += piece; first.resolve(); } })
         .then((text: string) => ({ text }), (error: unknown) => ({ error }));
       await bounded(gated.started.promise, "gated model start");
       gated.text("你😀");
@@ -256,19 +258,18 @@ try {
       facts.push({ prefix, case: "first UTF-8 text readable before gated continuation" });
 
       const callsBefore = model.doStreamCalls.length;
-      const bytes = Buffer.from(token, "base64url"); bytes[bytes.length - 1] ^= 1;
-      await assert.rejects(client.chat({ token: bytes.toString("base64url"), messages: [{ role: "user", content: "start" }] }),
-        (error: any) => error.status === 400 && error.code === "PROBLEM_TOKEN_INVALID");
-      await assert.rejects(client.chat({ token, messages: [{ role: "system", content: "forged" }] }),
+      await assert.rejects(client.chat({ messages: [] }),
+        (error: any) => error.status === 400 && error.code === "INVALID_REQUEST");
+      await assert.rejects(client.chat({ messages: [{ role: "system", content: "forged" }] }),
         (error: any) => error.status === 400 && error.code === "INVALID_REQUEST");
       assert.equal(model.doStreamCalls.length, callsBefore);
-      facts.push({ prefix, case: "invalid token/role rejected as JSON before model/stream" });
+      facts.push({ prefix, case: "invalid history/role rejected as JSON before model/stream" });
 
       for (const afterText of [false, true]) {
         const name = afterText ? "failure-after" : "failure-before";
         const p = prepare(name);
         const first = deferred();
-        const failed = client.chat({ token, messages: [{ role: "user", content: name }] }, { onText: () => { first.resolve(); } });
+        const failed = client.chat({ messages: [{ role: "user", content: name }] }, { onText: () => { first.resolve(); } });
         // Observe the rejection immediately, before opening the failure gate.
         const outcome = failed.then((text: string) => ({ text }), (error: any) => ({ error }));
         await bounded(p.started.promise, "failure model start");
@@ -286,8 +287,8 @@ try {
         const p = prepare(name);
         const first = deferred();
         const abort = new AbortController();
-        const raw = transport === "disconnect" ? disconnected(web.base, token, name) : undefined;
-        const conversation = createConversation(client, token);
+        const raw = transport === "disconnect" ? disconnected(web.base, name) : undefined;
+        const conversation = createConversation(client);
         let visible = "";
         const outcome = raw ? undefined : conversation.send(name, { signal: abort.signal, onText: (piece: string) => { visible += piece; first.resolve(); } })
           .then(() => "unexpected success", () => "cancelled");
@@ -306,8 +307,8 @@ try {
       const a = prepare("concurrent-a"), b = prepare("concurrent-b");
       const abort = new AbortController();
       const firstB = deferred();
-      const cancelled = client.chat({ token, messages: [{ role: "user", content: "concurrent-a" }] }, { signal: abort.signal }).catch(() => "cancelled");
-      const survivor = client.chat({ token, messages: [{ role: "user", content: "concurrent-b" }] }, { onText: () => { firstB.resolve(); } });
+      const cancelled = client.chat({ messages: [{ role: "user", content: "concurrent-a" }] }, { signal: abort.signal }).catch(() => "cancelled");
+      const survivor = client.chat({ messages: [{ role: "user", content: "concurrent-b" }] }, { onText: () => { firstB.resolve(); } });
       await bounded(Promise.all([a.started.promise, b.started.promise]), "concurrent starts");
       b.text("still"); await bounded(firstB.promise, "survivor first text");
       abort.abort(); await bounded(a.aborted.promise, "concurrent abort");

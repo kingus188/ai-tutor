@@ -7,7 +7,6 @@ const configSchema = z.object({
   LLM_API_KEY: z.string().min(1, "缺少 LLM_API_KEY"),
   LLM_BASE_URL: z.url().default("https://dashscope.aliyuncs.com/compatible-mode/v1"),
   LLM_MODEL: z.string().min(1).default("qwen3-vl-plus"),
-  SOLUTION_SECRET: z.string().min(16, "SOLUTION_SECRET 至少 16 位"),
 });
 
 export type Config = z.infer<typeof configSchema>;

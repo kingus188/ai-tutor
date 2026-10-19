@@ -8,15 +8,17 @@ import { Welcome } from "./Welcome";
 
 // 整个应用就是一个对话：没有内容时显示欢迎区，提问后在同一页展开对话
 export function ConversationPage() {
-  const { entries, problem, busy, error, askProblem, reply, cancelSolving, reset } = useConversation();
+  const { entries, busy, error, askProblem, reply, cancelReply, reset } = useConversation();
   const [imageError, setImageError] = useState("");
+  const [conversationId, setConversationId] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const started = entries.length > 0;
 
-  // 换题时先取消还在进行的识别或解题，不再继续消耗费用
+  // 开启新对话时中断旧请求并清空历史。
   function startOver() {
-    cancelSolving();
     reset();
+    setImageError("");
+    setConversationId((previous) => previous + 1);
   }
 
   useEffect(() => {
@@ -39,7 +41,7 @@ export function ConversationPage() {
 
       <main className="app-body">
         {started ? (
-          <MessageList entries={entries} onRetake={startOver} onCancelSolving={cancelSolving} />
+          <MessageList entries={entries} onCancelReply={cancelReply} />
         ) : (
           <Welcome busy={busy} onAsk={askProblem} onImageError={setImageError} />
         )}
@@ -47,7 +49,8 @@ export function ConversationPage() {
       </main>
 
       <Composer
-        tutoring={problem !== null}
+        key={conversationId}
+        tutoring={started}
         busy={busy}
         error={error || imageError}
         onAsk={(input) => {
