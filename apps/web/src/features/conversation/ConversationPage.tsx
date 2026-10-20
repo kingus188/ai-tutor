@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -28,7 +29,7 @@ export function ConversationPage() {
   return (
     <div className="app">
       <header className="app-header">
-        <span className="header-side" />
+        <span className="header-side"><Link className="header-action" href="/account" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none" }}>账户</Link><Link className="header-action" href="/learning" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none" }}>学习空间</Link></span>
         <h1>{started ? "小智老师" : ""}</h1>
         <span className="header-side">
           {started && (

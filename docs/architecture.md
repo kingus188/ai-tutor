@@ -2,15 +2,25 @@
 
 ## Directory structure
 
+Accounts/permissions are a separate `modules/auth` backend and `features/auth` frontend module, sharing `packages/shared/src/auth.ts`. SQLite persistence lives in `infra/db`; tutoring stays public and independent. See [the account module guide](auth.md) for the migrated QuantumZhou scope, policies and API.
+Ruoyu.Study 的仓库内学习功能按领域重写为 `learning`（学生、教职与图片采集）、`mistakes`、`homework` 和 `vocabulary` 模块；没有引入 .NET、Vue 或 PostgreSQL。学习模块共用独立的 SQLite `LearningContext`，注入会话认证、时钟、学生授权和事务。学习数据库与认证数据库分开，公开对话不依赖学习模块。
+
+前端入口 `/learning`、`/learning/staff`、`/uploads`、`/mistakes`、`/homework`、`/vocabulary`、`/textbook-audio` 使用现有账户会话，支持 Next 的 basePath。接口分别挂载 `/api/v1/learning`、`uploads`、`mistakes`、`homework`、`vocabulary`、`textbook-audio`。学习写接口验证跨站请求与自定义请求头；数据权限以学生关联、教职分配与开放学科为准。
+
+图片来源快照在业务事务内交接，保存独立字节与 revision，当前上传被编辑或删除不会改变历史来源。嵌套业务操作使用 SQLite savepoint。Lexarbor 继续负责词库与教材录音；只通过配置的外部地址读取，未配置或失败时明确报告不可用，不以模拟内容代替。
+
+模块文档：[学生与教职](learning.md)、[图片采集](uploads.md)、[错题](mistakes.md)、[作业](homework.md)、[词汇与录音](vocabulary.md)。不迁入 SignaCore、Quaestura、Doctheca、Ruoyu.Admin 等独立仓库，也不导入真实用户数据。
+
+
 ```
 apps/
   web/                      Next.js 前端，只负责界面，不写业务逻辑
     src/app/                页面入口
-    src/features/<功能>/     按功能划分：组件 + hook，互相不直接引用。目前只有 conversation（对话式主界面）
+    src/features/<功能>/     conversation、auth、learning、mistakes、homework、vocabulary
     src/shared/             跨功能复用：api 客户端、通用组件、工具函数
   server/                   Hono 后端
     src/modules/<模块>/      按业务划分：*.routes.ts → *.service.ts → prompt/领域类型
-    src/infra/              与业务无关的技术能力：模型接入；以后放数据库、对象存储
+    src/infra/              模型接入与认证数据库基础设施
     src/http/               错误格式、请求校验
     src/app.ts              装配：创建各模块 service、注入依赖、挂载路由
     src/config.ts           环境变量校验，启动时失败就退出
@@ -42,10 +52,7 @@ The backend stores no conversation data and uses no solution encryption, hidden 
 
 | Requirement | Approach |
 |---|---|
-| Account login | Add `modules/auth`, add authentication middleware in `app.ts` for `/api/v1/*`, and pass `userId` to services as a parameter |
-| Database | Add `infra/db`, inject it through `AppDeps`, and let each module define its own repository |
 | Save problems and conversations | Store questions, answers and conversations behind a conversation id so requests can send only the latest message |
-| Mistake notebook and weak knowledge areas | Add `modules/mistakes`, using the problem module's `points` and the tutoring conversation results |
 | Too many errors on difficult problems / faster responses | Recognition and solving are already separate, so use `AppDeps` to inject two `LanguageModel` instances by purpose: a faster vision model for recognition and a stronger reasoning model for solving |
 | Images are too large or need to be retained | Add `infra/storage` (object storage) and change the API to pass image URLs |
 | WeChat mini program or app | Add `apps/miniprogram`, call `/api/v1` directly, and import types from `@ai-tutor/shared` |

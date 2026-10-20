@@ -3,17 +3,30 @@ import type { LanguageModel } from "ai";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
-import { errorBody, handleError } from "./http/errors";
+import { AppError, errorBody, handleError } from "./http/errors";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
+import { adminRoutes, authRoutes } from "./modules/auth/auth.routes";
+import type { AuthService } from "./modules/auth/auth.service";
+import type { LearningContext } from "./modules/learning/learning.context";
+import { createLearningRoutes } from "./modules/learning/learning.routes";
+import { createUploadRoutes } from "./modules/learning/uploads.routes";
+import { createMistakeRoutes } from "./modules/mistakes/mistakes.routes";
+import { createHomeworkRoutes } from "./modules/homework/homework.routes";
+import { createVocabularyRoutes } from "./modules/vocabulary/vocabulary.routes";
+import { createTextbookAudioRoutes } from "./modules/vocabulary/textbook-audio.routes";
 
 // 比 shared 里图片字段的上限略大，留出其他字段的空间
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
 export interface AppDeps {
   model: LanguageModel;
+  auth?: AuthService;
+  cookieSecure?: boolean;
+  learning?: LearningContext;
+  lexarborBaseUrl?: string;
 }
 
 // 在这里装配各个模块。新增模块时：创建 service，注入依赖，挂载路由
@@ -32,6 +45,22 @@ export function createApp(deps: AppDeps): Hono {
   );
 
   app.get("/health", (c) => c.json({ ok: true }));
+  if (deps.auth) {
+    app.route(`${API_PREFIX}/auth`, authRoutes(deps.auth, { cookieSecure: deps.cookieSecure }));
+    app.route(`${API_PREFIX}/admin`, adminRoutes(deps.auth, { beforeDeleteUser: deps.learning ? (userId) => {
+      const db = deps.learning!.db;
+      if (db.prepare("SELECT 1 FROM learning_student_accounts WHERE user_id=? LIMIT 1").get(userId) || db.prepare("SELECT 1 FROM learning_staff WHERE user_id=?").get(userId)) throw new AppError(409, "USER_IN_USE", "账户仍关联学生或教职身份，请先解除关联");
+    } : undefined }));
+  }
+  if (deps.learning) {
+    const ctx = deps.learning;
+    app.route(`${API_PREFIX}/learning`, createLearningRoutes(ctx));
+    app.route(`${API_PREFIX}/uploads`, createUploadRoutes(ctx));
+    app.route(`${API_PREFIX}/mistakes`, createMistakeRoutes(ctx, { model: deps.model }));
+    app.route(`${API_PREFIX}/homework`, createHomeworkRoutes(ctx));
+    app.route(`${API_PREFIX}/vocabulary`, createVocabularyRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }));
+    app.route(`${API_PREFIX}/textbook-audio`, createTextbookAudioRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }));
+  }
   app.route(`${API_PREFIX}/problems`, problemRoutes(problems));
   app.route(`${API_PREFIX}/tutoring`, tutoringRoutes(tutoring));
 

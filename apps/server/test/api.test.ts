@@ -4,7 +4,6 @@ import { API_PREFIX } from "@ai-tutor/shared";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
-import { loadConfig } from "../src/config";
 
 const IMAGE = "data:image/png;base64,iVBORw0KGgo=";
 const SOLVED = `<subject>数学</subject>
@@ -214,10 +213,4 @@ test("学生取消后，识别请求中断模型调用", async () => {
   });
   assert.equal((await res.json()).error.code, "REQUEST_CANCELLED");
   assert.equal(model.doGenerateCalls.at(-1)?.abortSignal?.aborted, true, "模型调用收到了中断信号");
-});
-
-test("后端无需配置解答加密密钥即可启动", () => {
-  const config = loadConfig({ LLM_API_KEY: "synthetic-key" });
-  assert.equal(config.LLM_API_KEY, "synthetic-key");
-  assert.equal(Object.hasOwn(config, "SOLUTION_SECRET"), false);
 });

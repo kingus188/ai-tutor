@@ -1,6 +1,7 @@
 {
   "name": "ai-tutor",
   "private": true,
+  "engines": { "node": ">=22.13.0" },
   "workspaces": [
     "packages/*",
     "apps/*"

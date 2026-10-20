@@ -9,6 +9,7 @@ cd "$(dirname "$0")/../.."
 IMAGE="${1:-ai-tutor:single}"
 NAME="${NAME:-ai-tutor}"
 PORT="${PORT:-3000}"
+AUTH_VOLUME="${AUTH_VOLUME:-${NAME}-data}"
 
 if [ ! -f .env ]; then
   echo "缺少 .env：先执行 cp .env.example .env 并填好 LLM_API_KEY 等配置" >&2
@@ -19,6 +20,9 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" --restart unless-stopped \
   -p "${PORT}:3000" \
   --env-file .env \
+  -v "${AUTH_VOLUME}:/app/data" \
+  -e AUTH_DATABASE_PATH=/app/data/auth.sqlite \
+  -e LEARNING_DATABASE_PATH=/app/data/learning.sqlite \
   "$IMAGE" >/dev/null
 
 echo "已启动 ${NAME}（${IMAGE}），端口 ${PORT}，等待健康检查..."

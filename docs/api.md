@@ -2,6 +2,9 @@
 
 Submit text or a problem image directly to chat and receive a detailed worked solution as a UTF-8 stream, starting with the first reply. No recognition, structured solve, encrypted solution or special answer command is required first. All operations use `POST` and `Content-Type: application/json`.
 
+Account and administration operations are documented separately in [Accounts and permissions](auth.md#http-api). They use cookie authentication; tutoring endpoints below remain public.
+
+
 ## Migration from v0.1.1 to v0.1.2
 
 Starting with v0.1.2, the encrypted-solution API has been removed. Upgrade the frontend and backend together. Chat now needs only `messages`; resend the actual question, original images and completed conversation history rather than the old `token`. The structured solve response is now `{ answer, steps, points }`. `SOLUTION_SECRET` is no longer required or used. An old encrypted value cannot restore the question in this implementation.

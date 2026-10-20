@@ -46,6 +46,7 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 start("server", "/app/server", ["index.js"], {
   PORT: "8787",
   HOST: "127.0.0.1",
+  AUTH_DATABASE_PATH: process.env.AUTH_DATABASE_PATH || "/app/data/auth.sqlite",
 });
 start("web", "/app/web/apps/web", ["server.js"], {
   NODE_ENV: "production",

@@ -13,12 +13,17 @@ The release package contains compiled JS. The server needs only Node, with no so
 
 Both the frontend and backend listen only on localhost. Only Nginx ports 80 and 443 are exposed externally.
 
+Account setup is required even though tutoring remains public: configure `AUTH_JWT_SECRET`, first-start `AUTH_ADMIN_USERNAME`/`AUTH_ADMIN_PASSWORD`, and `AUTH_COOKIE_SECURE=true` under HTTPS. The supplied systemd unit stores accounts outside releases at `/opt/ai-tutor/data/auth.sqlite`; create that directory owned by `aitutor` before starting the service. Preserve and back up this path on upgrades/rollback. See [account configuration](auth.md#setup-and-persistence).
+
+学习模块另存 `/opt/ai-tutor/data/learning.sqlite`，由服务单元的 `LEARNING_DATABASE_PATH` 固定在发布目录外；数据库内包含学生、教职、图片及历史来源、错题、作业和词汇状态。升级、回滚与备份必须同时保留认证库和学习库，按 SQLite 一致性备份方式处理 WAL，不能在进程写入时仅复制主库。Lexarbor 词库与教材录音通过 `LEXARBOR_BASE_URL` 连接，未配置时这部分接口报告不可用，其他学习模块不受影响。
+
+
 ## 1. Server requirements
 
 | Item | Requirement |
 |---|---|
 | System | Linux (Ubuntu 22.04+ / Debian 12+ / CentOS Stream 9, etc., using systemd) |
-| Node | 22 or 24 (check with `node -v`) |
+| Node | 22.13+ or 24 (check with `node -v`); built-in SQLite is required |
 | Nginx | 1.18 or later. On Ubuntu 24.04, `apt install nginx` installs 1.24 |
 | Resources | 1 core and 1 GB are sufficient; most time is spent waiting for the model API |
 | Network | The server can reach `LLM_BASE_URL`; a domain name and HTTPS certificate are available |
@@ -95,12 +100,18 @@ Required settings:
 | `LLM_API_KEY` | The model service's API Key |
 | `LLM_BASE_URL` | The model API address, ending at `/v1`, for example `https://aiapi.guwave.com/v1` |
 | `LLM_MODEL` | Must be a multimodal model, for example `gpt-5.6-sol` or `qwen3-vl-plus` |
+| `AUTH_JWT_SECRET` | Random signing secret of at least 32 characters |
+| `AUTH_ADMIN_USERNAME` / `AUTH_ADMIN_PASSWORD` | First-start administrator credentials; see [password policy](auth.md#authentication-and-policies) |
+| `AUTH_COOKIE_SECURE` | Set `true` behind HTTPS |
+| `LEARNING_DATABASE_PATH` | 学习 SQLite；服务单元固定为 `/opt/ai-tutor/data/learning.sqlite` |
+| `LEXARBOR_BASE_URL` | 外部词库、出题和教材录音服务地址；使用词汇/录音功能时配置 |
 
 `PORT` defaults to 8787 and `HOST` to `127.0.0.1`; they generally do not need to be changed.
 
 Restrict permissions because `.env` contains secrets:
 
 ```bash
+sudo mkdir -p /opt/ai-tutor/data
 sudo chown -R aitutor:aitutor /opt/ai-tutor
 sudo chmod 600 /opt/ai-tutor/.env
 ```

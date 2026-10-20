@@ -8,11 +8,35 @@ v0.1.2 removes encrypted solution tokens and changes the `/api/v1` contract. Upg
 
 ```bash
 npm install
-cp .env.example .env   # 填 LLM_API_KEY
+cp .env.example .env # 填 LLM_API_KEY、AUTH_JWT_SECRET 和首次启动管理员账号/密码
 npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 ```
 
 Run all other commands from the repository root: `npm test`, `npm run typecheck`, and `npm run build`.
+
+Requires Node.js 22.13 or later (`node:sqlite`). Configure a random `AUTH_JWT_SECRET` of at least 32 characters. An empty database also requires `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`; the password must be 12–128 characters with uppercase, lowercase, digit and symbol. There is no default administrator password. After initialization, bootstrap credentials may be removed or left blank.
+
+## Accounts and permissions
+
+The QuantumZhou account/permission capabilities are integrated as a TypeScript module: `/account` provides registration, login, profile, password change, session refresh and logout; `/admin` provides user/role management, role assignment, disable/delete, password reset and unlock. Existing tutoring remains public. Authentication uses HttpOnly cookies and persistent SQLite sessions; it does not store tokens in browser storage.
+
+See [the account module guide](docs/auth.md) for configuration, API contracts, security policies, persistence and migration scope. Set `AUTH_COOKIE_SECURE=true` for HTTPS production. Back up the database outside versioned release directories.
+
+## Ruoyu 学习模块
+
+首页“学习空间”进入迁移后的学习功能；原公开对话解题不要求登录。沿用当前 TypeScript、Hono、Next.js 与 SQLite，没有复制 .NET/Vue 服务或移动源项目。
+
+| 模块 | 页面 | 文档 |
+| --- | --- | --- |
+| 学生档案、账号关联、开放学科、教师与助教 | `/learning`、`/learning/staff` | [学生与教职](docs/learning.md) |
+| 学习图片、指纹去重、分类、旋转与不可变来源 | `/uploads` | [图片采集](docs/uploads.md) |
+| 视觉错题分析、审核、错题本与练习追踪 | `/mistakes` | [错题](docs/mistakes.md) |
+| 作业布置、提交、评分与周期打卡 | `/homework` | [作业](docs/homework.md) |
+| 学习计划、词卡、复习、统计与教材录音 | `/vocabulary`、`/textbook-audio` | [词汇与录音](docs/vocabulary.md) |
+
+配置 `LEARNING_DATABASE_PATH` 持久化学习状态和图片，默认 `data/learning.sqlite`。Docker 启动脚本将认证库与学习库放入同一持久卷。外部 Lexarbor 的词库、出题与录音接口由 `LEXARBOR_BASE_URL` 指定；未配置时返回明确的不可用错误，不生成模拟数据。
+
+本次范围是源仓库内功能重写，不导入真实用户数据，不迁入 SignaCore、Quaestura、Doctheca、Ruoyu.Admin 等独立产品，也不保留旧微服务 URL 兼容层。
 
 Deployment: `npm run package` creates a release package containing only compiled JS. See [docs/deploy.md](docs/deploy.md) for deployment steps.
 

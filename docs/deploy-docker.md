@@ -5,6 +5,9 @@ One image contains the entire application: the Next frontend (externally accessi
 The browser needs only the frontend port; the frontend forwards `/api` to the backend in the same container using an address fixed at build time.
 Configuration is injected through environment variables (`--env-file`), and `.env` is excluded from the image.
 
+The account module requires Node 22.13+ (or 24), a random `AUTH_JWT_SECRET` and first-start administrator credentials in `.env`; set `AUTH_COOKIE_SECURE=true` when serving through HTTPS. Persist `/app/data` using a named volume or bind mount. `deploy/docker/run.sh` does this automatically using `AUTH_VOLUME` (default `${NAME}-data`). For every manual `docker run` example below, also add `-v ai-tutor-data:/app/data`. Keep this volume across rebuilds, upgrades and rollback. See [accounts and permissions](auth.md).
+
+
 The default base image is `node:22-bookworm-slim`. If Docker Hub is inaccessible, switch to a cached source:
 
 ```bash
@@ -18,9 +21,9 @@ servers without native dependency problems. Local builds require buildx (include
 ## Starting the container
 
 ```bash
-cp .env.example .env                # 填 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL
+cp .env.example .env                # 填模型配置、AUTH_JWT_SECRET 和首次启动管理员凭据
 docker run -d --name ai-tutor --restart unless-stopped \
-  -p 3010:3000 --env-file .env \
+  -p 3010:3000 --env-file .env -v ai-tutor-data:/app/data \
   ai-tutor:版本
 ```
 
@@ -53,7 +56,7 @@ For a URL prefix, build a separate image:
 ```bash
 docker build --build-arg BASE_PATH=/tutor -t ai-tutor:prefixed .
 docker run -d --name ai-tutor-prefixed --restart unless-stopped \
-  -p 3010:3000 --env-file .env ai-tutor:prefixed
+  -p 3010:3000 --env-file .env -v ai-tutor-data:/app/data ai-tutor:prefixed
 # Base URL: http://<server-ip>:3010/tutor
 # Chat URL: http://<server-ip>:3010/tutor/api/v1/tutoring/chat
 node examples/tutoring-client.mjs http://192.168.20.31:3010/tutor --text '解方程 x + 1 = 3。'
@@ -61,7 +64,7 @@ node examples/tutoring-client.mjs http://192.168.20.31:3010/tutor --text '解方
 
 Use one container per host port. `BASE_PATH` is a Docker **build argument** that sets `NEXT_PUBLIC_BASE_PATH` for Next and the browser API prefix. Use a leading slash and no trailing slash, such as `/tutor`; omit it for a root deployment. Changing a runtime environment variable alone does not change the built paths. Next removes the prefix when rewriting to the private backend's `/api/v1/*`. Its backend `API_ORIGIN` is also fixed at build time, defaulting to `http://127.0.0.1:8787`; keep that default for this single-container layout. The Dockerfile does not offer an `API_ORIGIN` build argument. For a custom non-Docker build, set `API_ORIGIN` before `npm run build`.
 
-Model keys and provider settings belong only in the server environment. Chat accepts the question and full conversation history directly; no solution secret or encrypted state is required. The integrating application and gateway own authentication, access control, stored history and forwarding caller cancellation. Direct LAN access relies on your network/access controls; the image adds no service-authentication scheme.
+Model keys and provider settings belong only in the server environment. Chat accepts the question and full conversation history directly; no solution secret or encrypted state is required. The integrating application and gateway own access control for public tutoring, stored conversation history and forwarding caller cancellation. The account module authenticates account administration only; it does not add service authentication or restrict tutoring endpoints.
 
 ## An external gateway is still required
 
@@ -83,7 +86,7 @@ Next's own proxy timeout is **180 seconds**; a 300-second Nginx timeout does not
 ```bash
 docker build -t ai-tutor:新版本 .
 docker stop ai-tutor && docker rm ai-tutor
-docker run -d --name ai-tutor --restart unless-stopped -p 3010:3000 --env-file .env ai-tutor:新版本
+docker run -d --name ai-tutor --restart unless-stopped -p 3010:3000 --env-file .env -v ai-tutor-data:/app/data ai-tutor:新版本
 # 回滚：用旧版本 tag 重复上面的 run
 ```
 
