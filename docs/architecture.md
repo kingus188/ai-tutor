@@ -48,6 +48,10 @@ Optional JSON operations remain available: `/api/v1/problems/recognize` transcri
 
 The backend stores no conversation data and uses no solution encryption, hidden answer state or solution credential. Existing clients must send the actual question/history instead of relying on v0.1.1's encrypted state. The single-page frontend displays direct answers and supports follow-ups and stopping generation.
 
+首页采用移动端优先的学习桌面布局：页头左侧为品牌，右侧为圆形账户入口，统一进入 `/account`，由账户页按当前会话显示登录表单或账户信息。欢迎区保留机器人；拍题为横向主操作，相册与语音 / 打字并列为次操作，后者聚焦底部输入框（语音使用输入法能力）。独立的“我的学习空间”入口位于解题卡片下方，进入 `/learning`，不与即时问答操作混排。示例题位于其后，底部输入框保持可见，内容区域独立滚动。
+
+进入对话后，页头仅显示“小智老师”和“新题”，不显示账户及学习空间入口；“新题”中断当前请求、清空对话与输入并返回首页。拍题和相册卡片保留可通过键盘聚焦的原生文件控件。布局验收覆盖 320、375、480 和 1066px 视口，无横向溢出。
+
 ## Future extensions
 
 | Requirement | Approach |

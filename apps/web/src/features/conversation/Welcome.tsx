@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { ProblemInput } from "@/shared/api/client";
 import { compressImage } from "@/shared/lib/compress-image";
 import { CameraInput } from "@/shared/ui/CameraInput";
@@ -30,51 +31,60 @@ export function Welcome({ busy, onAsk, onImageError }: WelcomeProps) {
     <div className="welcome">
       <section className="hero">
         <div className="hero-text">
-          <h2>Hi，我是小智老师！</h2>
-          <p>不会的题拍给我，详细解答并讲清每一步</p>
+          <p className="hero-eyebrow">今天，弄懂一道题</p>
+          <h2>不会的题，<br />一起弄明白。</h2>
+          <p>拍下题目，讲清思路和每一步。</p>
         </div>
         <img className="hero-mascot" src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/mascot.webp`} alt="" width={132} height={139} />
       </section>
 
-      <section className="panel">
+      <section className="panel" aria-labelledby="tutoring-title">
         <div className="panel-title">
-          <strong>AI 辅导</strong>
-          <span>初中九门学科都能问</span>
+          <h3 id="tutoring-title">开始解题</h3>
+          <span>初中九门学科</span>
         </div>
         <div className="feature-grid">
           <label className="feature feature-main">
             <CameraInput disabled={busy} onFile={askWithImage} />
-            <strong>拍题解答</strong>
-            <span className="feature-desc">拍下题目，直接获得详细解答</span>
-            <span className="feature-icon" aria-hidden>
-              📷
+            <span className="camera-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.8">
+                <path d="M4 10h6l2-4h8l2 4h6v16H4z" strokeLinejoin="round" />
+                <circle cx="16" cy="18" r="5" />
+              </svg>
             </span>
+            <span className="feature-copy"><strong>拍题解答</strong><span className="feature-desc">拍下题目，获取详细讲解</span></span>
+            <span className="feature-arrow" aria-hidden="true">↗</span>
           </label>
           <label className="feature feature-album">
             <CameraInput camera={false} disabled={busy} onFile={askWithImage} />
             <strong>相册选题</strong>
-            <span className="feature-desc">用已经拍好的照片</span>
-            <span className="feature-icon small" aria-hidden>
-              🖼️
-            </span>
+            <span className="feature-desc">从已有照片中选择</span>
           </label>
           {/* 语音输入交给手机输入法自带的麦克风：点这里弹出键盘即可 */}
           <button className="feature feature-type" onClick={() => document.getElementById(COMPOSER_INPUT_ID)?.focus()}>
             <strong>语音 / 打字</strong>
-            <span className="feature-desc">输入法🎤说出题目</span>
-            <span className="feature-icon small" aria-hidden>
-              ✏️
-            </span>
+            <span className="feature-desc">也可用输入法语音输入</span>
           </button>
         </div>
       </section>
 
+      <Link className="learning-entry" href="/learning">
+        <span className="learning-symbol" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="1.7">
+            <path d="M3 5.5C6 4 9 4 12 6c3-2 6-2 9-.5v14c-3-1.5-6-1.5-9 .5-3-2-6-2-9-.5z" strokeLinejoin="round" />
+            <path d="M12 6v14" />
+          </svg>
+        </span>
+        <span className="learning-copy"><strong>我的学习空间</strong><span>错题、作业、词汇与学习记录</span></span>
+        <span className="learning-arrow" aria-hidden="true">→</span>
+      </Link>
+
       <section className="suggestions">
-        <div className="section-label">试试这样问</div>
+        <h3 className="section-label">没有题目？试试这样问</h3>
         {SUGGESTIONS.map((s) => (
           <button key={s.text} className="suggestion" disabled={busy} onClick={() => onAsk({ text: s.text })}>
             <span className="suggestion-tag">{s.subject}</span>
-            {s.text}
+            <span className="suggestion-text">{s.text}</span><span className="suggestion-arrow" aria-hidden="true">↗</span>
           </button>
         ))}
       </section>

@@ -28,16 +28,24 @@ export function ConversationPage() {
 
   return (
     <div className="app">
-      <header className="app-header">
-        <span className="header-side"><Link className="header-action" href="/account" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none" }}>账户</Link><Link className="header-action" href="/learning" style={{ display: "inline-flex", alignItems: "center", textDecoration: "none" }}>学习空间</Link></span>
-        <h1>{started ? "小智老师" : ""}</h1>
-        <span className="header-side">
-          {started && (
-            <button className="header-action" onClick={startOver} aria-label="新对话">
-              新题
-            </button>
-          )}
-        </span>
+      <header className={`app-header${started ? "" : " home-header"}`}>
+        {started ? (
+          <>
+            <span aria-hidden="true" />
+            <h1>小智老师</h1>
+            <button className="header-action" onClick={startOver} aria-label="新对话">新题</button>
+          </>
+        ) : (
+          <>
+            <h1 className="home-brand">小智<span>你的 AI 学习助手</span></h1>
+            <Link className="account-entry" href="/account" aria-label="我的账户 / 登录" title="我的账户 / 登录">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <circle cx="12" cy="8" r="3.5" />
+                <path d="M5 21v-2a7 7 0 0 1 14 0v2" />
+              </svg>
+            </Link>
+          </>
+        )}
       </header>
 
       <main className="app-body">
