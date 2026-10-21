@@ -2,6 +2,8 @@
 
 The `/homework` workspace supports teachers/assistants assigned to a student and linked student accounts. Administrators may manage all students. Teaching authority comes from learner staff membership, student assignment and the open subject, never from a task's creator ID. Each task records its actual creator; reviews and annotations record the actual editing teacher.
 
+The task list and assignment subject selector display Chinese subject names (for example, `数学`); option values and API payloads retain the canonical codes (`math`). They reuse the upload workspace's subject labels from `apps/web/src/shared/lib/learning-subject-labels.ts`.
+
 ## Workflows
 
 - Teachers create a Normal assignment for one or more students, with independent rows sharing a batch ID. Instructions are limited to 2,000 characters. Students see the grading scheme before submitting: Points (default 100, maximum 10,000, minimum 0.01), Percentage, or CommentOnly. Scores accept at most two decimal places. Teachers can update title, instructions and deadline. A subject change requires authorization and cannot invalidate existing pictures or a vocabulary reference.

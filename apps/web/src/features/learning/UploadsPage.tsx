@@ -5,9 +5,9 @@ import type { LearningUpload, UploadClassification } from "@ai-tutor/shared";
 import { LearningShell } from "./LearningShell";
 import { learningRequest } from "./api";
 import { Feedback } from "../auth/AuthShell";
+import { learningSubjectLabels as subjectLabels } from "@/shared/lib/learning-subject-labels";
 
 type Student = { id: string; name: string; subjects: string[] };
-const subjectLabels: Record<string,string> = {chinese:"语文",math:"数学",english:"英语",physics:"物理",chemistry:"化学",biology:"生物",history:"历史",geography:"地理",politics:"政治"};
 const statusLabels: Record<LearningUpload["status"],string> = {staged:"待分类",processing:"待处理",review:"待审核",completed:"已完成",returned:"已退回"};
 
 export function UploadsPage() {

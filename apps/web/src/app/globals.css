@@ -38,9 +38,6 @@ button, label, summary { touch-action: manipulation; }
 button { font: inherit; color: inherit; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* 用 label 包住隐藏的 file input 来触发拍照 */
-input[type="file"] { display: none; }
-
 .error { margin: 0; color: var(--danger); font-size: 14px; }
 
 /* ---------- 整体框架 ---------- */
@@ -140,7 +137,7 @@ input[type="file"] { display: none; }
   cursor: pointer;
 }
 /* 保留原生文件选择器与键盘焦点，label 卡片不隐藏其可访问控件。 */
-.feature input[type="file"] { display: block; position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; }
+.feature input[type="file"], .pill-camera input[type="file"] { position: absolute; width: 1px; height: 1px; padding: 0; opacity: 0; }
 .feature:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 .feature strong { font-size: 15px; font-weight: 650; }
 .feature-desc { display: block; color: #596884; font-size: 11px; line-height: 1.6; }
