@@ -81,7 +81,8 @@ const model = new MockLanguageModelV4({
     return { stream };
   },
 });
-const app = createApp({ model });
+// This synthetic contract run sends a whole suite from one loopback client.
+const app = createApp({ model, rateLimit: { requestsPerMinute: 1000, trustProxy: false } });
 const paths: string[] = [];
 const backend = serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
   paths.push(new URL(request.url).pathname);

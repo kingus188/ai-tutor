@@ -13,6 +13,8 @@ The release package contains compiled JS. The server needs only Node, with no so
 
 Both the frontend and backend listen only on localhost. Only Nginx ports 80 and 443 are exposed externally.
 
+应用还提供每客户端频率限制、持久化每日模型调用上限和输出 token 上限；部署前按 [上线保护与数据管理](production-safeguards.md) 确认额度、可信代理、单实例边界及学生数据处理规则。Nginx 的 `limit_req` 继续保留。
+
 Account setup is required even though tutoring remains public: configure `AUTH_JWT_SECRET`, first-start `AUTH_ADMIN_USERNAME`/`AUTH_ADMIN_PASSWORD`, and `AUTH_COOKIE_SECURE=true` under HTTPS. The supplied systemd unit stores accounts outside releases at `/opt/ai-tutor/data/auth.sqlite`; create that directory owned by `aitutor` before starting the service. Preserve and back up this path on upgrades/rollback. See [account configuration](auth.md#setup-and-persistence).
 
 学习模块另存 `/opt/ai-tutor/data/learning.sqlite`，由服务单元的 `LEARNING_DATABASE_PATH` 固定在发布目录外；数据库内包含学生、教职、图片及历史来源、错题、作业和词汇状态。升级、回滚与备份必须同时保留认证库和学习库，按 SQLite 一致性备份方式处理 WAL，不能在进程写入时仅复制主库。Lexarbor 词库与教材录音通过 `LEXARBOR_BASE_URL` 连接，未配置时这部分接口报告不可用，其他学习模块不受影响。

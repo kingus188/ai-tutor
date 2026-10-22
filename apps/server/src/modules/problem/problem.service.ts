@@ -1,7 +1,11 @@
-import type { RecognizeProblemResponse, SolveProblemRequest, SolveProblemResponse } from "@ai-tutor/shared";
+import type {
+  RecognizeProblemResponse,
+  SolveProblemRequest,
+  SolveProblemResponse,
+} from "@ai-tutor/shared";
 import { generateText, type LanguageModel, type UserContent } from "ai";
 import { AppError } from "../../http/errors";
-import { imagePart } from "../../infra/llm/ai-sdk";
+import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
 import { parseRecognizeOutput, RECOGNIZE_PROMPT } from "./recognize.prompt";
 import { parseSolveOutput, solvePrompt } from "./solve.prompt";
 
@@ -15,20 +19,42 @@ export type ProblemInput = { image: string } | { text: string };
 // signal：学生取消或断开连接时中断模型调用，不再继续消耗费用
 export interface ProblemService {
   // 第一步：只识别题目，尽快显示给学生
-  recognize(input: ProblemInput, signal?: AbortSignal): Promise<RecognizeProblemResponse>;
+  recognize(
+    input: ProblemInput,
+    signal?: AbortSignal,
+  ): Promise<RecognizeProblemResponse>;
   // 可选的结构化解题接口，直接返回答案、步骤和知识点。
-  solve(request: SolveProblemRequest, signal?: AbortSignal): Promise<SolveProblemResponse>;
+  solve(
+    request: SolveProblemRequest,
+    signal?: AbortSignal,
+  ): Promise<SolveProblemResponse>;
 }
 
-export function createProblemService({ model }: ProblemServiceDeps): ProblemService {
-  async function ask(content: UserContent, signal: AbortSignal | undefined, step: string): Promise<string> {
+export function createProblemService({
+  model,
+}: ProblemServiceDeps): ProblemService {
+  async function ask(
+    content: UserContent,
+    signal: AbortSignal | undefined,
+    step: string,
+  ): Promise<string> {
     try {
-      const { text } = await generateText({ model, messages: [{ role: "user", content }], abortSignal: signal });
+      const { text } = await generateText({
+        model,
+        messages: [{ role: "user", content }],
+        abortSignal: signal,
+      });
       return text;
     } catch (err) {
-      if (signal?.aborted) throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+      if (signal?.aborted)
+        throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+      rethrowModelAppError(err);
       console.error(`problem ${step}: llm call failed`, err);
-      throw new AppError(502, "LLM_UNAVAILABLE", "AI 服务暂时不可用，请稍后再试");
+      throw new AppError(
+        502,
+        "LLM_UNAVAILABLE",
+        "AI 服务暂时不可用，请稍后再试",
+      );
     }
   }
 
@@ -39,7 +65,9 @@ export function createProblemService({ model }: ProblemServiceDeps): ProblemServ
           ? [imagePart(input.image), { type: "text", text: RECOGNIZE_PROMPT }]
           : `${RECOGNIZE_PROMPT}\n\n学生输入的题目：\n${input.text}`;
 
-      const output = parseRecognizeOutput(await ask(content, signal, "recognize"));
+      const output = parseRecognizeOutput(
+        await ask(content, signal, "recognize"),
+      );
       if (!output.ok) {
         console.warn("problem recognize: unrecognized", output.reason);
         throw new AppError(422, "PROBLEM_UNRECOGNIZED", output.reason);
@@ -49,14 +77,26 @@ export function createProblemService({ model }: ProblemServiceDeps): ProblemServ
 
     async solve({ subject, question, image }, signal) {
       const prompt = solvePrompt(question, Boolean(image));
-      const content: UserContent = image ? [imagePart(image), { type: "text", text: prompt }] : prompt;
+      const content: UserContent = image
+        ? [imagePart(image), { type: "text", text: prompt }]
+        : prompt;
 
       const output = parseSolveOutput(await ask(content, signal, "solve"));
       if (!output.ok) {
-        console.warn("problem solve: missing answer or solution steps in model output");
-        throw new AppError(502, "SOLVE_FAILED", "老师这次没能给出完整解答，请重试或换一道题");
+        console.warn(
+          "problem solve: missing answer or solution steps in model output",
+        );
+        throw new AppError(
+          502,
+          "SOLVE_FAILED",
+          "老师这次没能给出完整解答，请重试或换一道题",
+        );
       }
-      return { answer: output.answer, steps: output.steps, points: output.points };
+      return {
+        answer: output.answer,
+        steps: output.steps,
+        points: output.points,
+      };
     },
   };
 }

@@ -12,12 +12,15 @@ export const RECOGNIZE_PROMPT = `你是一位细心的初中老师。学生提�
 
 如果没有可识别的题目（比如图片太模糊，或者输入的不是一道题），只输出：<error>一句话说明原因，并告诉学生怎么做</error>`;
 
-export type RecognizeOutput = { ok: true; subject: string; question: string } | { ok: false; reason: string };
+export type RecognizeOutput =
+  | { ok: true; subject: string; question: string }
+  | { ok: false; reason: string };
 
 export function parseRecognizeOutput(text: string): RecognizeOutput {
   const reason = readTag(text, "error");
   if (reason) return { ok: false, reason };
   const question = readTag(text, "question");
-  if (!question) return { ok: false, reason: "没能识别出题目，请换个角度重新拍一张" };
+  if (!question)
+    return { ok: false, reason: "没能识别出题目，请换个角度重新拍一张" };
   return { ok: true, subject: readTag(text, "subject"), question };
 }

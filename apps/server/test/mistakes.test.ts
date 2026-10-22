@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hono } from "hono";
 import { MockLanguageModelV4 } from "ai/test";
+import { wrapLanguageModel } from "ai";
 import type { AuthUser } from "@ai-tutor/shared";
 import { createAuthService } from "../src/modules/auth/auth.service";
 import { createLearningContext } from "../src/modules/learning/learning.context";
 import { createMistakeRoutes } from "../src/modules/mistakes/mistakes.routes";
 import { handleError } from "../src/http/errors";
+import { llmUsageLimit } from "../src/infra/llm/usage-limit";
 import { initializeUploads, UploadService } from "../src/modules/learning/uploads.service";
 
-function setup(output = '[{"imageIndices":[0],"rootCause":"移项时忘记改变符号","question":"x+1=2","answer":"x=1","knowledgePoints":["一元一次方程"]}]') {
+function setup(output = '[{"imageIndices":[0],"rootCause":"移项时忘记改变符号","question":"x+1=2","answer":"x=1","knowledgePoints":["一元一次方程"]}]', dailyCalls?: number) {
   const auth = createAuthService({ databasePath: ":memory:", jwtSecret: "x".repeat(40), adminUsername: "admin", adminPassword: "Admin-password-123!" });
   const context = createLearningContext({ databasePath: ":memory:", auth });
   initializeUploads(context);
@@ -19,10 +21,30 @@ function setup(output = '[{"imageIndices":[0],"rootCause":"移项时忘记改变
   let actor = { id: "teacher", roles: [] } as unknown as AuthUser;
   context.actor = () => actor;
   const model = new MockLanguageModelV4({ doGenerate: async () => ({ content: [{type: "text", text: output}], finishReason: { unified: "stop", raw: undefined }, usage: { inputTokens: {total:1,noCache:1,cacheRead:undefined,cacheWrite:undefined},outputTokens:{total:1,text:1,reasoning:undefined}}, warnings: [] }) });
-  const app = new Hono().onError(handleError).route("/mistakes", createMistakeRoutes(context, {model}));
+  const guardedModel = dailyCalls === undefined ? model : wrapLanguageModel({ model, middleware: llmUsageLimit({ db: context.db, dailyCalls, maxOutputTokens: 4096 }) });
+  const app = new Hono().onError(handleError).route("/mistakes", createMistakeRoutes(context, {model: guardedModel}));
   const request = (path: string, body?: unknown, method = "POST") => app.request(`/mistakes${path}`, { method, headers: { "Content-Type": "application/json", "X-Requested-With": "ai-tutor" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return { app, request, context, model, image, actor: (id: string) => { actor = { id, roles: [] } as unknown as AuthUser; }, close: () => {context.db.close();auth.close();} };
 }
+
+test("daily quota blocks mistake analysis and reanalysis without changing existing records", async () => {
+  const f = setup(undefined, 1);
+  try {
+    const [item] = await (await f.request("/submit", { uploadId: "u" })).json();
+    const reanalysis = await f.request(`/${item.id}/reanalyze`, {});
+    assert.equal(reanalysis.status, 429);
+    assert.equal((await reanalysis.json()).error.code, "LLM_DAILY_LIMIT");
+    assert.equal(f.context.db.prepare("SELECT root_cause FROM learning_mistakes WHERE id=?").get(item.id)!.root_cause, item.rootCause);
+    f.context.db.prepare("INSERT INTO learning_uploads (id,student_id,subject,classification,status,images,created_at,revision) VALUES ('u2','s','math','mistake','staged',?,1,'revision-2')").run(JSON.stringify([f.image]));
+    const submission = await f.request("/submit", { uploadId: "u2" });
+    assert.equal(submission.status, 429);
+    assert.equal((await submission.json()).error.code, "LLM_DAILY_LIMIT");
+    assert.equal(f.context.db.prepare("SELECT status FROM learning_uploads WHERE id='u2'").get()!.status, "staged");
+    assert.equal(f.context.db.prepare("SELECT count(*) AS n FROM learning_mistakes").get()!.n, 1);
+    assert.equal(f.context.db.prepare("SELECT count(*) AS n FROM learning_mistake_analyses").get()!.n, 0);
+    assert.equal(f.model.doGenerateCalls.length, 1);
+  } finally { f.close(); }
+});
 
 test("mistake upload is analyzed once, review gates practice and completion, snapshots survive source edits", async () => {
   const f = setup();

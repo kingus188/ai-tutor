@@ -68,7 +68,7 @@ Model keys and provider settings belong only in the server environment. Chat acc
 
 ## An external gateway is still required
 
-The image does not include TLS or rate limiting. For public deployments, keep a gateway in front of the container (host Nginx / cloud LB / Cloudflare,
+The image includes application rate limiting and a persistent daily model-call quota, but does not terminate TLS. Configure limits and trusted client addresses using [production safeguards](production-safeguards.md). For public deployments, keep a gateway in front of the container (host Nginx / cloud LB / Cloudflare,
 etc.) and retain these Nginx settings from [deploy.md](deploy.md):
 
 | Setting | Reason |

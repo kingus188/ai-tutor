@@ -1,7 +1,11 @@
 import type { ChatMessage, TutoringChatRequest } from "@ai-tutor/shared";
 import { type LanguageModel, type ModelMessage, streamText } from "ai";
 import { AppError } from "../../http/errors";
-import { imagePart, startTextStream } from "../../infra/llm/ai-sdk";
+import {
+  imagePart,
+  rethrowModelAppError,
+  startTextStream,
+} from "../../infra/llm/ai-sdk";
 import { tutorPrompt } from "./tutor.prompt";
 
 interface TutoringServiceDeps {
@@ -9,7 +13,10 @@ interface TutoringServiceDeps {
 }
 
 export interface TutoringService {
-  chat(request: TutoringChatRequest, signal?: AbortSignal): Promise<AsyncIterable<string>>;
+  chat(
+    request: TutoringChatRequest,
+    signal?: AbortSignal,
+  ): Promise<AsyncIterable<string>>;
 }
 
 const DEFAULT_IMAGE_TEXT = "请直接解答图片中的题目，并说明解题步骤。";
@@ -17,7 +24,8 @@ const DEFAULT_IMAGE_TEXT = "请直接解答图片中的题目，并说明解题�
 // 保留用户图片，后续追问仍能参考原题；客户端不能注入 system 消息。
 export function toModelMessages(messages: ChatMessage[]): ModelMessage[] {
   return messages.map((m): ModelMessage => {
-    if (m.role === "assistant" || !m.image) return { role: m.role, content: m.content };
+    if (m.role === "assistant" || !m.image)
+      return { role: m.role, content: m.content };
     return {
       role: "user",
       content: [
@@ -28,7 +36,9 @@ export function toModelMessages(messages: ChatMessage[]): ModelMessage[] {
   });
 }
 
-export function createTutoringService({ model }: TutoringServiceDeps): TutoringService {
+export function createTutoringService({
+  model,
+}: TutoringServiceDeps): TutoringService {
   return {
     async chat({ messages }, signal) {
       try {
@@ -43,9 +53,15 @@ export function createTutoringService({ model }: TutoringServiceDeps): TutoringS
         });
         return await startTextStream(result.stream, signal);
       } catch (err) {
-        if (signal?.aborted) throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+        if (signal?.aborted)
+          throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+        rethrowModelAppError(err);
         console.error("tutoring chat: llm call failed", err);
-        throw new AppError(502, "LLM_UNAVAILABLE", "AI 服务暂时不可用，请稍后再试");
+        throw new AppError(
+          502,
+          "LLM_UNAVAILABLE",
+          "AI 服务暂时不可用，请稍后再试",
+        );
       }
     },
   };

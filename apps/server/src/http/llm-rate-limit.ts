@@ -1,0 +1,80 @@
+import { getConnInfo } from "@hono/node-server/conninfo";
+import { isIP } from "node:net";
+import type { MiddlewareHandler } from "hono";
+import { API_PREFIX } from "@ai-tutor/shared";
+import { errorBody } from "./errors";
+
+interface RateLimitOptions {
+  requestsPerMinute?: number;
+  trustProxy?: boolean;
+  now?: () => number;
+}
+
+const WINDOW_MS = 60_000;
+const MAX_CLIENTS = 10_000;
+const MODEL_PATHS = new Set([
+  `${API_PREFIX}/problems/recognize`,
+  `${API_PREFIX}/problems/solve`,
+  `${API_PREFIX}/tutoring/chat`,
+  `${API_PREFIX}/mistakes/submit`,
+]);
+const REANALYZE_PATH = new RegExp(`^${API_PREFIX}/mistakes/[^/]+/reanalyze$`);
+
+export function llmRateLimit(
+  options: RateLimitOptions = {},
+): MiddlewareHandler {
+  const limit = options.requestsPerMinute ?? 30;
+  const now = options.now ?? Date.now;
+  // shortcut: counters are per process; use a shared gateway before running multiple instances.
+  const clients = new Map<string, { count: number; expiresAt: number }>();
+  let nextCleanup = 0;
+
+  return async (c, next) => {
+    const path = c.req.path.replace(/\/+$/, "");
+    const usesModel = MODEL_PATHS.has(path) || REANALYZE_PATH.test(path);
+    if (c.req.method !== "POST" || !usesModel) return next();
+
+    const time = now();
+    if (time >= nextCleanup) {
+      for (const [key, value] of clients) {
+        if (value.expiresAt <= time) clients.delete(key);
+      }
+      nextCleanup = time + WINDOW_MS;
+    }
+
+    const peer =
+      c.env?.incoming || c.env?.server?.incoming
+        ? getConnInfo(c).remote.address?.replace(/^::ffff:/, "")
+        : undefined;
+    const forwarded = c.req.header("X-Real-IP");
+    const isLoopback = peer === "127.0.0.1" || peer === "::1";
+    const client =
+      options.trustProxy && isLoopback && forwarded && isIP(forwarded)
+        ? forwarded
+        : (peer ?? "unknown");
+    let bucket = clients.get(client);
+    if (bucket && bucket.expiresAt <= time) bucket = undefined;
+    if (
+      (!bucket && clients.size >= MAX_CLIENTS) ||
+      (bucket && bucket.count >= limit)
+    ) {
+      c.header(
+        "Retry-After",
+        String(
+          Math.max(
+            1,
+            Math.ceil(((bucket?.expiresAt ?? nextCleanup) - time) / 1000),
+          ),
+        ),
+      );
+      c.header("Cache-Control", "no-store");
+      return c.json(errorBody("RATE_LIMITED", "请求太频繁，请稍后再试"), 429);
+    }
+    if (!bucket) {
+      bucket = { count: 0, expiresAt: time + WINDOW_MS };
+      clients.set(client, bucket);
+    }
+    bucket.count++;
+    await next();
+  };
+}

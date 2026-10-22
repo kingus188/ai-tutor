@@ -1,5 +1,12 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { FilePart, LanguageModel, TextStreamPart, ToolSet } from "ai";
+import { RetryError } from "ai";
+import type { FilePart, TextStreamPart, ToolSet } from "ai";
+import { AppError } from "../../http/errors";
+
+export function rethrowModelAppError(error: unknown): void {
+  const lastError = RetryError.isInstance(error) ? error.lastError : error;
+  if (lastError instanceof AppError) throw lastError;
+}
 
 interface ChatModelOptions {
   apiKey: string;
@@ -9,8 +16,10 @@ interface ChatModelOptions {
 
 // 用标准的 chat completions 协议接入：阿里云百炼、豆包、智谱、New API 等网关都支持。
 // 业务模块只依赖 AI SDK 的 LanguageModel，换厂商只改这里。
-export function createChatModel({ apiKey, baseURL, model }: ChatModelOptions): LanguageModel {
-  return createOpenAICompatible({ name: "llm", apiKey, baseURL }).chatModel(model);
+export function createChatModel({ apiKey, baseURL, model }: ChatModelOptions) {
+  return createOpenAICompatible({ name: "llm", apiKey, baseURL }).chatModel(
+    model,
+  );
 }
 
 // 前端传来的是 data URL（已由 shared 里的 schema 校验过格式）
@@ -30,9 +39,11 @@ export async function startTextStream(
   const iterator = stream[Symbol.asyncIterator]();
   let finished = false;
   let finishRead!: () => void;
-  const stopped = new Promise<IteratorResult<TextStreamPart<ToolSet>>>((resolve) => {
-    finishRead = () => resolve({ done: true, value: undefined });
-  });
+  const stopped = new Promise<IteratorResult<TextStreamPart<ToolSet>>>(
+    (resolve) => {
+      finishRead = () => resolve({ done: true, value: undefined });
+    },
+  );
 
   function cleanup() {
     if (finished) return;
@@ -41,7 +52,9 @@ export async function startTextStream(
     signal?.removeEventListener("abort", onAbort);
     // An async generator's return may wait behind a stalled next(). Start cleanup
     // without letting an uncooperative source hold the HTTP operation open.
-    try { void Promise.resolve(iterator.return?.()).catch(() => {}); } catch {}
+    try {
+      void Promise.resolve(iterator.return?.()).catch(() => {});
+    } catch {}
   }
 
   function onAbort() {
@@ -76,7 +89,9 @@ export async function startTextStream(
   }
 
   const chunks: AsyncIterableIterator<string> = {
-    [Symbol.asyncIterator]() { return this; },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
     async next() {
       try {
         if (finished) return { done: true, value: undefined };

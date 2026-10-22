@@ -19,7 +19,8 @@ export function tutoringRoutes(tutoring: TutoringService): Hono {
     try {
       // Wait for first text so upstream failures can still return a JSON error.
       chunks = await tutoring.chat(request, operation.signal);
-      if (operation.signal.aborted) throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+      if (operation.signal.aborted)
+        throw new AppError(400, "REQUEST_CANCELLED", "已取消");
     } catch (err) {
       requestSignal.removeEventListener("abort", abortRequest);
       throw err;

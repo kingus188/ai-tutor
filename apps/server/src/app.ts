@@ -3,6 +3,7 @@ import type { LanguageModel } from "ai";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
+import { llmRateLimit } from "./http/llm-rate-limit";
 import { AppError, errorBody, handleError } from "./http/errors";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
@@ -27,6 +28,7 @@ export interface AppDeps {
   cookieSecure?: boolean;
   learning?: LearningContext;
   lexarborBaseUrl?: string;
+  rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
 }
 
 // 在这里装配各个模块。新增模块时：创建 service，注入依赖，挂载路由
@@ -36,30 +38,65 @@ export function createApp(deps: AppDeps): Hono {
 
   const app = new Hono();
   app.use(logger());
+  app.use(`${API_PREFIX}/*`, llmRateLimit(deps.rateLimit));
   app.use(
     `${API_PREFIX}/*`,
     bodyLimit({
       maxSize: MAX_BODY_BYTES,
-      onError: (c) => c.json(errorBody("PAYLOAD_TOO_LARGE", "图片太大了，请重新拍一张"), 413),
+      onError: (c) =>
+        c.json(errorBody("PAYLOAD_TOO_LARGE", "图片太大了，请重新拍一张"), 413),
     }),
   );
 
   app.get("/health", (c) => c.json({ ok: true }));
   if (deps.auth) {
-    app.route(`${API_PREFIX}/auth`, authRoutes(deps.auth, { cookieSecure: deps.cookieSecure }));
-    app.route(`${API_PREFIX}/admin`, adminRoutes(deps.auth, { beforeDeleteUser: deps.learning ? (userId) => {
-      const db = deps.learning!.db;
-      if (db.prepare("SELECT 1 FROM learning_student_accounts WHERE user_id=? LIMIT 1").get(userId) || db.prepare("SELECT 1 FROM learning_staff WHERE user_id=?").get(userId)) throw new AppError(409, "USER_IN_USE", "账户仍关联学生或教职身份，请先解除关联");
-    } : undefined }));
+    app.route(
+      `${API_PREFIX}/auth`,
+      authRoutes(deps.auth, { cookieSecure: deps.cookieSecure }),
+    );
+    app.route(
+      `${API_PREFIX}/admin`,
+      adminRoutes(deps.auth, {
+        beforeDeleteUser: deps.learning
+          ? (userId) => {
+              const db = deps.learning!.db;
+              if (
+                db
+                  .prepare(
+                    "SELECT 1 FROM learning_student_accounts WHERE user_id=? LIMIT 1",
+                  )
+                  .get(userId) ||
+                db
+                  .prepare("SELECT 1 FROM learning_staff WHERE user_id=?")
+                  .get(userId)
+              )
+                throw new AppError(
+                  409,
+                  "USER_IN_USE",
+                  "账户仍关联学生或教职身份，请先解除关联",
+                );
+            }
+          : undefined,
+      }),
+    );
   }
   if (deps.learning) {
     const ctx = deps.learning;
     app.route(`${API_PREFIX}/learning`, createLearningRoutes(ctx));
     app.route(`${API_PREFIX}/uploads`, createUploadRoutes(ctx));
-    app.route(`${API_PREFIX}/mistakes`, createMistakeRoutes(ctx, { model: deps.model }));
+    app.route(
+      `${API_PREFIX}/mistakes`,
+      createMistakeRoutes(ctx, { model: deps.model }),
+    );
     app.route(`${API_PREFIX}/homework`, createHomeworkRoutes(ctx));
-    app.route(`${API_PREFIX}/vocabulary`, createVocabularyRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }));
-    app.route(`${API_PREFIX}/textbook-audio`, createTextbookAudioRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }));
+    app.route(
+      `${API_PREFIX}/vocabulary`,
+      createVocabularyRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }),
+    );
+    app.route(
+      `${API_PREFIX}/textbook-audio`,
+      createTextbookAudioRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }),
+    );
   }
   app.route(`${API_PREFIX}/problems`, problemRoutes(problems));
   app.route(`${API_PREFIX}/tutoring`, tutoringRoutes(tutoring));

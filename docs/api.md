@@ -135,10 +135,14 @@ Errors use `{ "error": { "code": "INVALID_REQUEST", "message": "..." } }`:
 | `400 REQUEST_CANCELLED` | A request is cancelled before response streaming begins. |
 | `413 PAYLOAD_TOO_LARGE` | JSON body exceeds 8 MiB; no model call. |
 | `422 PROBLEM_UNRECOGNIZED` | Optional recognition cannot find a usable question. |
+| `429 RATE_LIMITED` | Shared per-client frequency limit reached; wait for the `Retry-After` seconds before retrying. |
+| `429 LLM_DAILY_LIMIT` | Persistent global model-call quota exhausted; resets at UTC midnight. |
 | `502 SOLVE_FAILED` | Optional structured solving returns no usable answer or no solution steps. |
 | `502 LLM_UNAVAILABLE` | Genuine model/provider failure before a successful response. |
 
 Internal provider details and server credentials are not returned in the error envelope. Gateway failures may have a different format. Recognition and solving also forward request cancellation to the model.
+
+Production defaults are 30 requests per client per 60 seconds, 1,000 model-call attempts per UTC day across all modules, and 4,096 output tokens per model call. Failed attempts and retries consume daily quota. These settings and proxy identity rules are described in [production safeguards](production-safeguards.md).
 
 ## Deployment and verification
 
