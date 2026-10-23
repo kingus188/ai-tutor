@@ -25,6 +25,8 @@ curl -N http://127.0.0.1:3000/api/v1/tutoring/chat \
   -d '{"messages":[{"role":"user","content":"解方程 x + 1 = 3。"}]}'
 ```
 
+When one image or message contains several problems, the model is instructed to state how many there are and then answer them in order under `### 第 N 题` headings, finishing each problem (approach, steps and answer) before starting the next. Because the reply streams, problem 1 is visible while later problems are still being generated. A single problem has no numbered heading. This is model guidance: a thinking model may still reason about every problem before it writes the first answer; use [reasoning mode](#reasoning-mode) to show that progress.
+
 The model is instructed to give a detailed solution in its first reply: explain the approach, each step and its formula, reasoning or evidence, include relevant calculations/units, and summarize or check the result where appropriate. A short final answer alone is not the intended response. Students do not need to request a detailed explanation separately or click an extra button. Follow-ups remain available for specific questions or alternative methods. There is no answer-hiding rule, special command or 150-character response limit. This is model guidance; it does not guarantee correct answers.
 
 For image input, use a user message such as:
@@ -58,6 +60,7 @@ For a follow-up, send all completed turns in order, followed by the new user mes
 | Field | Contract |
 |---|---|
 | `messages` | Required array of 1–80 entries; history is not silently truncated. |
+| `reasoning` | Optional boolean. `true` switches the response to the [reasoning-mode](#reasoning-mode) NDJSON stream; omitted or `false` keeps plain text. |
 | `role` | Only `user` or `assistant`. Client-supplied `system` and `tool` roles are rejected before any model call. |
 | User `content` | Required string, up to 2,000 Unicode code points; whitespace is preserved. Empty text is allowed for image messages. |
 | Assistant `content` | Required string, up to 20,000 Unicode code points, so complete solutions can be sent back as history. |
@@ -70,6 +73,33 @@ All user images are forwarded with their original history entries so a later que
 Successful chat is incremental plain UTF-8 text, with `Cache-Control: no-store, no-transform` to prevent proxy compression from buffering small fragments. It has no SSE events, JSON framing or completion marker. A network chunk is not a sentence, model token or character boundary: decode with streaming `TextDecoder`, flush it at EOF, and append decoded text in order.
 
 Before the first text, validation errors and upstream failures return JSON. After streaming has started, a genuine upstream failure can append `（连接中断了，请再发一次）` after the partial answer. HTTP remains 200 and there is no machine-readable success flag. Do not automatically resend a failed partial reply as complete history.
+
+Plain-text mode never includes model thinking. With a thinking model, the first byte is sent only after thinking ends and answer text begins, so the response can stay silent for a long time.
+
+### Reasoning mode
+
+Add `"reasoning": true` to show the upstream model's thinking:
+
+```bash
+curl -N http://127.0.0.1:3000/api/v1/tutoring/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"解方程 x + 1 = 3。"}],"reasoning":true}'
+```
+
+The successful response is `200 application/x-ndjson; charset=utf-8` with the same `Cache-Control`. Each line is one complete JSON event:
+
+```text
+{"type":"reasoning","text":"先移项，"}
+{"type":"reasoning","text":"两边减1。"}
+{"type":"text","text":"**思路**：利用等式的性质……"}
+{"type":"error","code":"STREAM_INTERRUPTED","message":"连接中断了，请再发一次"}
+```
+
+- `reasoning`: thinking text, sent only when the configured model/provider returns it (for example `reasoning_content`). A model without thinking returns only `text` events, so the same client works for both.
+- `text`: answer text. Concatenate the `text` events in order to get the complete answer.
+- `error`: the stream broke after output started. It replaces the plain-text interruption notice; treat the reply as incomplete.
+
+Thinking counts as output: the response starts with the first `reasoning` event instead of waiting for answer text. Errors before the first event are still returned as JSON with the usual status codes. A network chunk may split or join lines; buffer until `\n` before parsing. Send only the concatenated `text` back as assistant history, never the thinking. This service does not turn thinking on or off; whether it appears depends on the configured model and provider.
 
 Pass an `AbortSignal` to `fetch`, or close the HTTP connection, to cancel. Cancellation before or during output reaches the request-scoped model signal and releases local stream/listener resources. Another request remains independent. Remote work stops only if the provider honors cancellation. No interrupted-error notice is added for intentional cancellation.
 

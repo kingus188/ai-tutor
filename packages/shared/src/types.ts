@@ -10,7 +10,12 @@ export interface SolveProblemResponse {
   points: string;
 }
 
-// 对话直接返回完整解答，响应是 text/plain 流。
+// 对话直接返回完整解答，响应默认是 text/plain 流。
+// 请求带 reasoning: true 时改为 NDJSON，每行一个事件；思考过程只用于展示，不要放进后续对话历史
+export type TutoringStreamEvent =
+  | { type: "reasoning"; text: string }
+  | { type: "text"; text: string }
+  | { type: "error"; code: string; message: string };
 
 export interface ApiErrorBody {
   error: { code: string; message: string };

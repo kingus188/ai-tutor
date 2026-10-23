@@ -40,16 +40,22 @@ export function useConversation() {
       { kind: "assistant", text: "", pending: "replying" },
     );
     let text = "";
+    let reasoning = "";
+    // 思考过程只展示，不进入后续对话历史
+    const shown = () => (reasoning ? { reasoning } : {});
     try {
-      for await (const chunk of streamTutoringChat({ messages: [...history.current, message] }, operation.signal)) {
+      for await (const piece of streamTutoringChat({ messages: [...history.current, message] }, operation.signal)) {
         if (active.current !== operation) return false;
-        text += chunk;
-        replace(replyId, { kind: "assistant", text, pending: "replying" });
+        if (piece.type === "reasoning") reasoning += piece.text;
+        else if (piece.type === "text") text += piece.text;
+        replace(replyId, { kind: "assistant", text, ...shown(), pending: "replying" });
       }
       operation.signal.throwIfAborted();
       if (active.current !== operation) return false;
+      // 模型可能只思考没给出正文（比如思考用完了输出额度），不能当成完整回复放进历史
+      if (!text.trim()) throw new Error("老师没有给出解答，请重试");
       history.current.push(message, { role: "assistant", content: text });
-      replace(replyId, { kind: "assistant", text });
+      replace(replyId, { kind: "assistant", text, ...shown() });
       return true;
     } catch (err) {
       if (active.current === operation) {

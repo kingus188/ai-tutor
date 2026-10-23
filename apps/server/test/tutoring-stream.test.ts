@@ -9,7 +9,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp } from "../src/app";
 import { handleError } from "../src/http/errors";
-import { startTextStream } from "../src/infra/llm/ai-sdk";
+import { startPieceStream } from "../src/infra/llm/ai-sdk";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
 
 const PATH = `${API_PREFIX}/tutoring/chat`;
@@ -129,6 +129,8 @@ function source() {
   };
   return { iterator, reads, returned, get returns() { return returns; } };
 }
+const startTextStream = (iterator: AsyncIterable<TextStreamPart<ToolSet>>, signal?: AbortSignal) =>
+  startPieceStream(iterator, signal, { reasoning: false });
 const delta = (text: string): IteratorResult<TextStreamPart<ToolSet>> => ({ done: false, value: { type: "text-delta", id: "text", text } });
 
 test("adapter settles a stalled first read and returns its source exactly once on abort", async () => {
@@ -159,7 +161,7 @@ test("adapter handles preaborted signals and cancellation during a later stalled
   const pending = startTextStream(upstream.iterator, controller.signal);
   upstream.reads[0].resolve(delta("先看"));
   const chunks = await bounded(pending);
-  assert.deepEqual(await chunks.next(), { done: false, value: "先看" });
+  assert.deepEqual(await chunks.next(), { done: false, value: { type: "text", text: "先看" } });
   const next = chunks.next();
   controller.abort();
   await assert.rejects(bounded(next), { name: "AbortError" });
@@ -198,7 +200,7 @@ test("adapter releases the source on consumer return, errors, normal completion 
       else if (end === "break") { for await (const _ of chunks) break; }
       else if (end === "empty") assert.deepEqual(await chunks.next(), { done: true, value: undefined });
       else {
-        assert.equal((await chunks.next()).value, "hello");
+        assert.deepEqual((await chunks.next()).value, { type: "text", text: "hello" });
         const next = chunks.next();
         upstream.reads[1].resolve(end === "error-after"
           ? { done: false, value: { type: "error", error: new Error("upstream") } }

@@ -87,3 +87,67 @@ test("complete answers longer than user messages remain valid follow-up context"
   assert.equal(model.doStreamCalls.length, 1);
   assert.equal((await post({ messages: [{ role: "assistant", content: answer + "a" }] })).status, 400);
 });
+
+function reasoningSetup(tail: unknown[] = []) {
+  const model = new MockLanguageModelV4({ doStream: async () => ({ stream: simulateReadableStream({ chunks: [
+    { type: "reasoning-start", id: "r" }, { type: "reasoning-delta", id: "r", delta: "先看第1题" },
+    { type: "reasoning-end", id: "r" },
+    { type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "### 第 1 题" },
+    ...(tail.length ? tail : [
+      { type: "text-end", id: "t" },
+      { type: "finish", finishReason: { unified: "stop", raw: undefined }, logprobs: undefined, usage: USAGE },
+    ]),
+  ] as never }) }) });
+  const app = createApp({ model });
+  const post = (body: unknown) => app.request("/api/v1/tutoring/chat", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  return { model, post };
+}
+const lines = (text: string) => text.trimEnd().split("\n").map((line) => JSON.parse(line));
+
+test("reasoning mode streams NDJSON events with upstream thinking before the answer", async () => {
+  const { post } = reasoningSetup();
+  const response = await post({ messages: [{ role: "user", content: "开始" }], reasoning: true });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/x-ndjson; charset=utf-8");
+  assert.equal(response.headers.get("cache-control"), "no-store, no-transform");
+  assert.deepEqual(lines(await response.text()), [
+    { type: "reasoning", text: "先看第1题" },
+    { type: "text", text: "### 第 1 题" },
+  ]);
+});
+
+test("plain text stays the default and omits upstream thinking", async () => {
+  const { post } = reasoningSetup();
+  for (const reasoning of [undefined, false]) {
+    const response = await post({ messages: [{ role: "user", content: "开始" }], reasoning });
+    assert.match(response.headers.get("content-type")!, /^text\/plain; charset=utf-8/);
+    assert.equal(await response.text(), "### 第 1 题");
+  }
+});
+
+test("reasoning mode works with models that return no thinking", async () => {
+  const { post } = setup();
+  const response = await post({ messages: [{ role: "user", content: "开始" }], reasoning: true });
+  assert.deepEqual(lines(await response.text()), [{ type: "text", text: "继续" }]);
+});
+
+test("reasoning mode reports a broken stream as an error event", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { post } = reasoningSetup([{ type: "error", error: new Error("upstream") }]);
+  const response = await post({ messages: [{ role: "user", content: "开始" }], reasoning: true });
+  assert.equal(response.status, 200);
+  assert.deepEqual(lines(await response.text()), [
+    { type: "reasoning", text: "先看第1题" },
+    { type: "text", text: "### 第 1 题" },
+    { type: "error", code: "STREAM_INTERRUPTED", message: "连接中断了，请再发一次" },
+  ]);
+});
+
+test("reasoning flag must be a boolean", async () => {
+  const { model, post } = setup();
+  const response = await post({ messages: [{ role: "user", content: "开始" }], reasoning: "yes" });
+  assert.equal(response.status, 400);
+  assert.equal(model.doStreamCalls.length, 0);
+});
