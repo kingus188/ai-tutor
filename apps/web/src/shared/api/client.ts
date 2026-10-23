@@ -5,6 +5,7 @@ import {
   type SolveProblemRequest,
   type SolveProblemResponse,
   type TutoringChatRequest,
+  type TutoringStreamEvent,
 } from "@ai-tutor/shared";
 
 async function errorMessage(res: Response): Promise<string> {
@@ -47,23 +48,34 @@ export async function solveProblem(request: SolveProblemRequest, signal?: AbortS
   return res.json();
 }
 
-// 逐段产出老师回复的文字
-export async function* streamTutoringChat(request: TutoringChatRequest, signal?: AbortSignal): AsyncGenerator<string> {
-  const res = await postJson("/tutoring/chat", request, signal);
+type ReplyPiece = Exclude<TutoringStreamEvent, { type: "error" }>;
+
+function parseEvent(line: string): ReplyPiece {
+  const event = JSON.parse(line) as TutoringStreamEvent;
+  if (event.type === "error") throw new Error(event.message);
+  return event;
+}
+
+// 逐段产出老师回复：上游模型开了思考时先有 reasoning 片段，再有正文 text 片段
+export async function* streamTutoringChat(request: TutoringChatRequest, signal?: AbortSignal): AsyncGenerator<ReplyPiece> {
+  const res = await postJson("/tutoring/chat", { ...request, reasoning: true }, signal);
   if (!res.ok || !res.body) throw new Error(await errorMessage(res));
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let completed = false;
+  let buffer = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      const text = decoder.decode(value, { stream: true });
-      if (text) yield text;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop()!;
+      for (const line of lines) if (line) yield parseEvent(line);
     }
-    const tail = decoder.decode();
-    if (tail) yield tail;
+    buffer += decoder.decode();
+    if (buffer) yield parseEvent(buffer);
     completed = true;
   } finally {
     try { if (!completed) await reader.cancel(); } catch {}

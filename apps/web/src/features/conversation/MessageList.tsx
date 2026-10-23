@@ -29,6 +29,13 @@ export function MessageList({ entries, onCancelReply }: MessageListProps) {
         return (
           <TeacherRow key={entry.id}>
             <div className={`bubble teacher${entry.kind === "notice" ? " notice" : ""}`}>
+              {entry.kind === "assistant" && entry.reasoning && (
+                // 正文出来前展开显示思考进度，之后默认收起
+                <details className="reasoning" open={!entry.text}>
+                  <summary>{entry.text || !entry.pending ? "思考过程" : "正在思考…"}</summary>
+                  <p>{entry.reasoning}</p>
+                </details>
+              )}
               {entry.text ? <Markdown text={entry.text} /> : (
                 <WaitingBubble stage="replying" onCancel={onCancelReply} />
               )}

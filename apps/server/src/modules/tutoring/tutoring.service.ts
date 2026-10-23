@@ -4,7 +4,8 @@ import { AppError } from "../../http/errors";
 import {
   imagePart,
   rethrowModelAppError,
-  startTextStream,
+  startPieceStream,
+  type StreamPiece,
 } from "../../infra/llm/ai-sdk";
 import { tutorPrompt } from "./tutor.prompt";
 
@@ -13,10 +14,11 @@ interface TutoringServiceDeps {
 }
 
 export interface TutoringService {
+  // 请求带 reasoning 时才会产出思考片段
   chat(
     request: TutoringChatRequest,
     signal?: AbortSignal,
-  ): Promise<AsyncIterable<string>>;
+  ): Promise<AsyncIterable<StreamPiece>>;
 }
 
 const DEFAULT_IMAGE_TEXT = "请直接解答图片中的题目，并说明解题步骤。";
@@ -40,7 +42,7 @@ export function createTutoringService({
   model,
 }: TutoringServiceDeps): TutoringService {
   return {
-    async chat({ messages }, signal) {
+    async chat({ messages, reasoning = false }, signal) {
       try {
         signal?.throwIfAborted();
         const result = streamText({
@@ -48,10 +50,10 @@ export function createTutoringService({
           abortSignal: signal,
           system: tutorPrompt(),
           messages: toModelMessages(messages),
-          // 错误由下面的 startTextStream 和路由处理并记录，不再重复打印
+          // 错误由下面的 startPieceStream 和路由处理并记录，不再重复打印
           onError: () => {},
         });
-        return await startTextStream(result.stream, signal);
+        return await startPieceStream(result.stream, signal, { reasoning });
       } catch (err) {
         if (signal?.aborted)
           throw new AppError(400, "REQUEST_CANCELLED", "已取消");

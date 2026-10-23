@@ -54,5 +54,7 @@ export const tutoringChatRequestSchema = z.object({
     .array(chatMessageSchema)
     .min(1, "消息不能为空")
     .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
+  // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
+  reasoning: z.boolean().optional(),
 });
 export type TutoringChatRequest = z.infer<typeof tutoringChatRequestSchema>;
