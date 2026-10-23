@@ -17,9 +17,21 @@ interface ChatModelOptions {
 // 用标准的 chat completions 协议接入：阿里云百炼、豆包、智谱、New API 等网关都支持。
 // 业务模块只依赖 AI SDK 的 LanguageModel，换厂商只改这里。
 export function createChatModel({ apiKey, baseURL, model }: ChatModelOptions) {
-  return createOpenAICompatible({ name: "llm", apiKey, baseURL }).chatModel(
-    model,
-  );
+  return createOpenAICompatible({
+    name: "llm",
+    apiKey,
+    baseURL,
+    transformRequestBody: (body) => {
+      // OpenAI reasoning models reject the legacy cap used by compatible providers.
+      if (
+        !/^(?:gpt-5(?:[.-]|$)|o[134](?:-|$))/.test(model) ||
+        body.max_tokens === undefined
+      )
+        return body;
+      const { max_tokens, ...rest } = body;
+      return { ...rest, max_completion_tokens: max_tokens };
+    },
+  }).chatModel(model);
 }
 
 // 前端传来的是 data URL（已由 shared 里的 schema 校验过格式）
