@@ -36,7 +36,7 @@ See [the account module guide](docs/auth.md) for configuration, API contracts, s
 | 作业布置、提交、评分与周期打卡 | `/homework` | [作业](docs/homework.md) |
 | 学习计划、词卡、复习、统计与教材录音 | `/vocabulary`、`/textbook-audio` | [词汇与录音](docs/vocabulary.md) |
 
-配置 `LEARNING_DATABASE_PATH` 持久化学习状态和图片，默认 `data/learning.sqlite`。Docker 启动脚本将认证库与学习库放入同一持久卷。外部 Lexarbor 的词库、出题与录音接口由 `LEXARBOR_BASE_URL` 指定；未配置时返回明确的不可用错误，不生成模拟数据。
+配置 `LEARNING_DATABASE_PATH` 持久化学习状态和图片，默认 `data/learning.sqlite`。Docker 镜像默认将认证库与学习库都放在持久卷 `/app/data`（`auth.sqlite`、`learning.sqlite`），手动 `docker run` 也需挂载该卷。外部 Lexarbor 的词库、出题与录音接口由 `LEXARBOR_BASE_URL` 指定；未配置时返回明确的不可用错误，不生成模拟数据。
 
 本次范围是源仓库内功能重写，不导入真实用户数据，不迁入 SignaCore、Quaestura、Doctheca、Ruoyu.Admin 等独立产品，也不保留旧微服务 URL 兼容层。
 
