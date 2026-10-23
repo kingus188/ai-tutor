@@ -47,6 +47,8 @@ start("server", "/app/server", ["index.js"], {
   PORT: "8787",
   HOST: "127.0.0.1",
   AUTH_DATABASE_PATH: process.env.AUTH_DATABASE_PATH || "/app/data/auth.sqlite",
+  // 学习库同样放进持久卷；默认的相对路径会落在 /app/server 下，重建容器即丢失
+  LEARNING_DATABASE_PATH: process.env.LEARNING_DATABASE_PATH || "/app/data/learning.sqlite",
 });
 start("web", "/app/web/apps/web", ["server.js"], {
   NODE_ENV: "production",

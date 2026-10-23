@@ -47,6 +47,7 @@ COPY deploy/docker/entrypoint.mjs /app/entrypoint.mjs
 
 ENV NODE_ENV=production
 ENV AUTH_DATABASE_PATH=/app/data/auth.sqlite
+ENV LEARNING_DATABASE_PATH=/app/data/learning.sqlite
 VOLUME ["/app/data"]
 EXPOSE 3000
 # 前端和后端任一不可用（含 .env 缺必填项导致后端反复退出）都会转为 unhealthy
