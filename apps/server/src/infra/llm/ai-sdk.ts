@@ -24,7 +24,7 @@ export function createChatModel({ apiKey, baseURL, model }: ChatModelOptions) {
     transformRequestBody: (body) => {
       // OpenAI reasoning models reject the legacy cap used by compatible providers.
       if (
-        !/^(?:gpt-5(?:[.-]|$)|o[134](?:-|$))/.test(model) ||
+        !/^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model) ||
         body.max_tokens === undefined
       )
         return body;
