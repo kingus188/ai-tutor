@@ -108,7 +108,8 @@ test("nested transactions isolate caught failures and roll back released childre
       throw new Error("outer failure");
     }));
     assert.equal(f.ctx.db.prepare("SELECT 1 FROM learning_transaction_test WHERE id='rolled-back-child'").get(), undefined);
-    assert.equal(f.ctx.db.isTransaction, false);
+    // No transaction is left open: BEGIN fails inside one. (isTransaction needs Node 22.16+.)
+    assert.doesNotThrow(() => { f.ctx.db.exec("BEGIN"); f.ctx.db.exec("ROLLBACK"); });
   } finally { f.close(); }
 });
 
