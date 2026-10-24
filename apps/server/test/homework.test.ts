@@ -12,12 +12,15 @@ function fixture() {
   const db = new DatabaseSync(":memory:");
   db.exec(`PRAGMA foreign_keys=ON; CREATE TABLE learning_students(id TEXT PRIMARY KEY,subjects TEXT); CREATE TABLE learning_staff(user_id TEXT,subjects TEXT); CREATE TABLE learning_student_accounts(student_id TEXT,user_id TEXT); INSERT INTO learning_students VALUES('s','["english"]'); INSERT INTO learning_staff VALUES('teacher','["english"]'); INSERT INTO learning_student_accounts VALUES('s','student');`);
   let time = Date.parse("2026-10-20T00:30:00Z");
-  let savepoint=0;
+  // Track depth like LearningContext: DatabaseSync.isTransaction needs Node 22.16+, below our 22.13 minimum.
+  let savepoint=0,depth=0;
   const ctx = { db, now: () => time, requireStudent: (_actor: AuthUser, id: string) => { if (id !== 's') throw new Error('forbidden'); }, transaction: <T>(fn: () => T) => {
-    const nested=db.isTransaction,name=`test_${++savepoint}`;
+    const nested=depth>0,name=`test_${++savepoint}`;
     db.exec(nested?`SAVEPOINT ${name}`:'BEGIN IMMEDIATE');
+    depth++;
     try { const result=fn();db.exec(nested?`RELEASE ${name}`:'COMMIT');return result; }
     catch(error){db.exec(nested?`ROLLBACK TO ${name}`:'ROLLBACK');if(nested)db.exec(`RELEASE ${name}`);throw error;}
+    finally { depth--; }
   } } as LearningContext;
   const teacher = { id: 'teacher', roles: [] } as unknown as AuthUser;
   const student = { id: 'student', roles: [] } as unknown as AuthUser;
