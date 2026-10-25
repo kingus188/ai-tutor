@@ -226,3 +226,40 @@ test("admin model endpoints show profiles without keys, save settings with audit
     assert.deepEqual(rows.map((r) => `${r.operation}:${r.model_id}:${r.status}`), ["chat:doubao:error", "chat:qwen:ok", "admin-test:qwen:ok", "admin-test:doubao:error"]);
   } finally { auth.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("callers can pin one enabled model by id; it never falls back and unknown ids cost nothing", async () => {
+  const f = fixture(["qwen", "doubao", "glm"], { qwen: () => ({ kind: "ok", text: "qwen answer" }), doubao: () => ({ kind: "throw", status: 503 }), glm: () => ({ kind: "ok" }) });
+  f.set(["qwen", "doubao", "glm"], ["glm"]);
+  const app = createApp({ model: f.models.model, modelCatalog: f.models.catalog });
+  const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const messages = [{ role: "user", content: "1+1" }];
+
+  const catalog = await app.request("/api/v1/models");
+  assert.equal(catalog.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await catalog.json(), { models: [{ id: "qwen", label: "qwen" }, { id: "doubao", label: "doubao" }] });
+
+  // 默认按优先级；指定 doubao 时即使失败也不换成 qwen
+  assert.equal(await (await post("/tutoring/chat", { messages })).text(), "qwen answer");
+  const pinned = await post("/tutoring/chat", { messages, model: "doubao" });
+  assert.equal(pinned.status, 502);
+  assert.equal((await pinned.json()).error.code, "LLM_UNAVAILABLE");
+  const recognized = await post("/problems/recognize", { text: "1+1", model: "qwen" });
+  assert.equal(recognized.status, 422); // mock 回答不是识题格式，但确实只调用了 qwen
+  assert.equal((await post("/problems/solve", { subject: "数学", question: "1+1", model: "doubao" })).status, 502);
+
+  const before = f.events.length;
+  for (const model of ["glm", "nope"]) for (const [path, body] of [["/tutoring/chat", { messages, model }], ["/problems/recognize", { text: "1+1", model }], ["/problems/solve", { subject: "数学", question: "1+1", model }]] as const) {
+    const response = await post(path, body);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "MODEL_UNAVAILABLE");
+  }
+  for (const model of ["Qwen", "qwen model", "", 1]) assert.equal((await post("/tutoring/chat", { messages, model })).status, 400);
+  assert.equal(f.events.length, before, "rejected models never reach a provider");
+  assert.deepEqual(f.calls(), ["qwen#1:ok", "doubao#1:error:http_503", "qwen#1:ok", "doubao#1:error:http_503"]);
+  assert.equal(f.db.prepare("SELECT calls FROM llm_daily_usage").get()!.calls, 4);
+});
+
+test("the public model list is empty when the app has no catalog", async () => {
+  const app = createApp({ model: new MockLanguageModelV4() });
+  assert.deepEqual(await (await app.request("/api/v1/models")).json(), { models: [] });
+});

@@ -17,6 +17,11 @@ export type TutoringStreamEvent =
   | { type: "text"; text: string }
   | { type: "error"; code: string; message: string };
 
+// GET /api/v1/models：可以在请求里用 model 指定的模型，按优先级排列，第一个是默认模型
+export interface TutoringModelsResponse {
+  models: { id: string; label: string }[];
+}
+
 export interface ApiErrorBody {
   error: { code: string; message: string };
 }

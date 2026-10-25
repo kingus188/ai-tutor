@@ -31,6 +31,20 @@ function canFallback(error: unknown, signal: AbortSignal | undefined) {
   return !(error instanceof AppError) || error.code === "LLM_MODEL_DAILY_LIMIT";
 }
 
+// 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不占用额度
+function plan(params: CallOptions, settings: ModelSettingsStore): string[] {
+  const requested = params.providerOptions?.aiTutor?.model;
+  const enabled = settings.candidates();
+  if (typeof requested !== "string") return enabled;
+  if (!enabled.includes(requested))
+    throw new AppError(
+      400,
+      "MODEL_UNAVAILABLE",
+      "所选模型不可用，请换一个模型或不指定模型",
+    );
+  return [requested];
+}
+
 function finalError(error: unknown): unknown {
   if (error instanceof AppError && error.code === "LLM_MODEL_DAILY_LIMIT")
     return new AppError(
@@ -63,7 +77,7 @@ export function createModelRouter(options: {
     supportedUrls: {},
 
     async doGenerate(params) {
-      const ids = settings.candidates();
+      const ids = plan(params, settings);
       let lastError: unknown;
       for (const [index, id] of ids.entries()) {
         params.abortSignal?.throwIfAborted();
@@ -78,7 +92,7 @@ export function createModelRouter(options: {
     },
 
     async doStream(params) {
-      const ids = settings.candidates();
+      const ids = plan(params, settings);
       const waitMs = settings.get().fallbackAfterSeconds * 1000;
       let lastError: unknown;
       for (const [index, id] of ids.entries()) {

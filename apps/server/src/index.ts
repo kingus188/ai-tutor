@@ -54,6 +54,7 @@ const app = createApp({
     models: models.admin,
   },
   model: models.model,
+  modelCatalog: models.catalog,
 });
 
 const server = serve(

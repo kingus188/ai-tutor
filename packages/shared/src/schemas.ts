@@ -14,11 +14,18 @@ export const imageDataUrlSchema = z
   .max(IMAGE_DATA_URL_MAX_CHARS, "图片太大了，请重新拍一张")
   .regex(/^data:image\/(jpeg|png|webp);base64,/, "仅支持 JPG、PNG、WebP 格式的图片");
 
+// 可选：指定只用某个模型（管理后台里已启用的 id），不指定时按默认模型并自动切换备用
+const modelIdSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, "模型 id 格式不正确")
+  .optional();
+
 // 第一步：识别题目。拍照或打字二选一
 export const recognizeProblemRequestSchema = z
   .object({
     image: imageDataUrlSchema.optional(),
     text: z.string().trim().max(MESSAGE_MAX_CHARS, `题目不能超过 ${MESSAGE_MAX_CHARS} 字`).optional(),
+    model: modelIdSchema,
   })
   .refine((v) => Boolean(v.image) !== Boolean(v.text), "请拍一道题，或者直接输入题目");
 export type RecognizeProblemRequest = z.infer<typeof recognizeProblemRequestSchema>;
@@ -31,6 +38,7 @@ export const solveProblemRequestSchema = z.object({
   subject: z.string().max(20),
   question: z.string().trim().min(1, "缺少题目").max(QUESTION_MAX_CHARS, "题目太长了"),
   image: imageDataUrlSchema.optional(),
+  model: modelIdSchema,
 });
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
@@ -56,5 +64,6 @@ export const tutoringChatRequestSchema = z.object({
     .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
   // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
   reasoning: z.boolean().optional(),
+  model: modelIdSchema,
 });
 export type TutoringChatRequest = z.infer<typeof tutoringChatRequestSchema>;

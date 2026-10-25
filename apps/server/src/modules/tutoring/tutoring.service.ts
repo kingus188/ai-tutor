@@ -43,13 +43,13 @@ export function createTutoringService({
   model,
 }: TutoringServiceDeps): TutoringService {
   return {
-    async chat({ messages, reasoning = false }, signal) {
+    async chat({ messages, reasoning = false, model: requested }, signal) {
       try {
         signal?.throwIfAborted();
         const result = streamText({
           model,
           abortSignal: signal,
-          providerOptions: callLabel("chat"),
+          providerOptions: callLabel("chat", requested),
           system: tutorPrompt(),
           messages: toModelMessages(messages),
           // 错误由下面的 startPieceStream 和路由处理并记录，不再重复打印
