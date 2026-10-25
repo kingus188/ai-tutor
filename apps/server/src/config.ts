@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_NDJSON_FLUSH_MS } from "./infra/llm/ai-sdk";
 
 const configSchema = z
   .object({
@@ -37,6 +38,13 @@ const configSchema = z
       .positive()
       .max(100000)
       .default(4096),
+    // reasoning 模式下合并细碎的流式片段，减少 NDJSON 体积；0 表示每个片段单独一行
+    NDJSON_FLUSH_MS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(1000)
+      .default(DEFAULT_NDJSON_FLUSH_MS),
     LLM_TRUST_PROXY: z
       .enum(["true", "false"])
       .default("false")

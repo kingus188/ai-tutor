@@ -42,7 +42,7 @@ function silenceErrors(t: TestContext) {
 }
 
 // Provider gates expose start/abort/resource release without timing assumptions.
-function setup() {
+function setup(options: { reasoning?: boolean } = {}) {
   const calls: Array<{
     signal: AbortSignal;
     aborted: ReturnType<typeof deferred<void>>;
@@ -100,7 +100,7 @@ function setup() {
     },
   });
   const app = createApp({ model });
-  const body = { messages: [{ role: "user", content: "开始" }] };
+  const body = { messages: [{ role: "user", content: "开始" }], ...options };
   const post = (signal?: AbortSignal) => app.request(PATH, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
   });
@@ -289,6 +289,32 @@ test("body reader cancellation and request abort during output stop generation q
       const pending = reader.read();
       controller.abort();
       assert.deepEqual(await bounded(pending), { done: true, value: undefined });
+    }
+    await bounded(call.aborted.promise);
+    await bounded(call.released.promise);
+  }
+  assert.equal(errors.calls.length, 0);
+});
+
+test("reasoning NDJSON cancellation stops generation while deltas are buffered", async (t) => {
+  const errors = silenceErrors(t);
+  for (const cancelBody of [true, false]) {
+    const s = setup({ reasoning: true });
+    const controller = new AbortController();
+    const started = s.nextCall();
+    const response = s.post(controller.signal);
+    const call = await started;
+    call.text("first");
+    const res = await bounded(response);
+    const reader = res.body!.getReader();
+    assert.equal(new TextDecoder().decode((await bounded(reader.read())).value), '{"type":"text","text":"first"}\n');
+    // The next delta sits in the coalescing buffer when the client goes away.
+    call.text("buffered");
+    if (cancelBody) await bounded(reader.cancel());
+    else {
+      const pending = reader.read();
+      controller.abort();
+      await bounded(pending);
     }
     await bounded(call.aborted.promise);
     await bounded(call.released.promise);

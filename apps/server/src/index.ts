@@ -48,6 +48,7 @@ const app = createApp({
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,
   },
+  ndjsonFlushMs: config.NDJSON_FLUSH_MS,
   llmAdmin: {
     log: callLog,
     dailyCallLimit: config.LLM_DAILY_CALL_LIMIT,

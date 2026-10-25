@@ -38,6 +38,8 @@ export interface AppDeps {
   learning?: LearningContext;
   lexarborBaseUrl?: string;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
+  // reasoning 模式 NDJSON 的片段合并窗口（毫秒），默认 50，0 表示不合并
+  ndjsonFlushMs?: number;
   // 管理后台的模型运行数据；需要同时启用账号模块
   // 公开的可选模型列表（GET /api/v1/models），未提供时返回空列表
   modelCatalog?: () => { id: string; label: string }[];
@@ -134,7 +136,10 @@ export function createApp(deps: AppDeps): Hono {
     );
   }
   app.route(`${API_PREFIX}/problems`, problemRoutes(problems));
-  app.route(`${API_PREFIX}/tutoring`, tutoringRoutes(tutoring));
+  app.route(
+    `${API_PREFIX}/tutoring`,
+    tutoringRoutes(tutoring, { ndjsonFlushMs: deps.ndjsonFlushMs }),
+  );
 
   app.notFound((c) => c.json(errorBody("NOT_FOUND", "接口不存在"), 404));
   app.onError(handleError);
