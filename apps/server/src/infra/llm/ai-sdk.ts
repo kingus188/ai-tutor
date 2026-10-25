@@ -73,6 +73,74 @@ export function startPieceStream(
   );
 }
 
+const FLUSH = Symbol("flush");
+
+// Provider deltas are often 1-3 characters, so one event per delta makes NDJSON ~10x the text.
+// Merge consecutive same-type pieces until maxBytes accumulate or flushMs pass since the first
+// buffered piece; a type switch, stream end or error always flushes. flushMs 0 keeps per-delta.
+export function coalescePieces(
+  pieces: AsyncIterable<StreamPiece>,
+  { flushMs, maxBytes = 256 }: { flushMs: number; maxBytes?: number },
+): AsyncIterable<StreamPiece> {
+  if (flushMs <= 0) return pieces;
+  return (async function* () {
+    const iterator = pieces[Symbol.asyncIterator]();
+    let pending: Promise<IteratorResult<StreamPiece>> | undefined;
+    let buffer: StreamPiece | undefined;
+    let bytes = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let flush: Promise<typeof FLUSH> | undefined;
+
+    function take() {
+      const piece = buffer!;
+      buffer = undefined;
+      clearTimeout(timer);
+      flush = undefined;
+      return piece;
+    }
+
+    try {
+      while (true) {
+        pending ??= iterator.next();
+        const next = flush
+          ? await Promise.race([pending, flush])
+          : await pending;
+        if (next === FLUSH) {
+          yield take();
+          continue;
+        }
+        pending = undefined;
+        if (next.done) break;
+        const piece = next.value;
+        if (buffer && buffer.type !== piece.type) yield take();
+        if (buffer) {
+          buffer.text += piece.text;
+        } else {
+          buffer = { type: piece.type, text: piece.text };
+          bytes = 0;
+          flush = new Promise((resolve) => {
+            timer = setTimeout(resolve, flushMs, FLUSH);
+          });
+        }
+        bytes += Buffer.byteLength(piece.text);
+        if (bytes >= maxBytes) yield take();
+      }
+      if (buffer) yield take();
+    } catch (err) {
+      // Text already received still reaches the client before the error is reported.
+      if (buffer) yield take();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      // A read abandoned after a timed flush may still reject once the source is closed.
+      pending?.catch(() => {});
+      try {
+        void Promise.resolve(iterator.return?.()).catch(() => {});
+      } catch {}
+    }
+  })();
+}
+
 async function startModelStream<T>(
   stream: AsyncIterable<TextStreamPart<ToolSet>>,
   signal: AbortSignal | undefined,

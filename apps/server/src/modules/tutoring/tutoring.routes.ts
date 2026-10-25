@@ -2,7 +2,7 @@ import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { AppError, parseJsonBody } from "../../http/errors";
-import type { StreamPiece } from "../../infra/llm/ai-sdk";
+import { coalescePieces, type StreamPiece } from "../../infra/llm/ai-sdk";
 import type { TutoringService } from "./tutoring.service";
 
 const INTERRUPTED_NOTICE = "\n\n（连接中断了，请再发一次）";
@@ -23,7 +23,15 @@ const NDJSON = {
   })}\n`,
 };
 
-export function tutoringRoutes(tutoring: TutoringService): Hono {
+export interface TutoringRouteOptions {
+  // NDJSON 合并窗口（毫秒），0 表示每个上游片段单独一行
+  ndjsonFlushMs?: number;
+}
+
+export function tutoringRoutes(
+  tutoring: TutoringService,
+  { ndjsonFlushMs = 50 }: TutoringRouteOptions = {},
+): Hono {
   return new Hono().post("/chat", async (c) => {
     const request = await parseJsonBody(c, tutoringChatRequestSchema);
     const operation = new AbortController();
@@ -39,6 +47,9 @@ export function tutoringRoutes(tutoring: TutoringService): Hono {
       chunks = await tutoring.chat(request, operation.signal);
       if (operation.signal.aborted)
         throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+      // Each NDJSON event carries a JSON wrapper, so merge tiny deltas before writing.
+      if (format === NDJSON)
+        chunks = coalescePieces(chunks, { flushMs: ndjsonFlushMs });
     } catch (err) {
       requestSignal.removeEventListener("abort", abortRequest);
       throw err;
