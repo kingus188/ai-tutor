@@ -14,7 +14,7 @@ npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 
 Run all other commands from the repository root: `npm test`, `npm run typecheck`, and `npm run build`.
 
-公开 AI 接口默认每客户端 30 次/分钟、全局 1,000 次模型调用尝试/日，单次输出最多 4,096 tokens；每日计数持久化。配置、可信代理、SQLite 部署边界和学生数据待办见 [上线保护与数据管理](docs/production-safeguards.md)。服务端使用 `npm run format:server` 格式化，发布前自动检查测试、类型和格式。
+公开 AI 接口默认每客户端 30 次/分钟、全局 1,000 次模型调用尝试/日，单次输出最多 4,096 tokens；每日计数持久化。配置、可信代理、SQLite 部署边界和学生数据待办见 [上线保护与数据管理](docs/production-safeguards.md)。可通过 `LLM_MODELS` 配置多个模型，管理员在 `/admin` 调整默认与备用模型（出字前失败或超时自动切换）并查看各模型的运行数据，见 [多模型与自动切换](docs/production-safeguards.md#多模型与自动切换)。服务端使用 `npm run format:server` 格式化，发布前自动检查测试、类型和格式。
 
 Requires Node.js 22.13 or later (`node:sqlite`). Configure a random `AUTH_JWT_SECRET` of at least 32 characters. An empty database also requires `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`; the password must be 12–128 characters with uppercase, lowercase, digit and symbol. There is no default administrator password. After initialization, bootstrap credentials may be removed or left blank.
 

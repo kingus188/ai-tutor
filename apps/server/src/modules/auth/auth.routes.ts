@@ -123,6 +123,11 @@ export function authRoutes(
   return router;
 }
 
+// 供挂在 adminRoutes 下的其他管理接口读取当前管理员，例如写审计记录
+export function sessionUser(auth: AuthService, c: Context) {
+  return auth.authenticate(getCookie(c, COOKIE)).session.user;
+}
+
 export function adminRoutes(
   auth: AuthService,
   options: {

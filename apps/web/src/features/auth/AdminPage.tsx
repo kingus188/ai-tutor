@@ -5,11 +5,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import type { AuthRole, AuthUser, AuthUserPage } from "@ai-tutor/shared";
 import { AuthShell, Feedback, formatDate, passwordHint, passwordPattern, useAuthSession } from "./AuthShell";
 import { AuthApiError, authApi, errorText } from "./api";
+import { LlmModelsPanel } from "./LlmModelsPanel";
 import { LlmUsagePanel } from "./LlmUsagePanel";
 
 export function AdminPage() {
   const { session, setSession, loading: sessionLoading, error: sessionError, reload } = useAuthSession();
-  const [tab, setTab] = useState<"users" | "roles" | "usage">("users");
+  const [tab, setTab] = useState<"users" | "roles" | "models" | "usage">("users");
   const [roles, setRoles] = useState<AuthRole[]>([]);
   const [users, setUsers] = useState<AuthUserPage | null>(null);
   const [query, setQuery] = useState("");
@@ -98,12 +99,12 @@ export function AdminPage() {
   const editingUser = userEditor !== "new" ? userEditor : null;
   const editingRole = roleEditor !== "new" ? roleEditor : null;
 
-  return <AuthShell admin title="管理后台" subtitle="管理用户、角色与账户安全，查看模型运行数据。">
+  return <AuthShell admin title="管理后台" subtitle="管理用户、角色与账户安全，配置模型并查看运行数据。">
     <Feedback error={error || sessionError || loadError} notice={notice} />
     {busy && <p className="auth-feedback" role="status">正在处理，请勿重复操作…</p>}
     {sessionLoading ? <p className="auth-card" role="status">正在确认管理权限…</p> : sessionError ? <div className="auth-card"><p>无法读取当前账户。</p><button className="auth-button" onClick={() => void reload()}>重新加载</button></div> : !session ? <section className="auth-card"><h2>请先登录</h2><p>管理后台仅对管理员开放。登录后可返回此页。</p><Link className="auth-button auth-primary" href="/account">前往登录</Link></section> : !administrator || denied ? <section className="auth-card"><h2>没有管理权限</h2><p>此账户无法管理用户与角色。如需访问，请联系管理员。</p><Link className="auth-button" href="/account">返回我的账户</Link></section> : <>
-      <div className="auth-workspace-bar"><div className="auth-tabs" aria-label="管理内容"><button aria-pressed={tab === "users"} disabled={busy} onClick={() => { setTab("users"); setRoleEditor(null); }}>用户管理</button><button aria-pressed={tab === "roles"} disabled={busy} onClick={() => { setTab("roles"); setUserEditor(null); setResetUser(null); }}>角色管理</button><button aria-pressed={tab === "usage"} disabled={busy} onClick={() => { setTab("usage"); setUserEditor(null); setRoleEditor(null); setResetUser(null); }}>运行数据</button></div><span className="auth-hint">当前管理员：{session.user.displayName}</span></div>
-      {tab === "usage" ? <LlmUsagePanel onAuthFailure={panelAuthFailure} /> : tab === "users" ? <section className="auth-card">
+      <div className="auth-workspace-bar"><div className="auth-tabs" aria-label="管理内容"><button aria-pressed={tab === "users"} disabled={busy} onClick={() => { setTab("users"); setRoleEditor(null); }}>用户管理</button><button aria-pressed={tab === "roles"} disabled={busy} onClick={() => { setTab("roles"); setUserEditor(null); setResetUser(null); }}>角色管理</button><button aria-pressed={tab === "models"} disabled={busy} onClick={() => { setTab("models"); setUserEditor(null); setRoleEditor(null); setResetUser(null); }}>模型配置</button><button aria-pressed={tab === "usage"} disabled={busy} onClick={() => { setTab("usage"); setUserEditor(null); setRoleEditor(null); setResetUser(null); }}>运行数据</button></div><span className="auth-hint">当前管理员：{session.user.displayName}</span></div>
+      {tab === "models" ? <LlmModelsPanel onAuthFailure={panelAuthFailure} /> : tab === "usage" ? <LlmUsagePanel onAuthFailure={panelAuthFailure} /> : tab === "users" ? <section className="auth-card">
         <div className="auth-card-heading"><h2>用户目录</h2><button className="auth-button auth-primary" disabled={busy || loading || !!loadError} onClick={() => openEditor("user", "new")}>创建用户</button></div>
         <form className="auth-search" onSubmit={(event) => { event.preventDefault(); setSearch(query.trim()); setPage(1); setRevision((value) => value + 1); }}><label htmlFor="user-search">搜索用户</label><input id="user-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="用户名或显示名称" type="search" /><button className="auth-button" disabled={busy || loading} type="submit">搜索</button></form>
         {loading ? <p role="status">正在加载用户…</p> : loadError ? <button className="auth-button" onClick={() => setRevision((value) => value + 1)}>重新加载</button> : users && <>
