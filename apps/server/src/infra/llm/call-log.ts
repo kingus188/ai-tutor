@@ -362,7 +362,14 @@ export function callLogMiddleware(options: {
           }
         },
         async cancel(reason) {
-          record(entry("cancelled", "cancelled"));
+          // 路由因首字超时或流里先出现错误而放弃这次调用时记为失败，其余取消不算失败
+          record(
+            errorCategory(reason) === "timeout"
+              ? entry("error", "timeout")
+              : failed
+                ? failure(streamError, params.abortSignal, entry)
+                : entry("cancelled", "cancelled"),
+          );
           await reader.cancel(reason);
         },
       });
@@ -376,6 +383,10 @@ function failure<T>(
   signal: AbortSignal | undefined,
   entry: (status: LlmCallStatus, error?: string) => T,
 ): T {
-  const category = signal?.aborted ? "cancelled" : errorCategory(error);
+  if (signal?.aborted)
+    return errorCategory(signal.reason) === "timeout"
+      ? entry("error", "timeout")
+      : entry("cancelled", "cancelled");
+  const category = errorCategory(error);
   return entry(category === "cancelled" ? "cancelled" : "error", category);
 }

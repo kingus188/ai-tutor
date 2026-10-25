@@ -9,9 +9,16 @@ import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
-import { adminRoutes, authRoutes } from "./modules/auth/auth.routes";
+import {
+  adminRoutes,
+  authRoutes,
+  sessionUser,
+} from "./modules/auth/auth.routes";
 import type { CallLog } from "./infra/llm/call-log";
-import { llmAdminRoutes } from "./modules/llm-admin/llm-admin.routes";
+import {
+  type LlmAdminModels,
+  llmAdminRoutes,
+} from "./modules/llm-admin/llm-admin.routes";
 import type { AuthService } from "./modules/auth/auth.service";
 import type { LearningContext } from "./modules/learning/learning.context";
 import { createLearningRoutes } from "./modules/learning/learning.routes";
@@ -32,7 +39,11 @@ export interface AppDeps {
   lexarborBaseUrl?: string;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   // 管理后台的模型运行数据；需要同时启用账号模块
-  llmAdmin?: { log: CallLog; dailyCallLimit: number };
+  llmAdmin?: {
+    log: CallLog;
+    dailyCallLimit: number;
+    models?: Omit<LlmAdminModels, "actor">;
+  };
 }
 
 // 在这里装配各个模块。新增模块时：创建 service，注入依赖，挂载路由
@@ -62,7 +73,18 @@ export function createApp(deps: AppDeps): Hono {
       `${API_PREFIX}/admin`,
       adminRoutes(deps.auth, {
         routes: deps.llmAdmin
-          ? { "/llm": llmAdminRoutes(deps.llmAdmin) }
+          ? {
+              "/llm": llmAdminRoutes({
+                ...deps.llmAdmin,
+                models: deps.llmAdmin.models && {
+                  ...deps.llmAdmin.models,
+                  actor: (c) => {
+                    const user = sessionUser(deps.auth!, c);
+                    return { id: user.id, name: user.displayName };
+                  },
+                },
+              }),
+            }
           : undefined,
         beforeDeleteUser: deps.learning
           ? (userId) => {

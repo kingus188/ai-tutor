@@ -57,3 +57,50 @@ export interface LlmUsageStats {
   operations: LlmOperationStats[];
   recent: LlmCall[];
 }
+
+// 模型路由设置：order 为优先级，第一个已启用的是默认模型，其余依次兜底
+export interface SaveLlmModelSettings {
+  order: string[];
+  disabled: string[];
+  // 流式对话等待首字超过这么多秒就切换下一个模型；0 表示只在出错时切换
+  fallbackAfterSeconds: number;
+}
+
+export interface LlmModelSettings extends SaveLlmModelSettings {
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface LlmModelSettingsAudit {
+  at: string;
+  actor: string;
+  before: SaveLlmModelSettings;
+  after: SaveLlmModelSettings;
+}
+
+// 来自环境变量的模型；不含 API Key，只告诉管理员用的是哪个环境变量
+export interface LlmModelProfile {
+  id: string;
+  label: string;
+  model: string;
+  baseURL: string;
+  apiKeyEnv: string;
+  dailyCalls: number | null;
+  usedToday: number;
+}
+
+export interface LlmModelsView {
+  profiles: LlmModelProfile[];
+  settings: LlmModelSettings;
+  audit: LlmModelSettingsAudit[];
+  maxFallbackAfterSeconds: number;
+}
+
+export interface LlmModelTestResult {
+  ok: boolean;
+  error: string;
+  firstOutputMs: number | null;
+  durationMs: number;
+  // 截断后的回答片段，只返回给发起测试的管理员，不落库
+  reply: string;
+}
