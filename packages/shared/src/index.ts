@@ -10,3 +10,4 @@ export { LEARNING_SUBJECTS } from "./learning";
 export type * from "./mistakes";
 export type * from "./homework";
 export type * from "./vocabulary";
+export type * from "./llm-admin";

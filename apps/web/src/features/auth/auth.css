@@ -95,3 +95,5 @@
   .auth-table-wrap { margin-inline: -12px; padding-inline: 2px; }
   .auth-pagination { align-items: flex-start; flex-direction: column; }
 }
+.llm-section-title { margin: 20px 0 8px; font-size: 15px; }
+.llm-quota { margin-top: 12px; }

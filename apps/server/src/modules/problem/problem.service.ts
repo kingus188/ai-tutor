@@ -6,6 +6,7 @@ import type {
 import { generateText, type LanguageModel, type UserContent } from "ai";
 import { AppError } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
+import { callLabel } from "../../infra/llm/call-log";
 import { parseRecognizeOutput, RECOGNIZE_PROMPT } from "./recognize.prompt";
 import { parseSolveOutput, solvePrompt } from "./solve.prompt";
 
@@ -36,13 +37,14 @@ export function createProblemService({
   async function ask(
     content: UserContent,
     signal: AbortSignal | undefined,
-    step: string,
+    step: "recognize" | "solve",
   ): Promise<string> {
     try {
       const { text } = await generateText({
         model,
         messages: [{ role: "user", content }],
         abortSignal: signal,
+        providerOptions: callLabel(step),
       });
       return text;
     } catch (err) {
