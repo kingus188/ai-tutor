@@ -30,10 +30,10 @@ async function* from(pieces: StreamPiece[]) {
 const r = (text: string): StreamPiece => ({ type: "reasoning", text });
 const t = (text: string): StreamPiece => ({ type: "text", text });
 
-test("coalesces same-type deltas and flushes on type switch and end", async () => {
-  const source = [r("先"), r("移"), r("项"), t("x"), t(" = "), t("2"), r("再检查")];
+test("passes the first piece through, then coalesces and flushes on type switch and end", async () => {
+  const source = [r("想"), r("先"), r("移"), r("项"), t("x"), t(" = "), t("2"), r("再检查")];
   assert.deepEqual(await collect(coalescePieces(from(source), { flushMs: 1000 })), [
-    r("先移项"), t("x = 2"), r("再检查"),
+    r("想"), r("先移项"), t("x = 2"), r("再检查"),
   ]);
 });
 
@@ -44,9 +44,9 @@ test("flushMs 0 keeps per-delta events", async () => {
 
 test("flushes once maxBytes of UTF-8 text accumulate", async () => {
   // Each 题 is 3 UTF-8 bytes: 4 deltas reach the 12-byte cap.
-  const source = Array.from({ length: 6 }, () => t("题"));
+  const source = Array.from({ length: 7 }, () => t("题"));
   assert.deepEqual(await collect(coalescePieces(from(source), { flushMs: 1000, maxBytes: 12 })), [
-    t("题题题题"), t("题题"),
+    t("题"), t("题题题题"), t("题题"),
   ]);
 });
 
@@ -59,7 +59,7 @@ test("flushes buffered text after the window while the source stalls", async () 
       return {
         async next() {
           step += 1;
-          if (step <= 2) return { done: false, value: r(String(step)) };
+          if (step <= 3) return { done: false, value: r(String(step)) };
           await stall.promise;
           return { done: true, value: undefined };
         },
@@ -68,7 +68,8 @@ test("flushes buffered text after the window while the source stalls", async () 
     },
   };
   const iterator = coalescePieces(source, { flushMs: 10 })[Symbol.asyncIterator]();
-  assert.deepEqual(await iterator.next(), { done: false, value: r("12") });
+  assert.deepEqual(await iterator.next(), { done: false, value: r("1") });
+  assert.deepEqual(await iterator.next(), { done: false, value: r("23") });
   stall.resolve();
   assert.deepEqual(await iterator.next(), { done: true, value: undefined });
   assert.equal(returned, 1);
@@ -76,6 +77,7 @@ test("flushes buffered text after the window while the source stalls", async () 
 
 test("buffered text is delivered before a source error", async () => {
   async function* failing() {
+    yield t("先");
     yield t("已经");
     yield t("输出");
     throw new Error("upstream");
@@ -84,7 +86,7 @@ test("buffered text is delivered before a source error", async () => {
   await assert.rejects(async () => {
     for await (const piece of coalescePieces(failing(), { flushMs: 1000 })) seen.push(piece);
   }, /upstream/);
-  assert.deepEqual(seen, [t("已经输出")]);
+  assert.deepEqual(seen, [t("先"), t("已经输出")]);
 });
 
 test("consumer return closes the source without leaking its pending read", async () => {
@@ -96,7 +98,7 @@ test("consumer return closes the source without leaking its pending read", async
       return {
         next() {
           step += 1;
-          return step === 1 ? Promise.resolve({ done: false, value: t("a") }) : pending.promise;
+          return step <= 2 ? Promise.resolve({ done: false, value: t(String(step)) }) : pending.promise;
         },
         async return() {
           returned += 1;
@@ -105,10 +107,12 @@ test("consumer return closes the source without leaking its pending read", async
       };
     },
   };
+  const seen: StreamPiece[] = [];
   for await (const piece of coalescePieces(source, { flushMs: 5 })) {
-    assert.deepEqual(piece, t("a"));
-    break;
+    seen.push(piece);
+    if (seen.length === 2) break;
   }
+  assert.deepEqual(seen, [t("1"), t("2")]);
   assert.equal(returned, 1);
 });
 
@@ -135,7 +139,7 @@ test("reasoning chat merges tiny provider deltas into fewer NDJSON events", asyn
   const joined = deltas.join("");
   // A wide window keeps the split independent of test-runner load; only the type switch flushes.
   const merged = await (await chatApp(deltas, 10_000)()).text();
-  assert.deepEqual(lines(merged), [r(joined), t(joined)]);
+  assert.deepEqual(lines(merged), [r("0"), r(joined.slice(1)), t(joined)]);
 
   const perDelta = await (await chatApp(deltas, 0)()).text();
   assert.equal(lines(perDelta).length, 80);

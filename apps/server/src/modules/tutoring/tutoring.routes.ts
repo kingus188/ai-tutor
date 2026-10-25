@@ -2,7 +2,11 @@ import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
 import { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { AppError, parseJsonBody } from "../../http/errors";
-import { coalescePieces, type StreamPiece } from "../../infra/llm/ai-sdk";
+import {
+  coalescePieces,
+  DEFAULT_NDJSON_FLUSH_MS,
+  type StreamPiece,
+} from "../../infra/llm/ai-sdk";
 import type { TutoringService } from "./tutoring.service";
 
 const INTERRUPTED_NOTICE = "\n\n（连接中断了，请再发一次）";
@@ -30,7 +34,7 @@ export interface TutoringRouteOptions {
 
 export function tutoringRoutes(
   tutoring: TutoringService,
-  { ndjsonFlushMs = 50 }: TutoringRouteOptions = {},
+  { ndjsonFlushMs = DEFAULT_NDJSON_FLUSH_MS }: TutoringRouteOptions = {},
 ): Hono {
   return new Hono().post("/chat", async (c) => {
     const request = await parseJsonBody(c, tutoringChatRequestSchema);
