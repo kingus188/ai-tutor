@@ -83,6 +83,7 @@ export interface ModelProfile {
   apiKey: string;
   apiKeyEnv: string;
   dailyCalls?: number;
+  requestOverrides?: Record<string, unknown>;
 }
 
 export type Config = z.infer<typeof configSchema> & {
@@ -103,6 +104,7 @@ const profileSchema = z
       .regex(ENV_NAME, "apiKeyEnv 必须是环境变量名")
       .optional(),
     dailyCalls: z.number().int().positive().max(1000000).optional(),
+    requestOverrides: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -161,6 +163,9 @@ function modelProfiles(
       apiKey,
       apiKeyEnv,
       ...(profile.dailyCalls ? { dailyCalls: profile.dailyCalls } : {}),
+      ...(profile.requestOverrides
+        ? { requestOverrides: profile.requestOverrides }
+        : {}),
     };
   });
 }

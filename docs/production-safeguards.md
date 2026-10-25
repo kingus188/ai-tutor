@@ -45,6 +45,7 @@ LLM_MODELS=[{"id":"qwen","label":"通义 VL","model":"qwen3-vl-plus"},{"id":"dou
 | `baseURL` | 否 | OpenAI 兼容接口地址，写到 `/v1` 为止，默认 `LLM_BASE_URL` |
 | `apiKeyEnv` | 否 | 存放这个模型 Key 的环境变量名，默认 `LLM_API_KEY`；Key 本身只放在环境变量里 |
 | `dailyCalls` | 否 | 这个模型每天最多调用多少次，与全局 `LLM_DAILY_CALL_LIMIT` 同时生效 |
+| `requestOverrides` | 否 | 合并进该模型上游请求体的额外 JSON 字段，最后合并、同名覆盖，用于 `thinking`、`reasoning_effort` 等服务商参数 |
 
 启动时会检查 JSON 格式、id 是否重复以及每个 `apiKeyEnv` 是否有值，有问题直接退出。修改 `LLM_MODELS` 或 Key 需要重建容器（`docker restart` 不会重新读取 `--env-file`）。
 

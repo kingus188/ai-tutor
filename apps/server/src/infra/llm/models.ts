@@ -29,6 +29,9 @@ export function createModels(options: {
         apiKey: profile.apiKey,
         baseURL: profile.baseURL,
         model: profile.model,
+        ...(profile.requestOverrides
+          ? { requestOverrides: profile.requestOverrides }
+          : {}),
       }));
   const usage = createModelUsage({ db, now });
   const dailyLimit = llmUsageLimit({
