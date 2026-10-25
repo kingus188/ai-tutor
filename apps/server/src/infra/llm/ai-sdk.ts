@@ -12,24 +12,33 @@ interface ChatModelOptions {
   apiKey: string;
   baseURL: string;
   model: string;
+  requestOverrides?: Record<string, unknown>;
 }
 
 // 用标准的 chat completions 协议接入：阿里云百炼、豆包、智谱、New API 等网关都支持。
 // 业务模块只依赖 AI SDK 的 LanguageModel，换厂商只改这里。
-export function createChatModel({ apiKey, baseURL, model }: ChatModelOptions) {
+export function createChatModel({
+  apiKey,
+  baseURL,
+  model,
+  requestOverrides,
+}: ChatModelOptions) {
   return createOpenAICompatible({
     name: "llm",
     apiKey,
     baseURL,
     transformRequestBody: (body) => {
       // OpenAI reasoning models reject the legacy cap used by compatible providers.
+      let next = body;
       if (
-        !/^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model) ||
-        body.max_tokens === undefined
-      )
-        return body;
-      const { max_tokens, ...rest } = body;
-      return { ...rest, max_completion_tokens: max_tokens };
+        /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model) &&
+        body.max_tokens !== undefined
+      ) {
+        const { max_tokens, ...rest } = body;
+        next = { ...rest, max_completion_tokens: max_tokens };
+      }
+      // Model-level requestOverrides merge last and win ties (thinking, reasoning_effort, ...).
+      return requestOverrides ? { ...next, ...requestOverrides } : next;
     },
   }).chatModel(model);
 }
