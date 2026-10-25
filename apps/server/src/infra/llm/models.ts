@@ -57,8 +57,14 @@ export function createModels(options: {
     ids: profiles.map((profile) => profile.id),
     now,
   });
+  const labels = new Map(
+    profiles.map((profile) => [profile.id, profile.label]),
+  );
   return {
     model: createModelRouter({ models: routed, settings }),
+    // 公开的可选模型列表：只有 id 和名称，按当前优先级排列
+    catalog: () =>
+      settings.candidates().map((id) => ({ id, label: labels.get(id)! })),
     admin: { profiles, routed, settings, usage },
   };
 }

@@ -39,6 +39,8 @@ export interface AppDeps {
   lexarborBaseUrl?: string;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   // 管理后台的模型运行数据；需要同时启用账号模块
+  // 公开的可选模型列表（GET /api/v1/models），未提供时返回空列表
+  modelCatalog?: () => { id: string; label: string }[];
   llmAdmin?: {
     log: CallLog;
     dailyCallLimit: number;
@@ -64,6 +66,10 @@ export function createApp(deps: AppDeps): Hono {
   );
 
   app.get("/health", (c) => c.json({ ok: true }));
+  app.get(`${API_PREFIX}/models`, (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ models: deps.modelCatalog?.() ?? [] });
+  });
   if (deps.auth) {
     app.route(
       `${API_PREFIX}/auth`,

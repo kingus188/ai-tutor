@@ -9,13 +9,13 @@ import type { ProblemService } from "./problem.service";
 export function problemRoutes(problems: ProblemService): Hono {
   return new Hono()
     .post("/recognize", async (c) => {
-      const { image, text } = await parseJsonBody(
+      const { image, text, model } = await parseJsonBody(
         c,
         recognizeProblemRequestSchema,
       );
       return c.json(
         await problems.recognize(
-          image ? { image } : { text: text! },
+          image ? { image, model } : { text: text!, model },
           c.req.raw.signal,
         ),
       );

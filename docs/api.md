@@ -61,6 +61,7 @@ For a follow-up, send all completed turns in order, followed by the new user mes
 |---|---|
 | `messages` | Required array of 1–80 entries; history is not silently truncated. |
 | `reasoning` | Optional boolean. `true` switches the response to the [reasoning-mode](#reasoning-mode) NDJSON stream; omitted or `false` keeps plain text. |
+| `model` | Optional model id from [`GET /api/v1/models`](#choosing-a-model). Omit it to use the default model with automatic fallback. |
 | `role` | Only `user` or `assistant`. Client-supplied `system` and `tool` roles are rejected before any model call. |
 | User `content` | Required string, up to 2,000 Unicode code points; whitespace is preserved. Empty text is allowed for image messages. |
 | Assistant `content` | Required string, up to 20,000 Unicode code points, so complete solutions can be sent back as history. |
@@ -102,6 +103,21 @@ The successful response is `200 application/x-ndjson; charset=utf-8` with the sa
 Thinking counts as output: the response starts with the first `reasoning` event instead of waiting for answer text. Errors before the first event are still returned as JSON with the usual status codes. A network chunk may split or join lines; buffer until `\n` before parsing. Send only the concatenated `text` back as assistant history, never the thinking. This service does not turn thinking on or off; whether it appears depends on the configured model and provider.
 
 Pass an `AbortSignal` to `fetch`, or close the HTTP connection, to cancel. Cancellation before or during output reaches the request-scoped model signal and releases local stream/listener resources. Another request remains independent. Remote work stops only if the provider honors cancellation. No interrupted-error notice is added for intentional cancellation.
+
+## Choosing a model
+
+The service can run several models. Without a `model` field every request starts with the administrator's default model and falls back to the next enabled model if the call fails before its first output (and, for chat streams, if no text or thinking arrives within the configured wait). Once output has started there is no switch. See [multiple models and fallback](production-safeguards.md#多模型与自动切换).
+
+List the models a caller may choose, in priority order (the first is the default):
+
+```bash
+curl http://127.0.0.1:3000/api/v1/models
+# {"models":[{"id":"qwen","label":"通义 VL"},{"id":"doubao","label":"豆包视觉"}]}
+```
+
+The response has only ids and display names: no provider URLs, model names or keys. It reflects the current `/admin` settings, so a disabled model is absent. A deployment without `LLM_MODELS` lists one model with id `default`.
+
+Chat, recognition and structured solving accept an optional `"model": "<id>"`. A pinned request uses **only that model**: it does not fall back, so a provider failure returns the usual `502`. Use it to compare models or to work around a default you know is down. An id that is not currently enabled returns `400 MODEL_UNAVAILABLE` before any model call or quota use; an id that is not lowercase letters, digits and hyphens (max 32) returns `400 INVALID_REQUEST`. The id is not stored in conversation history; send it with every request that should use it.
 
 ## Runnable Node client
 
@@ -164,6 +180,7 @@ Errors use `{ "error": { "code": "INVALID_REQUEST", "message": "..." } }`:
 | `400 INVALID_REQUEST` | Malformed JSON, missing fields, invalid role/history/type or exceeded field limit; no model call. |
 | `400 REQUEST_CANCELLED` | A request is cancelled before response streaming begins. |
 | `413 PAYLOAD_TOO_LARGE` | JSON body exceeds 8 MiB; no model call. |
+| `400 MODEL_UNAVAILABLE` | The requested `model` is not an enabled model; no model call. |
 | `422 PROBLEM_UNRECOGNIZED` | Optional recognition cannot find a usable question. |
 | `429 RATE_LIMITED` | Shared per-client frequency limit reached; wait for the `Retry-After` seconds before retrying. |
 | `429 LLM_DAILY_LIMIT` | Persistent global model-call quota exhausted; resets at UTC midnight. |

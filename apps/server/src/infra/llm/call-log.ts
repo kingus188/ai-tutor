@@ -16,10 +16,10 @@ const PRUNE_INTERVAL_MS = 3_600_000;
 const STATS_ROW_LIMIT = 200_000;
 const RECENT_LIMIT = 50;
 
-// 调用方用 providerOptions.aiTutor 标注用途。openai-compatible 只读取自己的
-// 命名空间（llm），这个标注不会发给模型服务商。
-export function callLabel(operation: LlmOperation, attempt = 1) {
-  return { aiTutor: { operation, attempt } };
+// 调用方用 providerOptions.aiTutor 标注用途；model 表示只用指定的模型，不自动切换。
+// openai-compatible 只读取自己的命名空间（llm），这个标注不会发给模型服务商。
+export function callLabel(operation: LlmOperation, model?: string) {
+  return { aiTutor: { operation, attempt: 1, ...(model ? { model } : {}) } };
 }
 
 export interface CallLogEntry {
