@@ -17,6 +17,16 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
+async function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("did not settle")), 3000); }),
+    ]);
+  } finally { clearTimeout(timer!); }
+}
+
 async function collect(pieces: AsyncIterable<StreamPiece>) {
   const out: StreamPiece[] = [];
   for await (const piece of pieces) out.push(piece);
@@ -87,6 +97,49 @@ test("buffered text is delivered before a source error", async () => {
     for await (const piece of coalescePieces(failing(), { flushMs: 1000 })) seen.push(piece);
   }, /upstream/);
   assert.deepEqual(seen, [t("先"), t("已经输出")]);
+});
+
+test("a consumer that stops at the buffered text still receives the source error", async () => {
+  async function* failing() {
+    yield t("先");
+    yield t("已经");
+    throw new Error("upstream");
+  }
+  const seen: StreamPiece[] = [];
+  await assert.rejects(async () => {
+    for await (const piece of coalescePieces(failing(), { flushMs: 1000 })) {
+      seen.push(piece);
+      if (seen.length === 2) break;
+    }
+  }, /upstream/);
+  assert.deepEqual(seen, [t("先"), t("已经")]);
+});
+
+test("timed flushes keep working across many waits in one window", async () => {
+  const gates = Array.from({ length: 50 }, () => deferred());
+  async function* slow() {
+    yield t("0");
+    for (const [i, gate] of gates.entries()) {
+      await gate.promise;
+      yield t(String(i % 10));
+    }
+  }
+  const iterator = coalescePieces(slow(), { flushMs: 20 })[Symbol.asyncIterator]();
+  assert.deepEqual(await iterator.next(), { done: false, value: t("0") });
+  // Pieces arrive one at a time while the window is open; the timer still ends it.
+  const flushed = iterator.next();
+  for (const gate of gates.slice(0, 10)) {
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // The remaining gates are still closed, so only the timer can end this event.
+  const first = await bounded(flushed);
+  assert.equal(first.done, false);
+  assert.ok(first.value.text.length > 0 && "0123456789".startsWith(first.value.text));
+  for (const gate of gates.slice(10)) gate.resolve();
+  const rest = [first.value.text];
+  for (let next = await iterator.next(); !next.done; next = await iterator.next()) rest.push(next.value.text);
+  assert.equal(rest.join(""), "0123456789".repeat(5));
 });
 
 test("consumer return closes the source without leaking its pending read", async () => {

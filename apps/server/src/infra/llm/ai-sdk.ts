@@ -92,22 +92,38 @@ export function coalescePieces(
     let buffer: StreamPiece | undefined;
     let bytes = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let flush: Promise<typeof FLUSH> | undefined;
+    let due = false;
+    let wake: (() => void) | undefined;
+    // Set while buffered text is yielded after a source error, so the error is not lost
+    // if the consumer stops at that yield.
+    let failure: { error: unknown } | undefined;
 
     function take() {
       const piece = buffer!;
       buffer = undefined;
       clearTimeout(timer);
-      flush = undefined;
+      due = false;
       return piece;
+    }
+
+    // One short-lived promise per wait: the timer resolves only the current waiter, so
+    // reactions don't pile up on a promise that lives for the whole flush window.
+    function nextOrFlush(read: Promise<IteratorResult<StreamPiece>>) {
+      return new Promise<IteratorResult<StreamPiece> | typeof FLUSH>(
+        (resolve, reject) => {
+          if (due) return resolve(FLUSH);
+          wake = () => resolve(FLUSH);
+          read.then(resolve, reject);
+        },
+      ).finally(() => {
+        wake = undefined;
+      });
     }
 
     try {
       while (true) {
         pending ??= iterator.next();
-        const next = flush
-          ? await Promise.race([pending, flush])
-          : await pending;
+        const next = buffer ? await nextOrFlush(pending) : await pending;
         if (next === FLUSH) {
           yield take();
           continue;
@@ -126,9 +142,10 @@ export function coalescePieces(
         } else {
           buffer = { type: piece.type, text: piece.text };
           bytes = 0;
-          flush = new Promise((resolve) => {
-            timer = setTimeout(resolve, flushMs, FLUSH);
-          });
+          timer = setTimeout(() => {
+            due = true;
+            wake?.();
+          }, flushMs);
         }
         bytes += Buffer.byteLength(piece.text);
         if (bytes >= maxBytes) yield take();
@@ -136,14 +153,20 @@ export function coalescePieces(
       if (buffer) yield take();
     } catch (err) {
       // Text already received still reaches the client before the error is reported.
-      if (buffer) yield take();
+      if (buffer) {
+        failure = { error: err };
+        yield take();
+        failure = undefined;
+      }
       throw err;
     } finally {
-      // A read abandoned after a timed flush lost a Promise.race, which already handles its rejection.
+      // A read abandoned after a timed flush already has a rejection handler from nextOrFlush.
       clearTimeout(timer);
       try {
         void Promise.resolve(iterator.return?.()).catch(() => {});
       } catch {}
+      // The consumer returned at the yield above: its return() rejects with the source error.
+      if (failure) throw failure.error;
     }
   })();
 }
