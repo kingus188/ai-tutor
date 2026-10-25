@@ -125,7 +125,11 @@ export function authRoutes(
 
 export function adminRoutes(
   auth: AuthService,
-  options: { beforeDeleteUser?: (userId: string) => void } = {},
+  options: {
+    beforeDeleteUser?: (userId: string) => void;
+    // 其他模块的管理接口，挂在同一套管理员校验和 CSRF 防护之后
+    routes?: Record<string, Hono>;
+  } = {},
 ): Hono {
   const router = protectedRouter();
   router.use("*", async (c, next) => {
@@ -133,6 +137,8 @@ export function adminRoutes(
     auth.requireAdmin(session.user.id);
     await next();
   });
+  for (const [path, routes] of Object.entries(options.routes ?? {}))
+    router.route(path, routes);
   const actor = (c: Context) =>
     auth.authenticate(getCookie(c, COOKIE)).session.user.id;
   router.get("/users", (c) => {

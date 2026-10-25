@@ -27,6 +27,34 @@
 
 频率计数保存在进程内，重启会重置，并最多保存 10,000 个短期客户端条目；容量满时拒绝新的客户端，过期条目会清理。多实例需要共享入口限流。每日计数只保存日期和次数，不保存 IP、图片或提示词。
 
+## 模型运行数据
+
+每次实际发给模型服务的调用都会写入 `LEARNING_DATABASE_PATH` 的 `llm_calls` 表：时间、用途（对话、识题、解题、错题分析）、模型、调用方式、结果、错误类型（如 `http_429`、`timeout`）、首字耗时、总耗时和输入/输出 token 数。**不保存题目、图片、回答、学生、账户或 IP**；服务商返回的原始报错也只保留类型。记录保留 30 天，写入时每小时最多清理一次过期行；写入失败只打印日志，不影响学生请求。
+
+流式对话以第一段正文或思考作为首字时间，被学生或网关取消的调用记为“已取消”，不算失败。SDK 自动重试的每一次都单独记录。每日额度拒绝的请求没有发给服务商，不进入这张表，但会体现在当日额度中。
+
+管理员在 `/admin` 的“运行数据”页查看 24 小时、7 天或 30 天内各模型的调用次数、失败与取消、首字和总耗时的中位数及最慢 10%、token 用量、各用途调用次数、当日额度和最近 50 次调用。接口为 `GET /api/v1/admin/llm/usage?hours=24`（1–720），与用户管理使用同一套登录、管理员和防跨站校验。
+
+管理后台和 `/api/v1/admin/` 默认与其他页面同端口提供。若只允许内网访问，在网关上限制来源，应用内不按 IP 判断（经过 Next 代理后看到的都是回环地址）。以 `deploy/nginx.conf` 为例，在现有 `location /api/` 和 `location /` 之前加入：
+
+```nginx
+location ^~ /api/v1/admin/ {
+    allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; deny all;
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+location ^~ /admin {
+    allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; deny all;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+}
+```
+
+有 `BASE_PATH` 前缀时路径同样带上前缀。网关限制只是额外一层，管理员登录仍然必需。
+
 ## 发布检查
 
 `.github/workflows/docker-release.yml` 在 Release 发布或手动触发时，先执行 `npm ci`、`npm test`、`npm run typecheck` 和 `npm run format:check`，全部成功后才登录仓库并构建、推送镜像。版本标签发布仍沿用现有规则。

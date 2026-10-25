@@ -20,7 +20,7 @@ Back up a stopped database together with any WAL sidecars, or use a SQLite-consi
 ## Browser pages
 
 - `/account`: login, self-registration, account details, password expiry warning, password change, session renewal and logout.
-- `/admin`: user search/pagination/create/edit, role assignments, disable/delete, reset password, unlock; role CRUD.
+- `/admin`: user search/pagination/create/edit, role assignments, disable/delete, reset password, unlock; role CRUD; read-only model usage (see [model usage data](production-safeguards.md#模型运行数据)).
 - With a build-time `BASE_PATH=/tutor` Docker argument, the pages become `/tutor/account` and `/tutor/admin`. For direct Next builds use `NEXT_PUBLIC_BASE_PATH=/tutor`. Account API requests use the same prefix and Next proxy as tutoring.
 
 ## Authentication and policies
@@ -55,6 +55,7 @@ Every unsafe request requires `Content-Type: application/json` and `X-Requested-
 | POST | `/admin/roles` | `{ name, description }` → `AuthRole` |
 | PATCH | `/admin/roles/:id` | `{ name, description }` → `AuthRole` |
 | DELETE | `/admin/roles/:id` | `{}` → `{ ok: true }` |
+| GET | `/admin/llm/usage?hours=24` | → `LlmUsageStats`: quota, per-model and per-operation counts and latency percentiles, latest 50 calls (metadata only) |
 
 Shared response types are defined in `packages/shared/src/auth.ts`. Public users never include password hashes, password history or session tokens. Typical failures are 400 invalid input/password reuse, 401 unauthenticated/incorrect credentials, 403 forbidden/CSRF/password expired, 409 conflicting username/role/protected administrator, 423 locked account and 429 overloaded password derivations. Inspect the structured error code rather than treating every 401 as a lost session: an incorrect current password can leave the session valid until lockout.
 

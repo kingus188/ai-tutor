@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
 import { createChatModel } from "./infra/llm/ai-sdk";
+import { callLogMiddleware, createCallLog } from "./infra/llm/call-log";
 import { llmUsageLimit } from "./infra/llm/usage-limit";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createLearningContext } from "./modules/learning/learning.context";
@@ -31,6 +32,8 @@ const learning = createLearningContext({
   auth,
 });
 
+const callLog = createCallLog({ db: learning.db });
+
 const app = createApp({
   auth,
   learning,
@@ -40,11 +43,16 @@ const app = createApp({
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,
   },
+  llmAdmin: { log: callLog, dailyCallLimit: config.LLM_DAILY_CALL_LIMIT },
+  // 每日额度在最外层预占；调用记录贴着服务商模型，记下每次实际发出的调用
   model: wrapLanguageModel({
-    model: createChatModel({
-      apiKey: config.LLM_API_KEY,
-      baseURL: config.LLM_BASE_URL,
-      model: config.LLM_MODEL,
+    model: wrapLanguageModel({
+      model: createChatModel({
+        apiKey: config.LLM_API_KEY,
+        baseURL: config.LLM_BASE_URL,
+        model: config.LLM_MODEL,
+      }),
+      middleware: callLogMiddleware({ log: callLog, modelId: "default" }),
     }),
     middleware: llmUsageLimit({
       db: learning.db,

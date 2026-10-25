@@ -15,7 +15,7 @@ const messages: Record<string, string> = {
   ACCOUNT_DISABLED: "账户已停用，请联系管理员。",
 };
 
-async function request<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${BASE}${API_PREFIX}${path}`, {
