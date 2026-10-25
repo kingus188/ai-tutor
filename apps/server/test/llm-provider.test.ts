@@ -40,8 +40,14 @@ test("output token caps use the model's supported wire field for generation and 
     assert.ok(address && typeof address !== "string");
     for (const [name, field] of [
       ["gpt-5.6-sol", "max_completion_tokens"],
+      ["gpt-6-astra", "max_completion_tokens"],
+      ["gpt-6", "max_completion_tokens"],
+      ["gpt-9.1-mini", "max_completion_tokens"],
       ["o3-mini", "max_completion_tokens"],
       ["gpt-4o", "max_tokens"],
+      // 边界：只匹配 gpt-5 到 gpt-9 后紧跟 . 或 - 或结尾的名字
+      ["gpt-10", "max_tokens"],
+      ["gpt-55", "max_tokens"],
       ["qwen3-vl-plus", "max_tokens"],
     ] as const) {
       const model = createChatModel({
