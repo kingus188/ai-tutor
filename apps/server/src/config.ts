@@ -5,11 +5,20 @@ const configSchema = z
     PORT: z.coerce.number().int().positive().default(8787),
     // 默认只监听本机：浏览器经 Next 或 Nginx 转发访问后端，不直接暴露到外网
     HOST: z.string().default("127.0.0.1"),
-    LLM_API_KEY: z.string().min(1, "缺少 LLM_API_KEY"),
+    // 只配一个模型时必填；配置 LLM_MODELS 后由各模型的 apiKeyEnv 指定
+    LLM_API_KEY: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().optional(),
+    ),
     LLM_BASE_URL: z
       .url()
       .default("https://dashscope.aliyuncs.com/compatible-mode/v1"),
     LLM_MODEL: z.string().min(1).default("qwen3-vl-plus"),
+    // 多个模型的 JSON 数组，见 docs/production-safeguards.md；不配置时只有 LLM_MODEL 一个
+    LLM_MODELS: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().optional(),
+    ),
     LLM_REQUESTS_PER_MINUTE: z.coerce
       .number()
       .int()
@@ -65,7 +74,96 @@ const configSchema = z
     }
   });
 
-export type Config = z.infer<typeof configSchema>;
+export interface ModelProfile {
+  id: string;
+  label: string;
+  model: string;
+  baseURL: string;
+  // 只在内存里使用，不写库、不返回给管理页面
+  apiKey: string;
+  apiKeyEnv: string;
+  dailyCalls?: number;
+}
+
+export type Config = z.infer<typeof configSchema> & {
+  LLM_MODEL_PROFILES: ModelProfile[];
+};
+
+const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+const profileSchema = z
+  .object({
+    id: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, "id 只能用小写字母、数字和连字符"),
+    label: z.string().trim().min(1).max(60).optional(),
+    model: z.string().trim().min(1).max(200),
+    baseURL: z.url().optional(),
+    apiKeyEnv: z
+      .string()
+      .regex(ENV_NAME, "apiKeyEnv 必须是环境变量名")
+      .optional(),
+    dailyCalls: z.number().int().positive().max(1000000).optional(),
+  })
+  .strict();
+
+// 不配置 LLM_MODELS 时沿用单模型变量，id 固定为 default
+function modelProfiles(
+  config: z.infer<typeof configSchema>,
+  env: NodeJS.ProcessEnv,
+): ModelProfile[] {
+  if (!config.LLM_MODELS) {
+    if (!config.LLM_API_KEY)
+      throw new Error("配置错误：LLM_API_KEY: 缺少 LLM_API_KEY");
+    return [
+      {
+        id: "default",
+        label: config.LLM_MODEL,
+        model: config.LLM_MODEL,
+        baseURL: config.LLM_BASE_URL,
+        apiKey: config.LLM_API_KEY,
+        apiKeyEnv: "LLM_API_KEY",
+      },
+    ];
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(config.LLM_MODELS);
+  } catch {
+    throw new Error("配置错误：LLM_MODELS: 不是合法的 JSON");
+  }
+  const parsed = z
+    .array(profileSchema)
+    .min(1, "至少配置一个模型")
+    .max(20)
+    .safeParse(raw);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((i) => `${i.path.join(".")}: ${i.message}`)
+      .join("; ");
+    throw new Error(`配置错误：LLM_MODELS: ${details}`);
+  }
+  const seen = new Set<string>();
+  return parsed.data.map((profile) => {
+    if (seen.has(profile.id))
+      throw new Error(`配置错误：LLM_MODELS: id ${profile.id} 重复`);
+    seen.add(profile.id);
+    const apiKeyEnv = profile.apiKeyEnv ?? "LLM_API_KEY";
+    const apiKey = env[apiKeyEnv];
+    if (!apiKey)
+      throw new Error(
+        `配置错误：LLM_MODELS: 模型 ${profile.id} 的 ${apiKeyEnv} 未设置`,
+      );
+    return {
+      id: profile.id,
+      label: profile.label ?? profile.id,
+      model: profile.model,
+      baseURL: profile.baseURL ?? config.LLM_BASE_URL,
+      apiKey,
+      apiKeyEnv,
+      ...(profile.dailyCalls ? { dailyCalls: profile.dailyCalls } : {}),
+    };
+  });
+}
 
 // 启动时校验，配置缺失直接退出，而不是等到第一次请求才报错
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -76,5 +174,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .join("; ");
     throw new Error(`配置错误：${details}`);
   }
-  return result.data;
+  return {
+    ...result.data,
+    LLM_MODEL_PROFILES: modelProfiles(result.data, env),
+  };
 }

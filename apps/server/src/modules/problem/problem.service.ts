@@ -6,6 +6,7 @@ import type {
 import { generateText, type LanguageModel, type UserContent } from "ai";
 import { AppError } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
+import { callLabel } from "../../infra/llm/call-log";
 import { parseRecognizeOutput, RECOGNIZE_PROMPT } from "./recognize.prompt";
 import { parseSolveOutput, solvePrompt } from "./solve.prompt";
 
@@ -13,8 +14,10 @@ interface ProblemServiceDeps {
   model: LanguageModel;
 }
 
-// 拍照或打字，二选一
-export type ProblemInput = { image: string } | { text: string };
+// 拍照或打字，二选一；model 可选，只用指定的模型
+export type ProblemInput = ({ image: string } | { text: string }) & {
+  model?: string;
+};
 
 // signal：学生取消或断开连接时中断模型调用，不再继续消耗费用
 export interface ProblemService {
@@ -36,13 +39,15 @@ export function createProblemService({
   async function ask(
     content: UserContent,
     signal: AbortSignal | undefined,
-    step: string,
+    step: "recognize" | "solve",
+    requested: string | undefined,
   ): Promise<string> {
     try {
       const { text } = await generateText({
         model,
         messages: [{ role: "user", content }],
         abortSignal: signal,
+        providerOptions: callLabel(step, requested),
       });
       return text;
     } catch (err) {
@@ -66,7 +71,7 @@ export function createProblemService({
           : `${RECOGNIZE_PROMPT}\n\n学生输入的题目：\n${input.text}`;
 
       const output = parseRecognizeOutput(
-        await ask(content, signal, "recognize"),
+        await ask(content, signal, "recognize", input.model),
       );
       if (!output.ok) {
         console.warn("problem recognize: unrecognized", output.reason);
@@ -75,13 +80,15 @@ export function createProblemService({
       return { subject: output.subject, question: output.question };
     },
 
-    async solve({ subject, question, image }, signal) {
+    async solve({ question, image, model: requested }, signal) {
       const prompt = solvePrompt(question, Boolean(image));
       const content: UserContent = image
         ? [imagePart(image), { type: "text", text: prompt }]
         : prompt;
 
-      const output = parseSolveOutput(await ask(content, signal, "solve"));
+      const output = parseSolveOutput(
+        await ask(content, signal, "solve", requested),
+      );
       if (!output.ok) {
         console.warn(
           "problem solve: missing answer or solution steps in model output",

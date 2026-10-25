@@ -13,6 +13,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { AppError, parseJsonBody } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
+import { callLabel } from "../../infra/llm/call-log";
 import type { LearningContext } from "../learning/learning.context";
 import { learningRouter } from "../learning/learning.router";
 import { initializeUploads, UploadService } from "../learning/uploads.service";
@@ -312,6 +313,7 @@ export function createMistakeRoutes(
         model: options.model,
         maxRetries: 0,
         abortSignal: signal,
+        providerOptions: callLabel("mistake-analysis"),
         messages: [
           {
             role: "user",

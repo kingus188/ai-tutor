@@ -1,12 +1,11 @@
 import { serve } from "@hono/node-server";
-import { wrapLanguageModel } from "ai";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
-import { createChatModel } from "./infra/llm/ai-sdk";
-import { llmUsageLimit } from "./infra/llm/usage-limit";
+import { createCallLog } from "./infra/llm/call-log";
+import { createModels } from "./infra/llm/models";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createLearningContext } from "./modules/learning/learning.context";
 
@@ -31,6 +30,15 @@ const learning = createLearningContext({
   auth,
 });
 
+const callLog = createCallLog({ db: learning.db });
+const models = createModels({
+  profiles: config.LLM_MODEL_PROFILES,
+  db: learning.db,
+  log: callLog,
+  dailyCalls: config.LLM_DAILY_CALL_LIMIT,
+  maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
+});
+
 const app = createApp({
   auth,
   learning,
@@ -40,18 +48,13 @@ const app = createApp({
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,
   },
-  model: wrapLanguageModel({
-    model: createChatModel({
-      apiKey: config.LLM_API_KEY,
-      baseURL: config.LLM_BASE_URL,
-      model: config.LLM_MODEL,
-    }),
-    middleware: llmUsageLimit({
-      db: learning.db,
-      dailyCalls: config.LLM_DAILY_CALL_LIMIT,
-      maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
-    }),
-  }),
+  llmAdmin: {
+    log: callLog,
+    dailyCallLimit: config.LLM_DAILY_CALL_LIMIT,
+    models: models.admin,
+  },
+  model: models.model,
+  modelCatalog: models.catalog,
 });
 
 const server = serve(

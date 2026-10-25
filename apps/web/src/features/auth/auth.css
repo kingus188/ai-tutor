@@ -95,3 +95,10 @@
   .auth-table-wrap { margin-inline: -12px; padding-inline: 2px; }
   .auth-pagination { align-items: flex-start; flex-direction: column; }
 }
+.llm-section-title { margin: 20px 0 8px; font-size: 15px; }
+.llm-quota { margin-top: 12px; }
+.llm-models { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+.llm-model { padding: 12px 14px; border: 1px solid #e4e9f7; border-radius: 14px; background: #fff; }
+.llm-model-off { background: #f6f7fb; color: #56617e; }
+.llm-model-main { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: flex-start; }
+.llm-wait { margin-top: 16px; max-width: 520px; }
