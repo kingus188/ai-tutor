@@ -19,13 +19,15 @@
 .auth-tabs { display: flex; gap: 4px; padding: 4px; background: var(--bg-bottom); border: 1px solid var(--border); border-radius: 12px; width: fit-content; margin-bottom: 24px; }
 .auth-tabs button { min-height: var(--touch); border: 0; border-radius: 8px; background: transparent; cursor: pointer; padding: 6px 20px; font-size: 15px; }
 .auth-tabs button[aria-pressed="true"] { background: var(--surface); box-shadow: var(--shadow); color: var(--primary); font-weight: 650; }
-.auth-form { width: 100%; }
+.auth-form { display: grid; gap: 17px; width: 100%; }
 .auth-form fieldset { display: grid; gap: 17px; padding: 0; margin: 0; border: 0; min-width: 0; }
-.auth-form label { display: grid; gap: 6px; font-size: 14px; font-weight: 550; }
-.auth-shell input:not([type="checkbox"]), .auth-shell textarea { border: 1px solid #cbd3e7; border-radius: 10px; min-height: 46px; width: 100%; min-width: 0; background: var(--surface); color: var(--text); font: inherit; padding: 10px 12px; }
+/* Fields also appear in filters and cards, outside .auth-form. Keep this baseline easy to override. */
+.auth-shell :where(label) { display: grid; gap: 6px; min-width: 0; font-size: 14px; font-weight: 550; }
+.auth-shell :where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea) { border: 1px solid #cbd3e7; border-radius: 10px; min-height: 46px; width: 100%; max-width: 100%; min-width: 0; background: var(--surface); color: var(--text); font: inherit; padding: 10px 12px; }
 .auth-shell textarea { resize: vertical; }
 .auth-shell input::placeholder { color: #6a748e; }
-.auth-shell :is(button, a, input, textarea):focus-visible, .auth-editor:focus { outline: 3px solid var(--primary); outline-offset: 3px; }
+.auth-shell :where(button, a, input, select, textarea):focus-visible, .auth-editor:focus { outline: 3px solid var(--primary); outline-offset: 3px; }
+.auth-shell :where(label:has(> input[type="checkbox"])) { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; min-height: var(--touch); font-weight: 400; }
 .auth-shell input[type="checkbox"] { width: 19px; height: 19px; accent-color: var(--primary); flex: none; }
 .auth-button { display: inline-flex; justify-content: center; align-items: center; min-height: var(--touch); border: 1px solid #cbd3e7; border-radius: 10px; background: var(--surface); padding: 8px 16px; font-size: 14px; font-weight: 550; cursor: pointer; line-height: 1.5; }
 .auth-shell a.auth-button { color: var(--text); }
@@ -47,7 +49,9 @@
 .auth-ledger > div { display: grid; grid-template-columns: 90px 1fr; border-bottom: 1px solid var(--border); padding: 13px 0; gap: 12px; }
 .auth-ledger dt { font-size: 13px; color: #56617e; }
 .auth-ledger dd { margin: 0; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.auth-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.auth-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.auth-actions > label { flex: 0 1 220px; max-width: 100%; }
+.auth-actions > .auth-button { max-width: 100%; }
 .auth-badge { display: inline-flex; padding: 3px 9px; border-radius: 6px; font-size: 12px; line-height: 1.7; color: #2e4eae; background: #edf2ff; overflow-wrap: anywhere; }
 .auth-badge-warning { color: #815014; background: #fff3d9; }
 .auth-badges { display: flex; flex-wrap: wrap; gap: 5px; }
