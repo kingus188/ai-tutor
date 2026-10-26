@@ -1,6 +1,7 @@
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkMath from "remark-math";
+import { normalizeMathDelimiters } from "../lib/normalize-math";
 
 interface MarkdownProps {
   text: string;
@@ -10,7 +11,7 @@ interface MarkdownProps {
 export function Markdown({ text }: MarkdownProps) {
   return (
     <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-      {text}
+      {normalizeMathDelimiters(text)}
     </ReactMarkdown>
   );
 }
