@@ -2,8 +2,8 @@
 
 ## Directory structure
 
-Accounts/permissions are a separate `modules/auth` backend and `features/auth` frontend module, sharing `packages/shared/src/auth.ts`. SQLite persistence lives in `infra/db`; tutoring stays public and independent. See [the account module guide](auth.md) for the migrated QuantumZhou scope, policies and API.
-Ruoyu.Study 的仓库内学习功能按领域重写为 `learning`（学生、教职与图片采集）、`mistakes`、`homework` 和 `vocabulary` 模块；没有引入 .NET、Vue 或 PostgreSQL。学习模块共用独立的 SQLite `LearningContext`，注入会话认证、时钟、学生授权和事务。学习数据库与认证数据库分开，公开对话不依赖学习模块。
+Accounts/permissions are a separate `modules/auth` backend and `features/auth` frontend module, sharing `packages/shared/src/auth.ts`. SQLite connection infrastructure lives in `infra/db`; tutoring uses the account session and stores its conversations in the same auth database through `modules/tutoring/conversation.repository.ts`. See [the account module guide](auth.md) for the migrated QuantumZhou scope, policies and API.
+Ruoyu.Study 的仓库内学习功能按领域重写为 `learning`（学生、教职与图片采集）、`mistakes`、`homework` 和 `vocabulary` 模块；没有引入 .NET、Vue 或 PostgreSQL。学习模块共用独立的 SQLite `LearningContext`，注入会话认证、时钟、学生授权和事务。学习数据库与认证数据库分开，对话解题复用认证库与登录会话，不依赖学习模块。
 
 前端入口 `/learning`、`/learning/staff`、`/uploads`、`/mistakes`、`/homework`、`/vocabulary`、`/textbook-audio` 使用现有账户会话，支持 Next 的 basePath。接口分别挂载 `/api/v1/learning`、`uploads`、`mistakes`、`homework`、`vocabulary`、`textbook-audio`。学习写接口验证跨站请求与自定义请求头；数据权限以学生关联、教职分配与开放学科为准。
 
@@ -40,23 +40,23 @@ packages/
 
 ## Current flow
 
-1. The student submits text or an image. The frontend immediately calls `POST /api/v1/tutoring/chat` with user/assistant `messages`.
-2. The model receives a direct-answer system prompt and the supplied conversation/images, and streams the answer and complete explanation back as UTF-8 text.
-3. Completed turns remain in frontend memory and are sent again with each follow-up. Cancelling or opening a new conversation aborts the request/model operation. Failed or cancelled turns are not committed to the next request's history.
+1. The student signs in and submits text or an image. The frontend calls `POST /api/v1/tutoring/chat` with the session cookie, JSON and `X-Requested-With: ai-tutor`. The first turn contains the user message and omits `conversationId`.
+2. The backend creates a user-owned conversation or loads the supplied `conversationId` and its saved history/images. It returns `X-Conversation-Id`, then streams the model's answer as UTF-8 text (or NDJSON with display-only reasoning).
+3. On successful completion, `ConversationRepository` transactionally saves the incoming user text/image and assistant answer together. Failed or cancelled turns do not append messages. Empty first-turn shells stay out of history; concurrent turns and stale revisions produce 409 conflicts.
+4. Follow-ups send only `conversationId` and the new user message; earlier context comes from the database. `GET /api/v1/tutoring/conversations` returns the current user's completed-conversation array, and `GET /api/v1/tutoring/conversations/:id` returns owned detail. The browser can restore a conversation through “历史”.
 
-Optional JSON operations remain available: `/api/v1/problems/recognize` transcribes subject/question from text or an image, and `/api/v1/problems/solve` returns plaintext `{ answer, steps, points }`. Neither operation is a prerequisite for chat. Photograph-based structured solving still sends the original image and treats it as authoritative for diagram conditions.
+Optional JSON operations remain available: `/api/v1/problems/recognize` transcribes subject/question from text or an image, and `/api/v1/problems/solve` returns plaintext `{ answer, steps, points }`. Both use the same server-side session, JSON and custom-header checks as chat. Neither operation is a prerequisite for chat. Photograph-based structured solving still sends the original image and treats it as authoritative for diagram conditions.
 
-The backend stores no conversation data and uses no solution encryption, hidden answer state or solution credential. Existing clients must send the actual question/history instead of relying on v0.1.1's encrypted state. The single-page frontend displays direct answers and supports follow-ups and stopping generation.
+The backend stores conversations and messages in `tutoring_conversations` and `tutoring_messages`, initialized automatically in the existing `AUTH_DATABASE_PATH` database; no new required setting is added. Model reasoning is not saved. The API uses no solution encryption, hidden answer state or solution credential. Existing clients must migrate from v0.1.1's encrypted state to login and conversation ids; production upgrades must deploy the frontend and backend together.
 
-首页采用移动端优先的学习桌面布局：页头左侧为品牌，右侧为圆形账户入口，统一进入 `/account`，由账户页按当前会话显示登录表单或账户信息。欢迎区保留机器人；拍题为横向主操作，相册与语音 / 打字并列为次操作，后者聚焦底部输入框（语音使用输入法能力）。独立的“我的学习空间”入口位于解题卡片下方，进入 `/learning`，不与即时问答操作混排。示例题位于其后，底部输入框保持可见，内容区域独立滚动。
+首页在检查会话时显示等待状态，未登录时显示“登录后开始对话”及 `/account` 登录 / 注册入口。登录后首页采用移动端优先的学习桌面布局：页头左侧为品牌，右侧为“历史”和圆形账户入口，后者统一进入 `/account`，由账户页按当前会话显示账户信息。欢迎区保留机器人；拍题为横向主操作，相册与语音 / 打字并列为次操作，后者聚焦底部输入框（语音使用输入法能力）。独立的“我的学习空间”入口位于解题卡片下方，进入 `/learning`，不与即时问答操作混排。示例题位于其后，底部输入框保持可见，内容区域独立滚动。
 
-进入对话后，页头仅显示“小智老师”和“新题”，不显示账户及学习空间入口；“新题”中断当前请求、清空对话与输入并返回首页。拍题和相册卡片保留可通过键盘聚焦的原生文件控件。布局验收覆盖 320、375、480 和 1066px 视口，无横向溢出。
+进入对话后，页头显示“历史”、“小智老师”和“新题”；“新题”中断当前请求、清空当前视图与输入并返回首页，不删除已保存对话。“历史”按用户加载完成的对话并可恢复继续追问；失败或取消的片段只在当前页面展示。拍题和相册卡片保留可通过键盘聚焦的原生文件控件。此前布局验收覆盖 320、375、480 和 1066px 视口，无横向溢出；新增登录和历史界面的验收需随本次版本另行执行。
 
 ## Future extensions
 
 | Requirement | Approach |
 |---|---|
-| Save problems and conversations | Store questions, answers and conversations behind a conversation id so requests can send only the latest message |
 | Too many errors on difficult problems / faster responses | Recognition and solving are already separate, so use `AppDeps` to inject two `LanguageModel` instances by purpose: a faster vision model for recognition and a stronger reasoning model for solving |
 | Images are too large or need to be retained | Add `infra/storage` (object storage) and change the API to pass image URLs |
 | WeChat mini program or app | Add `apps/miniprogram`, call `/api/v1` directly, and import types from `@ai-tutor/shared` |

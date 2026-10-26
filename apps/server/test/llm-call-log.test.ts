@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { APICallError, generateText, streamText, wrapLanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 import { handleError } from "../src/http/errors";
 import { callLabel, callLogMiddleware, CALL_LOG_RETENTION_DAYS, createCallLog, type CallLogEntry } from "../src/infra/llm/call-log";
 import { adminRoutes, authRoutes } from "../src/modules/auth/auth.routes";
@@ -179,7 +179,7 @@ test("tutoring chat through the app is labelled as chat", async () => {
     [5, { type: "text-start", id: "t" }], [5, { type: "text-delta", id: "t", delta: "答" }], [5, { type: "finish", finishReason, usage: usage(3, 1) }],
   ]) }) });
   const app = createApp({ model: f.instrument(model) });
-  const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [{ role: "user", content: SECRET }] }) });
+  const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: SECRET }] }) });
   assert.equal(await response.text(), "答");
   assert.deepEqual(f.rows().map((row) => [row.operation, row.status, row.first_output_ms]), [["chat", "ok", 10]]);
   assert.doesNotMatch(JSON.stringify(f.rows()), /secret-canary/);
@@ -194,7 +194,7 @@ test("usage endpoint requires an administrator and validates the time range", as
     const app = new Hono().onError(handleError);
     app.route("/auth", authRoutes(auth, { cookieSecure: false }));
     app.route("/admin", adminRoutes(auth, { routes: { "/llm": llmAdminRoutes({ log: f.log, dailyCallLimit: 1000 }) } }));
-    const request = (path: string, method = "GET", body?: unknown, cookie?: string) => app.request(path, { method, headers: { "Content-Type": "application/json", "X-Requested-With": "ai-tutor", ...(cookie ? { Cookie: cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const request = (path: string, method = "GET", body?: unknown, cookie?: string) => app.request(path, { method, headers: { ...AUTH_HEADERS, "X-Requested-With": "ai-tutor", ...(cookie ? { Cookie: cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const login = async (username: string) => (await request("/auth/login", "POST", { username, password: PASSWORD })).headers.get("set-cookie")!.split(";")[0]!;
     assert.equal((await request("/admin/llm/usage")).status, 401);
     await request("/auth/register", "POST", { username: "learner", displayName: "Learner", password: PASSWORD });

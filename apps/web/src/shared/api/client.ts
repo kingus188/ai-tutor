@@ -1,6 +1,8 @@
 import {
   API_PREFIX,
   type ApiErrorBody,
+  type ConversationDetail,
+  type ConversationSummary,
   type RecognizeProblemResponse,
   type SolveProblemRequest,
   type SolveProblemResponse,
@@ -8,10 +10,15 @@ import {
   type TutoringStreamEvent,
 } from "@ai-tutor/shared";
 
-async function errorMessage(res: Response): Promise<string> {
+import { AuthApiError, request } from "@/features/auth/api";
+
+async function responseError(res: Response): Promise<AuthApiError> {
   const body = (await res.json().catch(() => null)) as ApiErrorBody | null;
-  // 没有业务错误体，通常是后端没启动或网关出错
-  return body?.error?.message ?? `服务暂时连不上，请稍后再试（${res.status}）`;
+  return new AuthApiError(
+    body?.error?.message ?? `服务暂时连不上，请稍后再试（${res.status}）`,
+    res.status,
+    body?.error?.code ?? "REQUEST_FAILED",
+  );
 }
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -20,7 +27,9 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
   try {
     return await fetch(`${BASE}${API_PREFIX}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Requested-With": "ai-tutor" },
       body: JSON.stringify(body),
       signal,
     });
@@ -37,14 +46,14 @@ export type ProblemInput = { image: string } | { text: string };
 // 第一步：识别题目，较快
 export async function recognizeProblem(input: ProblemInput, signal?: AbortSignal): Promise<RecognizeProblemResponse> {
   const res = await postJson("/problems/recognize", input, signal);
-  if (!res.ok) throw new Error(await errorMessage(res));
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 
 // 结构化解题接口，直接返回答案、步骤和知识点。
 export async function solveProblem(request: SolveProblemRequest, signal?: AbortSignal): Promise<SolveProblemResponse> {
   const res = await postJson("/problems/solve", request, signal);
-  if (!res.ok) throw new Error(await errorMessage(res));
+  if (!res.ok) throw await responseError(res);
   return res.json();
 }
 
@@ -56,10 +65,22 @@ function parseEvent(line: string): ReplyPiece {
   return event;
 }
 
+export const conversationApi = {
+  list: (signal?: AbortSignal) => request<ConversationSummary[]>("/tutoring/conversations", "GET", undefined, signal),
+  get: (id: string, signal?: AbortSignal) => request<ConversationDetail>(`/tutoring/conversations/${encodeURIComponent(id)}`, "GET", undefined, signal),
+};
+
 // 逐段产出老师回复：上游模型开了思考时先有 reasoning 片段，再有正文 text 片段
-export async function* streamTutoringChat(request: TutoringChatRequest, signal?: AbortSignal): AsyncGenerator<ReplyPiece> {
+export async function* streamTutoringChat(request: TutoringChatRequest, signal?: AbortSignal, onConversation?: (id: string) => void): AsyncGenerator<ReplyPiece> {
   const res = await postJson("/tutoring/chat", { ...request, reasoning: true }, signal);
-  if (!res.ok || !res.body) throw new Error(await errorMessage(res));
+  if (!res.ok) throw await responseError(res);
+  if (!res.body) throw new Error("老师回复未完整送达，请重试");
+  const conversationId = res.headers.get("X-Conversation-Id");
+  if (!conversationId) {
+    await res.body.cancel();
+    throw new Error("对话保存服务未就绪，请刷新后重试");
+  }
+  onConversation?.(conversationId);
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();

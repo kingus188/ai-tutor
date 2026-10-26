@@ -2,22 +2,29 @@
 
 import type { ChatMessage } from "@ai-tutor/shared";
 import { useEffect, useRef, useState } from "react";
-import { type ProblemInput, streamTutoringChat } from "@/shared/api/client";
+import { AuthApiError } from "@/features/auth/api";
+import { conversationApi, type ProblemInput, streamTutoringChat } from "@/shared/api/client";
 import type { Entry } from "./entries";
 
 type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
 type NewEntry = WithoutId<Entry>;
 
-// 界面和已完成的对话历史分开保存，失败或取消的回复不会进入下一次请求。
-export function useConversation() {
+// 已完成的上下文由数据库提供；失败或取消的回复只在当前页面展示。
+export function useConversation(onSessionExpired: () => void) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const nextId = useRef(0);
-  const history = useRef<ChatMessage[]>([]);
+  const currentId = useRef<string | null>(null);
   const active = useRef<AbortController | null>(null);
 
   useEffect(() => () => { active.current?.abort(); }, []);
+
+  function select(id: string | null) {
+    currentId.current = id;
+    setConversationId(id);
+  }
 
   function append(...items: NewEntry[]): number[] {
     const created = items.map((item) => ({ ...item, id: nextId.current++ }) as Entry);
@@ -41,10 +48,12 @@ export function useConversation() {
     );
     let text = "";
     let reasoning = "";
-    // 思考过程只展示，不进入后续对话历史
     const shown = () => (reasoning ? { reasoning } : {});
     try {
-      for await (const piece of streamTutoringChat({ messages: [...history.current, message] }, operation.signal)) {
+      const request = { messages: [message], ...(currentId.current ? { conversationId: currentId.current } : {}) };
+      for await (const piece of streamTutoringChat(request, operation.signal, (id) => {
+        if (active.current === operation) select(id);
+      })) {
         if (active.current !== operation) return false;
         if (piece.type === "reasoning") reasoning += piece.text;
         else if (piece.type === "text") text += piece.text;
@@ -52,16 +61,46 @@ export function useConversation() {
       }
       operation.signal.throwIfAborted();
       if (active.current !== operation) return false;
-      // 模型可能只思考没给出正文（比如思考用完了输出额度），不能当成完整回复放进历史
       if (!text.trim()) throw new Error("老师没有给出解答，请重试");
-      history.current.push(message, { role: "assistant", content: text });
       replace(replyId, { kind: "assistant", text, ...shown() });
       return true;
     } catch (err) {
       if (active.current === operation) {
+        if (err instanceof AuthApiError && err.status === 401) {
+          onSessionExpired();
+          return false;
+        }
         const reason = operation.signal.aborted ? "已停止生成，可以重新提问。" : err instanceof Error ? err.message : "回答失败，请重试";
         replace(replyId, { kind: "notice", text: text ? `${text}\n\n${reason}` : reason });
         if (!operation.signal.aborted) setError(reason);
+      }
+      return false;
+    } finally {
+      if (active.current === operation) {
+        active.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  async function openConversation(id: string): Promise<boolean> {
+    if (active.current) return false;
+    const operation = new AbortController();
+    active.current = operation;
+    setBusy(true);
+    setError("");
+    try {
+      const saved = await conversationApi.get(id, operation.signal);
+      if (active.current !== operation) return false;
+      setEntries(saved.messages.map((message): Entry => message.role === "user"
+        ? { id: nextId.current++, kind: "user", text: message.content, ...(message.image ? { image: message.image } : {}) }
+        : { id: nextId.current++, kind: "assistant", text: message.content }));
+      select(saved.id);
+      return true;
+    } catch (err) {
+      if (active.current === operation && !operation.signal.aborted) {
+        if (err instanceof AuthApiError && err.status === 401) onSessionExpired();
+        else setError(err instanceof Error ? err.message : "对话读取失败，请重试");
       }
       return false;
     } finally {
@@ -83,11 +122,11 @@ export function useConversation() {
   function reset() {
     active.current?.abort();
     active.current = null;
-    history.current = [];
+    select(null);
     setEntries([]);
     setError("");
     setBusy(false);
   }
 
-  return { entries, busy, error, askProblem, reply, cancelReply, reset };
+  return { entries, busy, error, conversationId, askProblem, reply, openConversation, cancelReply, reset };
 }

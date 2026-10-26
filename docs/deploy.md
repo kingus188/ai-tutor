@@ -15,7 +15,7 @@ Both the frontend and backend listen only on localhost. Only Nginx ports 80 and 
 
 应用还提供每客户端频率限制、持久化每日模型调用上限和输出 token 上限；部署前按 [上线保护与数据管理](production-safeguards.md) 确认额度、可信代理、单实例边界及学生数据处理规则。Nginx 的 `limit_req` 继续保留。
 
-Account setup is required even though tutoring remains public: configure `AUTH_JWT_SECRET`, first-start `AUTH_ADMIN_USERNAME`/`AUTH_ADMIN_PASSWORD`, and `AUTH_COOKIE_SECURE=true` under HTTPS. The supplied systemd unit stores accounts outside releases at `/opt/ai-tutor/data/auth.sqlite`; create that directory owned by `aitutor` before starting the service. Preserve and back up this path on upgrades/rollback. See [account configuration](auth.md#setup-and-persistence).
+Tutoring now requires account login: configure `AUTH_JWT_SECRET`, first-start `AUTH_ADMIN_USERNAME`/`AUTH_ADMIN_PASSWORD`, and `AUTH_COOKIE_SECURE=true` under HTTPS. The supplied systemd unit stores accounts and tutoring conversations outside releases at `/opt/ai-tutor/data/auth.sqlite`; create that directory owned by `aitutor` before starting the service. The existing `AUTH_DATABASE_PATH` is reused and the two tutoring tables initialize automatically, with no new required configuration. Preserve and back up this path on upgrades/rollback. See [account configuration](auth.md#setup-and-persistence).
 
 学习模块另存 `/opt/ai-tutor/data/learning.sqlite`，由服务单元的 `LEARNING_DATABASE_PATH` 固定在发布目录外；数据库内包含学生、教职、图片及历史来源、错题、作业和词汇状态。升级、回滚与备份必须同时保留认证库和学习库，按 SQLite 一致性备份方式处理 WAL，不能在进程写入时仅复制主库。Lexarbor 词库与教材录音通过 `LEXARBOR_BASE_URL` 连接，未配置时这部分接口报告不可用，其他学习模块不受影响。
 
@@ -169,9 +169,9 @@ sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
 
 Open `https://你的域名` on a phone and complete these checks:
 
-1. Select an example problem under the “Try asking like this” area (“试试这样问”); the problem card should appear and the tutor should begin guiding you.
-2. Photograph a problem and check that recognition works. Diagram problems take tens of seconds; the page displays a waiting message.
-3. Reply to the tutor and check that the tutor's response appears incrementally.
+1. Before login, verify protected tutoring requests return 401; sign in at `/account` over HTTPS, then return to the homepage.
+2. Submit an example problem or photograph and check that the detailed answer appears incrementally; follow up with text or another image.
+3. Open “历史”, select the completed conversation and continue asking. Choose “新题”, then confirm the earlier saved conversation remains available. Cancel or fail a turn and reload history to confirm its partial reply was not saved.
 
 ## 4. Upgrading
 
@@ -183,7 +183,7 @@ sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<新版本> /opt/ai-tutor/current
 sudo systemctl restart ai-tutor-server ai-tutor-web
 ```
 
-Restarting interrupts requests in progress; students can resend them. Leave `.env` in place. If a new version adds configuration settings, the release notes will describe them; add them using `.env.example` as a reference.
+Restarting interrupts requests in progress; completed conversations remain in `AUTH_DATABASE_PATH`, while interrupted turns are not saved. Deploy the frontend and backend together for login and saved history; external clients also need cookie login, JSON and `X-Requested-With: ai-tutor` on POST requests. This change reuses existing configuration and initializes the two tutoring tables automatically. Leave `.env` and both persistent databases in place. If a future version adds configuration settings, the release notes will describe them; add them using `.env.example` as a reference.
 
 ## 5. Rollback
 
@@ -195,7 +195,7 @@ sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<上一个版本> /opt/ai-tutor/cur
 sudo systemctl restart ai-tutor-server ai-tutor-web
 ```
 
-Keep the most recent few version directories and delete the rest.
+Keep the most recent few version directories and delete the rest. Retain the current auth and learning databases, check the older build's schema compatibility, and roll back matching frontend/backend builds. A release from before mandatory login or saved history can restore anonymous access or omit the history UI; the stored data remaining on disk does not mean that older release exposes it.
 
 ## 6. Routine operations
 

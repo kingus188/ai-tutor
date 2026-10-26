@@ -1,6 +1,6 @@
 # Accounts and permissions
 
-QuantumZhou's account/password/role capabilities are reimplemented in the existing TypeScript/Hono/Next stack. The source repository is unchanged. This migration does not embed a .NET service, Active Directory, WinForms clients, gRPC infrastructure or general RSA utilities. It does not import QuantumZhou databases or hashes. Existing tutoring APIs and conversations remain public; only account administration requires an administrator.
+QuantumZhou's account/password/role capabilities are reimplemented in the existing TypeScript/Hono/Next stack. The source repository is unchanged. This migration does not embed a .NET service, Active Directory, WinForms clients, gRPC infrastructure or general RSA utilities. It does not import QuantumZhou databases or hashes. Tutoring APIs and conversation history require a valid account session; account administration additionally requires an administrator.
 
 ## Setup and persistence
 
@@ -15,10 +15,11 @@ Node.js 22.13+ is required for built-in `node:sqlite`. No native database packag
 
 For systemd, the supplied server unit uses `/opt/ai-tutor/data/auth.sqlite`. Create `/opt/ai-tutor/data` owned by the service user before startup. Do not keep account data under a versioned release directory. For Docker, `deploy/docker/run.sh` mounts `${AUTH_VOLUME:-${NAME}-data}` at `/app/data` and explicitly uses `/app/data/auth.sqlite`. Manual runs must also mount a persistent volume. Do not remove the volume on upgrade or rollback. Database files and WAL sidecars are excluded from Git and Docker build contexts.
 
-Back up a stopped database together with any WAL sidecars, or use a SQLite-consistent backup operation. A live copy of only the main file can lose recent writes. The current implementation initializes its own schema; it does not migrate an older QuantumZhou store. Rolling back to a pre-authentication release leaves the database intact but removes the account feature.
+Back up a stopped database together with any WAL sidecars, or use a SQLite-consistent backup operation. A live copy of only the main file can lose recent writes. The current implementation initializes its own schema; it does not migrate an older QuantumZhou store. Tutoring reuses `AUTH_DATABASE_PATH` and automatically initializes `tutoring_conversations` and `tutoring_messages`, with user ownership and a transaction per completed turn. User text/images and assistant answers are stored; model reasoning is not. This adds no required configuration. Rolling back to a pre-authentication release leaves the database intact but removes the account feature; a pre-history release does not expose saved conversations. Deploy matching frontend/backend builds for the login-and-history contract.
 
 ## Browser pages
 
+- `/`: login is required before text/photo questions or follow-ups. “历史” lists and restores the current user's completed conversations; “新题” starts a fresh view and retains saved history.
 - `/account`: login, self-registration, account details, password expiry warning, password change, session renewal and logout.
 - `/admin`: user search/pagination/create/edit, role assignments, disable/delete, reset password, unlock; role CRUD; model routing settings and tests (see [multiple models](production-safeguards.md#多模型与自动切换)); read-only model usage (see [model usage data](production-safeguards.md#模型运行数据)).
 - With a build-time `BASE_PATH=/tutor` Docker argument, the pages become `/tutor/account` and `/tutor/admin`. For direct Next builds use `NEXT_PUBLIC_BASE_PATH=/tutor`. Account API requests use the same prefix and Next proxy as tutoring.
@@ -35,7 +36,7 @@ The reserved roles are `administrator` and `user`; self-registration always assi
 
 All paths below are relative to `/api/v1`. Responses are JSON, including existing `{ "error": { "code", "message" } }` errors. Successful operations return HTTP 200. Authentication and administration responses are not cacheable. Use the same-origin browser proxy; no cross-origin credential API is provided.
 
-Every unsafe request requires `Content-Type: application/json` and `X-Requested-With: ai-tutor`. Bodyless operations send `{}`. Cross-site browser requests are rejected. GET requests require only the session cookie where applicable. Unknown body keys are rejected, including privilege fields on public registration.
+Every unsafe request requires `Content-Type: application/json` and `X-Requested-With: ai-tutor`. Bodyless operations send `{}`. Cross-site browser requests are rejected. GET requests require only the session cookie where applicable. These same protections apply to `/problems/recognize`, `/problems/solve` and `/tutoring/chat`; the two `/tutoring/conversations` GET routes also require the cookie and return only the current user's history. See the [tutoring API guide](api.md) for login/cookie-jar examples and conversation contracts. Unknown body keys in account operations are rejected, including privilege fields on public registration.
 
 | Method | Path | Body / result |
 |---|---|---|

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 import { loadConfig } from "../src/config";
 import { coalescePieces, type StreamPiece } from "../src/infra/llm/ai-sdk";
 
@@ -181,7 +181,7 @@ function chatApp(deltas: string[], ndjsonFlushMs?: number) {
   ] as never }) }) });
   const app = createApp({ model, ndjsonFlushMs });
   return () => app.request("/api/v1/tutoring/chat", {
-    method: "POST", headers: { "Content-Type": "application/json" },
+    method: "POST", headers: AUTH_HEADERS,
     body: JSON.stringify({ messages: [{ role: "user", content: "开始" }], reasoning: true }),
   });
 }

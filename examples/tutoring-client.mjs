@@ -66,27 +66,51 @@ export function createClient(baseUrl, { fetchImpl = globalThis.fetch } = {}) {
     throw new Error("Use an HTTP(S) base URL with an optional path prefix, without query or fragment");
   }
   base.pathname = base.pathname.replace(/\/+$/, "") + "/";
-  async function post(path, body, signal) {
-    return fetchImpl(new URL(`api/v1/${path}`, base), {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body), signal,
+  // Node fetch has no cookie jar; browsers manage HttpOnly cookies themselves.
+  const cookies = new Map();
+  async function request(path, { body, signal } = {}) {
+    const headers = { ...(body === undefined ? {} : {
+      "Content-Type": "application/json", "X-Requested-With": "ai-tutor",
+    }), ...(cookies.size ? { Cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; ") } : {}) };
+    const response = await fetchImpl(new URL(`api/v1/${path}`, base), {
+      method: body === undefined ? "GET" : "POST", headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal, credentials: "same-origin",
     });
+    for (const cookie of response.headers.getSetCookie?.() ?? []) {
+      const pair = cookie.split(";", 1)[0];
+      const separator = pair.indexOf("=");
+      if (separator < 1) continue;
+      const name = pair.slice(0, separator), value = pair.slice(separator + 1);
+      if (value) cookies.set(name, value); else cookies.delete(name);
+    }
+    return response;
   }
   async function json(path, body, signal) {
-    return (await checkResponse(await post(path, body, signal), "application/json")).json();
+    return (await checkResponse(await request(path, { body, signal }), "application/json")).json();
   }
   return {
+    login: (credentials, { signal } = {}) => json("auth/login", credentials, signal),
     recognize: (input, { signal } = {}) => json("problems/recognize", input, signal),
     solve: (problem, { signal } = {}) => json("problems/solve", problem, signal),
-    chat: async (request, { signal, onText } = {}) =>
-      readReply(await post("tutoring/chat", request, signal), onText),
+    listConversations: ({ signal } = {}) => json("tutoring/conversations", undefined, signal),
+    getConversation: (id, { signal } = {}) => json(`tutoring/conversations/${encodeURIComponent(id)}`, undefined, signal),
+    chat: async (body, { signal, onText, onConversation } = {}) => {
+      const response = await checkResponse(await request("tutoring/chat", { body, signal }), "text/plain");
+      const id = response.headers.get("X-Conversation-Id");
+      try { if (id) await onConversation?.(id); }
+      catch (error) { await response.body?.cancel(); throw error; }
+      return readReply(response, onText);
+    },
   };
 }
 
 export function createConversation(client) {
   const history = [];
+  let id;
   let busy = false;
   return {
+    get id() { return id; },
     get messages() { return history.map((message) => ({ ...message })); },
     async send(content, { image, signal, onText } = {}) {
       if (busy) throw new Error("Wait for this conversation's current reply");
@@ -95,7 +119,9 @@ export function createConversation(client) {
       if (history.length + 1 > 80) throw new Error("History is full; start a new problem");
       busy = true;
       try {
-        const reply = await client.chat({ messages: [...history, user] }, { signal, onText });
+        const reply = await client.chat({ ...(id ? { conversationId: id } : {}), messages: [user] }, {
+          signal, onText, onConversation: (receivedId) => { id = receivedId; },
+        });
         history.push(user, { role: "assistant", content: reply });
         return reply;
       } finally { busy = false; }
@@ -104,8 +130,10 @@ export function createConversation(client) {
   };
 }
 
-export async function runExample({ baseUrl, input, signal, onText = () => {} }) {
-  const conversation = createConversation(createClient(baseUrl));
+export async function runExample({ baseUrl, input, credentials, signal, onText = () => {} }) {
+  const client = createClient(baseUrl);
+  if (credentials) await client.login(credentials, { signal });
+  const conversation = createConversation(client);
   await conversation.send("image" in input ? "请解答图片中的题目。" : input.text, {
     signal, onText, ...("image" in input ? { image: input.image } : {}),
   });
@@ -122,6 +150,10 @@ async function main() {
   if (!baseUrl || extra.length || (mode !== undefined && !["--text", "--image"].includes(mode)) || (mode && !value)) {
     throw new Error("Usage: node examples/tutoring-client.mjs BASE_URL [--text QUESTION | --image FILE]");
   }
+  const credentials = { username: process.env.AUTH_USERNAME, password: process.env.AUTH_PASSWORD };
+  if (!credentials.username || !credentials.password) {
+    throw new Error("Set AUTH_USERNAME and AUTH_PASSWORD before running this example");
+  }
   let input = { text: value ?? "解方程 x + 1 = 3。" };
   if (mode === "--image") {
     const mediaType = { ".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".webp": "webp" }[extname(value).toLowerCase()];
@@ -132,7 +164,7 @@ async function main() {
   const cancel = () => abort.abort();
   process.on("SIGINT", cancel);
   try {
-    await runExample({ baseUrl, input, signal: abort.signal,
+    await runExample({ baseUrl, input, credentials, signal: abort.signal,
       onText: (piece) => { process.stdout.write(piece); },
     });
   } catch (error) {

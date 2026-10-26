@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 
 const IMAGE = "data:image/png;base64,iVBORw0KGgo=";
 const USAGE = {
@@ -17,7 +17,7 @@ function setup() {
   ] }) }) });
   const app = createApp({ model });
   const post = (body: unknown) => app.request("/api/v1/tutoring/chat", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body),
   });
   return { model, post };
 }
@@ -100,7 +100,7 @@ function reasoningSetup(tail: unknown[] = []) {
   ] as never }) }) });
   const app = createApp({ model });
   const post = (body: unknown) => app.request("/api/v1/tutoring/chat", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body),
   });
   return { model, post };
 }

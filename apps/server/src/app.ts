@@ -8,6 +8,7 @@ import { AppError, errorBody, handleError } from "./http/errors";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
+import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
 import {
   adminRoutes,
@@ -135,10 +136,16 @@ export function createApp(deps: AppDeps): Hono {
       createTextbookAudioRoutes(ctx, { lexarborBaseUrl: deps.lexarborBaseUrl }),
     );
   }
-  app.route(`${API_PREFIX}/problems`, problemRoutes(problems));
+  app.route(`${API_PREFIX}/problems`, problemRoutes(problems, deps.auth));
   app.route(
     `${API_PREFIX}/tutoring`,
-    tutoringRoutes(tutoring, { ndjsonFlushMs: deps.ndjsonFlushMs }),
+    tutoringRoutes(tutoring, {
+      auth: deps.auth,
+      conversations: deps.auth
+        ? new ConversationRepository(deps.auth.database)
+        : undefined,
+      ndjsonFlushMs: deps.ndjsonFlushMs,
+    }),
   );
 
   app.notFound((c) => c.json(errorBody("NOT_FOUND", "接口不存在"), 404));

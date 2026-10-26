@@ -41,7 +41,7 @@ export function AuthShell({ title, subtitle, admin = false, children }: { title:
       <nav aria-label="账户导航"><Link href="/">返回对话</Link><Link href="/learning">学习空间</Link><Link href={admin ? "/account" : "/admin"}>{admin ? "我的账户" : "管理后台"}</Link></nav>
     </header>
     <main className="auth-main"><div className="auth-heading"><p className="auth-eyebrow">{admin ? "学习空间 · 管理" : "学习空间 · 账户"}</p><h1>{title}</h1><p>{subtitle}</p></div>{children}</main>
-    <footer className="auth-footer">对话学习无需登录 · 请勿与他人共享密码</footer>
+    <footer className="auth-footer">登录后开始对话 · 学习对话自动保存到账户</footer>
   </div>;
 }
 

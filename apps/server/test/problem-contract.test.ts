@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { API_PREFIX } from "@ai-tutor/shared";
 import { imageDataUrlSchema } from "@ai-tutor/shared/schemas";
 import { MockLanguageModelV4 } from "ai/test";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 
 const INTERNAL_MARKER = "synthetic-internal-marker";
 const IMAGE = "data:image/png;base64,QUJD";
@@ -35,13 +35,16 @@ function setup(generate: (call: GenerateCall) => Promise<string> = async () => O
     },
   });
   const app = createApp({ model });
-  const rawPost = (path: Path, body: BodyInit, init: RequestInit = {}) =>
-    app.request(`${API_PREFIX}${path}`, {
+  const rawPost = (path: Path, body: BodyInit, init: RequestInit = {}) => {
+    const headers = new Headers(AUTH_HEADERS);
+    new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+    return app.request(`${API_PREFIX}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body,
       ...init,
+      headers,
     });
+  };
   const post = (path: Path, body: unknown, signal?: AbortSignal) => rawPost(path, JSON.stringify(body), { signal });
   return { model, post, rawPost };
 }
@@ -223,7 +226,7 @@ test("8 MiB body limit is inclusive for known-length and streamed JSON on both e
             response = await rawPost(path, stream, init);
           } else {
             response = await rawPost(path, body, {
-              headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+              headers: { ...AUTH_HEADERS, "Content-Length": String(Buffer.byteLength(body)) },
             });
           }
           if (extra) {

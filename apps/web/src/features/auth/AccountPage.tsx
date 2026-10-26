@@ -51,14 +51,14 @@ export function AccountPage() {
     setBusy(true); setError(""); setNotice("");
     try {
       if (action === "refresh") { setSession(await authApi.refresh()); setNotice("登录有效期已更新。"); }
-      else { await authApi.logout(); setSession(null); setNotice("已安全退出。你仍可以继续对话学习。"); }
+      else { await authApi.logout(); setSession(null); setNotice("已退出登录。重新登录后可继续对话并查看历史记录。"); }
     } catch (failure) {
       setError(errorText(failure));
       if (failure instanceof AuthApiError && failure.status === 401) setSession(null);
     } finally { setBusy(false); }
   }
 
-  return <AuthShell title={session ? "我的账户" : "让学习安心继续"} subtitle={session ? "查看账户信息，管理你的登录与密码。" : "登录或创建账户。随时返回对话，不必等待登录。"}>
+  return <AuthShell title={session ? "我的账户" : "让学习安心继续"} subtitle={session ? "查看账户信息，管理你的登录与密码。" : "登录或创建账户后开始对话，学习记录会自动保存到账户。"}>
     <Feedback error={error || loadError} notice={notice} />
     {loading ? <p className="auth-card" role="status">正在读取账户信息…</p> : loadError ? <div className="auth-card"><p>暂时无法确认登录状态。</p><button className="auth-button" onClick={() => void reload()}>重新加载</button></div> : !session ? <section className="auth-card">
       <div className="auth-tabs" aria-label="登录方式">{(["login", "register"] as const).map((value) => <button key={value} aria-pressed={mode === value} disabled={busy} onClick={() => { setMode(value); setError(""); setNotice(""); }}>{value === "login" ? "登录" : "创建账户"}</button>)}</div>

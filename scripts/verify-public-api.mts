@@ -2,14 +2,16 @@
 // Rebuilds only this checkout's .next, uses mocked models and ephemeral loopback ports.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../apps/server/src/app";
+import { createAuthService } from "../apps/server/src/modules/auth/auth.service";
 // The consumer is deliberately plain JS and can also run without tsx.
 import { createClient, createConversation, EXAMPLE_MESSAGES, runExample } from "../examples/tutoring-client.mjs";
 
@@ -82,7 +84,17 @@ const model = new MockLanguageModelV4({
   },
 });
 // This synthetic contract run sends a whole suite from one loopback client.
-const app = createApp({ model, rateLimit: { requestsPerMinute: 1000, trustProxy: false } });
+const authDirectory = await mkdtemp(path.join(tmpdir(), "ai-tutor-public-auth-"));
+const credentials = { username: "public-api-student", password: `Aa1!${randomBytes(24).toString("hex")}` };
+const otherCredentials = { username: "public-api-other", password: `Aa1!${randomBytes(24).toString("hex")}` };
+const authOptions = {
+  databasePath: path.join(authDirectory, "auth.db"), jwtSecret: randomBytes(32).toString("hex"),
+  adminUsername: credentials.username, adminPassword: credentials.password,
+};
+let auth = createAuthService(authOptions);
+await auth.register({ ...otherCredentials, displayName: "Other synthetic student" });
+const rateLimit = { requestsPerMinute: 1000, trustProxy: false };
+let app = createApp({ model, auth, rateLimit });
 const paths: string[] = [];
 const backend = serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
   paths.push(new URL(request.url).pathname);
@@ -122,7 +134,8 @@ async function reservePort() {
 }
 async function runCli(base: string, mode: "--text" | "--image", value: string, name: string) {
   const cli = spawn(process.execPath, ["examples/tutoring-client.mjs", base, mode, value], {
-    cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
+    cwd: root, env: { ...process.env, AUTH_USERNAME: credentials.username, AUTH_PASSWORD: credentials.password },
+    stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
   });
   let transcript = "";
   cli.stdout.on("data", (piece) => { transcript += piece; });
@@ -168,11 +181,22 @@ async function builtWeb(prefix: string) {
   assert.equal(child.exitCode, null, `Next stopped: ${serverLog}`);
   return { base: `http://127.0.0.1:${port}${prefix}`, save: () => writeFile(path.join(logs, `${name}-server.log`), serverLog) };
 }
+async function loginHeaders(base: string) {
+  const response = await fetch(`${base}/api/v1/auth/login`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "ai-tutor" },
+    body: JSON.stringify(credentials), signal: AbortSignal.timeout(10_000),
+  });
+  assert.equal(response.status, 200, "synthetic account can log in through the public proxy");
+  await response.body?.cancel();
+  const cookie = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+  assert.ok(cookie, "public login forwards the session cookie");
+  return { "Content-Type": "application/json", "X-Requested-With": "ai-tutor", Cookie: cookie };
+}
 function prepare(name: string) { const p = plan(); plans.set(name, p); return p; }
-function disconnected(base: string, name: string) {
+function disconnected(base: string, name: string, headers: Awaited<ReturnType<typeof loginHeaders>>) {
   const first = deferred();
   let text = "";
-  const request = httpRequest(`${base}/api/v1/tutoring/chat`, { method: "POST", headers: { "Content-Type": "application/json" } }, (response) => {
+  const request = httpRequest(`${base}/api/v1/tutoring/chat`, { method: "POST", headers }, (response) => {
     response.setEncoding("utf8");
     response.on("data", (piece) => { text += piece; first.resolve(); });
     response.on("error", () => {});
@@ -194,10 +218,28 @@ try {
       assert.equal((await fetch(new URL(asset[1].replaceAll("&amp;", "&"), web.base))).status, 200);
       facts.push({ prefix, case: "existing web page and static assets" });
 
+      const anonymous = createClient(web.base);
+      const unauthorizedCalls = model.doStreamCalls.length;
+      await assert.rejects(anonymous.chat({ messages: [{ role: "user", content: "anonymous" }] }),
+        (error: any) => error.status === 401 && error.code === "UNAUTHENTICATED");
+      await assert.rejects(anonymous.listConversations(), (error: any) => error.status === 401);
+      assert.equal(model.doStreamCalls.length, unauthorizedCalls, "anonymous chat does not call the model");
+      facts.push({ prefix, case: "anonymous chat and conversation history require login" });
+      const requestHeaders = await loginHeaders(web.base);
+      const csrf = await fetch(`${web.base}/api/v1/tutoring/chat`, {
+        method: "POST", headers: { Cookie: requestHeaders.Cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: [{ role: "user", content: "missing CSRF" }] }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      assert.equal(csrf.status, 403);
+      assert.equal((await csrf.json()).error.code, "CSRF_REJECTED");
+      assert.equal(model.doStreamCalls.length, unauthorizedCalls);
+      facts.push({ prefix, case: "authenticated POST requires CSRF header" });
+
       const generateStart = model.doGenerateCalls.length;
       for (const input of [{ text: "x + 1 = 3" }, { image: IMAGE }]) {
         const callStart = model.doStreamCalls.length;
-        const history = await runExample({ baseUrl: web.base, input, signal: AbortSignal.timeout(10_000) });
+        const history = await runExample({ baseUrl: web.base, input, credentials, signal: AbortSignal.timeout(10_000) });
         assert.equal(history.length, 8);
         for (let i = 0; i <= EXAMPLE_MESSAGES.length; i++) {
           const prompt = model.doStreamCalls[callStart + i].prompt;
@@ -214,7 +256,7 @@ try {
           }
         }
         assert.equal(model.doGenerateCalls.length, generateStart, "direct chat has no recognition/solve preflight");
-        facts.push({ prefix, case: `direct ${"image" in input ? "image" : "text"} answer and complete follow-up history without credentials` });
+        facts.push({ prefix, case: `authenticated direct ${"image" in input ? "image" : "text"} answer and server-restored follow-up history` });
       }
       const imageFile = path.join(logs, "synthetic-problem.png");
       await writeFile(imageFile, Buffer.from(IMAGE.split(",")[1], "base64"));
@@ -235,12 +277,50 @@ try {
         }
         return response;
       } });
+      await client.login(credentials);
       const problem = await client.recognize({ text: "x + 1 = 3" });
       const solution = await client.solve(problem);
       assert.deepEqual(solution, { answer: "x=2", steps: "两边减1", points: "方程" });
-      // Same initial request and history shapes used by the existing browser consumer.
-      assert.equal(await client.chat({ messages: [{ role: "user", content: "x + 1 = 3" }] }), "答案：x=2。两边减1😀。");
-      facts.push({ prefix, case: "plaintext JSON solve and direct browser opening request" });
+      const conversation = createConversation(client);
+      assert.equal(await conversation.send("x + 1 = 3"), "答案：x=2。两边减1😀。");
+      assert.match(conversation.id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+      await conversation.send("还有其他解法吗？");
+      const stored = await client.getConversation(conversation.id);
+      assert.equal(stored.id, conversation.id);
+      assert.equal(stored.title, "x + 1 = 3");
+      assert.ok(Number.isFinite(Date.parse(stored.createdAt)) && Number.isFinite(Date.parse(stored.updatedAt)));
+      assert.deepEqual(stored.messages, conversation.messages, "database stores both complete turns");
+      assert.ok((await client.listConversations()).some((item: { id: string }) => item.id === conversation.id));
+      facts.push({ prefix, case: "authenticated JSON solve and durable conversation list/detail" });
+
+      // Reopen the same disk database; the public proxy and cookie stay unchanged.
+      auth.close();
+      auth = createAuthService(authOptions);
+      app = createApp({ model, auth, rateLimit });
+      assert.deepEqual(await client.getConversation(conversation.id), stored);
+      await conversation.send("重启后的追问");
+      assert.deepEqual((await client.getConversation(conversation.id)).messages, conversation.messages);
+      const other = createClient(web.base);
+      await other.login(otherCredentials);
+      assert.deepEqual(await other.listConversations(), []);
+      await assert.rejects(other.getConversation(conversation.id),
+        (error: any) => error.status === 404 && error.code === "CONVERSATION_NOT_FOUND");
+      await assert.rejects(other.chat({ conversationId: conversation.id, messages: [{ role: "user", content: "forged owner" }] }),
+        (error: any) => error.status === 404 && error.code === "CONVERSATION_NOT_FOUND");
+      await assert.rejects(anonymous.getConversation(conversation.id), (error: any) => error.status === 401);
+      facts.push({ prefix, case: "history survives database reopen and is isolated to its owner" });
+
+      const reasoning = await fetch(`${web.base}/api/v1/tutoring/chat`, {
+        method: "POST", headers: requestHeaders,
+        body: JSON.stringify({ messages: [{ role: "user", content: "reasoning framing" }], reasoning: true }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      assert.equal(reasoning.status, 200);
+      assert.match(reasoning.headers.get("content-type") ?? "", /^application\/x-ndjson/);
+      assert.ok(reasoning.headers.get("X-Conversation-Id"));
+      const events = (await reasoning.text()).trim().split("\n").map((line) => JSON.parse(line));
+      assert.equal(events.filter((event) => event.type === "text").map((event) => event.text).join(""), "答案：x=2。两边减1😀。");
+      facts.push({ prefix, case: "reasoning opt-in keeps NDJSON while default chat remains plain text" });
 
       const gated = prepare("gated");
       const first = deferred();
@@ -288,7 +368,7 @@ try {
         const p = prepare(name);
         const first = deferred();
         const abort = new AbortController();
-        const raw = transport === "disconnect" ? disconnected(web.base, name) : undefined;
+        const raw = transport === "disconnect" ? disconnected(web.base, name, requestHeaders) : undefined;
         const conversation = createConversation(client);
         let visible = "";
         const outcome = raw ? undefined : conversation.send(name, { signal: abort.signal, onText: (piece: string) => { visible += piece; first.resolve(); } })
@@ -337,4 +417,8 @@ try {
   await stop(child);
   if ("closeAllConnections" in backend) backend.closeAllConnections();
   await new Promise<void>((resolve) => backend.close(() => resolve()));
+  auth.close();
+  assert.equal(path.dirname(authDirectory), path.resolve(tmpdir()));
+  assert.ok(path.basename(authDirectory).startsWith("ai-tutor-public-auth-"));
+  await rm(authDirectory, { recursive: true, force: true });
 }

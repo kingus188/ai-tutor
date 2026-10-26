@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { APICallError, generateText, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
+import { createAuthenticatedApp, AUTH_HEADERS } from "./authenticated-app";
 import { loadConfig, type ModelProfile } from "../src/config";
 import { callLabel, createCallLog } from "../src/infra/llm/call-log";
 import { createModelSettings } from "../src/infra/llm/model-settings";
@@ -214,7 +215,7 @@ test("admin model endpoints show profiles without keys, save settings with audit
     const saved = await (await request("/admin/llm/models/settings", "PUT", { order: ["doubao", "qwen"], disabled: [], fallbackAfterSeconds: 30 }, admin)).json();
     assert.deepEqual([saved.settings.order, saved.settings.fallbackAfterSeconds, saved.settings.updatedBy, saved.audit[0].actor], [["doubao", "qwen"], 30, "admin", "admin"]);
     // 新顺序立即生效：doubao 401 后由 qwen 兜底
-    const chat = await request("/tutoring/chat", "POST", { messages: [{ role: "user", content: "1+1" }] });
+    const chat = await request("/tutoring/chat", "POST", { messages: [{ role: "user", content: "1+1" }] }, learner);
     assert.equal(await chat.text(), "2");
     const ok = await (await request("/admin/llm/models/qwen/test", "POST", {}, admin)).json();
     assert.deepEqual([ok.ok, ok.error, ok.reply, typeof ok.firstOutputMs], [true, "", "2", "number"]);
@@ -230,8 +231,8 @@ test("admin model endpoints show profiles without keys, save settings with audit
 test("callers can pin one enabled model by id; it never falls back and unknown ids cost nothing", async () => {
   const f = fixture(["qwen", "doubao", "glm"], { qwen: () => ({ kind: "ok", text: "qwen answer" }), doubao: () => ({ kind: "throw", status: 503 }), glm: () => ({ kind: "ok" }) });
   f.set(["qwen", "doubao", "glm"], ["glm"]);
-  const app = createApp({ model: f.models.model, modelCatalog: f.models.catalog });
-  const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const app = createAuthenticatedApp({ model: f.models.model, modelCatalog: f.models.catalog });
+  const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body) });
   const messages = [{ role: "user", content: "1+1" }];
 
   const catalog = await app.request("/api/v1/models");

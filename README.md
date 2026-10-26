@@ -1,8 +1,8 @@
 # AI Tutor (all middle school subjects)
 
-Students submit a question or photo → AI streams a detailed worked solution from the first reply, including the approach, each step's reasoning or calculation, and the final answer. Follow-up questions retain the conversation and original images.
+Students sign in and submit a question or photo → AI streams a detailed worked solution from the first reply, including the approach, each step's reasoning or calculation, and the final answer. Completed conversations and original images are saved to the account; the history button restores them for follow-up questions. Starting a new question keeps earlier saved conversations.
 
-v0.1.2 removes encrypted solution tokens and changes the `/api/v1` contract. Upgrade clients and the service together; see the [migration guide](docs/api.md#migration-from-v011-to-v012).
+v0.1.2 removes encrypted solution tokens and changes the `/api/v1` contract. The current API also requires login and saves conversations on the server. Upgrade clients and the service together; see the [migration guide](docs/api.md#migration-from-v011-to-v012).
 
 ## Getting started
 
@@ -14,19 +14,19 @@ npm run dev        # 前端 http://localhost:3000，后端 http://localhost:8787
 
 Run all other commands from the repository root: `npm test`, `npm run typecheck`, and `npm run build`.
 
-公开 AI 接口默认每客户端 30 次/分钟、全局 1,000 次模型调用尝试/日，单次输出最多 4,096 tokens；每日计数持久化。配置、可信代理、SQLite 部署边界和学生数据待办见 [上线保护与数据管理](docs/production-safeguards.md)。可通过 `LLM_MODELS` 配置多个模型，管理员在 `/admin` 调整默认与备用模型（出字前失败或超时自动切换）并查看各模型的运行数据，见 [多模型与自动切换](docs/production-safeguards.md#多模型与自动切换)。服务端使用 `npm run format:server` 格式化，发布前自动检查测试、类型和格式。
+需登录的 AI 接口默认每客户端 30 次/分钟、全局 1,000 次模型调用尝试/日，单次输出最多 4,096 tokens；每日计数持久化。配置、可信代理、SQLite 部署边界和学生数据待办见 [上线保护与数据管理](docs/production-safeguards.md)。可通过 `LLM_MODELS` 配置多个模型，管理员在 `/admin` 调整默认与备用模型（出字前失败或超时自动切换）并查看各模型的运行数据，见 [多模型与自动切换](docs/production-safeguards.md#多模型与自动切换)。服务端使用 `npm run format:server` 格式化，发布前自动检查测试、类型和格式。
 
 Requires Node.js 22.13 or later (`node:sqlite`). Configure a random `AUTH_JWT_SECRET` of at least 32 characters. An empty database also requires `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD`; the password must be 12–128 characters with uppercase, lowercase, digit and symbol. There is no default administrator password. After initialization, bootstrap credentials may be removed or left blank.
 
 ## Accounts and permissions
 
-The QuantumZhou account/permission capabilities are integrated as a TypeScript module: `/account` provides registration, login, profile, password change, session refresh and logout; `/admin` provides user/role management, role assignment, disable/delete, password reset and unlock. Existing tutoring remains public. Authentication uses HttpOnly cookies and persistent SQLite sessions; it does not store tokens in browser storage.
+The QuantumZhou account/permission capabilities are integrated as a TypeScript module: `/account` provides registration, login, profile, password change, session refresh and logout; `/admin` provides user/role management, role assignment, disable/delete, password reset and unlock. Text questions, photo questions, recognition, structured solving and follow-up chat all require login. Authentication uses HttpOnly cookies and persistent SQLite sessions; it does not store tokens in browser storage.
 
-See [the account module guide](docs/auth.md) for configuration, API contracts, security policies, persistence and migration scope. Set `AUTH_COOKIE_SECURE=true` for HTTPS production. Back up the database outside versioned release directories.
+Completed chat turns are saved in the existing `AUTH_DATABASE_PATH` database (`data/auth.sqlite` by default), scoped to the signed-in user. The two tutoring tables initialize automatically; no new required configuration is added. Failed or cancelled turns are not saved, and model reasoning is display-only. See [the account module guide](docs/auth.md) for configuration, API contracts, security policies, persistence and migration scope. Set `AUTH_COOKIE_SECURE=true` for HTTPS production. Back up the database outside versioned release directories.
 
 ## Ruoyu 学习模块
 
-首页“学习空间”进入迁移后的学习功能；原公开对话解题不要求登录。沿用当前 TypeScript、Hono、Next.js 与 SQLite，没有复制 .NET/Vue 服务或移动源项目。
+首页“学习空间”进入迁移后的学习功能；对话解题同样要求登录，完成的对话可从“历史”恢复。沿用当前 TypeScript、Hono、Next.js 与 SQLite，没有复制 .NET/Vue 服务或移动源项目。
 
 | 模块 | 页面 | 文档 |
 | --- | --- | --- |
@@ -42,9 +42,11 @@ See [the account module guide](docs/auth.md) for configuration, API contracts, s
 
 Deployment: `npm run package` creates a release package containing only compiled JS. See [docs/deploy.md](docs/deploy.md) for deployment steps.
 
-External clients: see the [tutoring API guide](docs/api.md) and [runnable Node client](examples/tutoring-client.mjs) for recognition, solving, streamed chat and cancellation. [Single-image Docker deployment](docs/deploy-docker.md) publishes only the web port, for example `3010:3000`, with an optional build-time URL prefix.
+当前服务器的固定入口为 **<https://aitutor.vip.cpolar.cn>**。对话、学习空间和账号管理沿用原有账号；换域名后需重新登录，原密码不变。登录必需与对话入库的生产升级须同时部署前后端；既有线上镜像与验收结果仍按历史记录理解。`192.168.31.5` 的 Docker + Nginx + cpolar 部署配置、线上模型、检查命令、固定域名切换及备份回滚见[cpolar 公网部署与运维](docs/deploy-cpolar.md)。
 
-Testing on a phone: open `http://<电脑IP>:3000` on the same local network. Photos use the system camera control (`<input type="file" capture>`), which can launch the camera over plain HTTP without HTTPS. If the phone cannot open the page, check whether the Mac firewall allows incoming connections to node.
+External clients: see the [tutoring API guide](docs/api.md) and [runnable Node client](examples/tutoring-client.mjs) for cookie login, recognition, solving, streamed chat, saved history and cancellation. [Single-image Docker deployment](docs/deploy-docker.md) publishes only the web port, for example `3010:3000`, with an optional build-time URL prefix.
+
+Testing on a phone: open `http://<电脑IP>:3000` on the same local network and sign in (`AUTH_COOKIE_SECURE=false` for local HTTP). Photos use the system camera control (`<input type="file" capture>`), which can launch the camera over plain HTTP without HTTPS. If the phone cannot open the page, check whether the Mac firewall allows incoming connections to node.
 
 ## Tuning the answers
 

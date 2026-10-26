@@ -106,6 +106,21 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding: 4px 16px 16px;
 }
 
+.home-actions { display: flex; align-items: center; gap: 4px; }
+.conversation-login { margin-top: 32px; display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
+.conversation-login h2 { margin: 0; font-size: 23px; }
+.conversation-login p { margin: 0; color: #596884; font-size: 14px; }
+.conversation-login p.error { color: var(--danger); }
+.conversation-login-link { display: inline-flex; align-items: center; justify-content: center; min-height: var(--touch); padding: 8px 24px; border-radius: 14px; background: var(--primary); color: #fff; font-weight: 600; text-decoration: none; }
+.conversation-history { padding: 12px 4px; }
+.conversation-history h2 { margin: 0; font-size: 22px; }
+.history-hint { margin: 8px 0 20px; color: #596884; font-size: 13px; }
+.history-list { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.history-item { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 14px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); text-align: left; cursor: pointer; }
+.history-item[aria-current="true"] { border-color: var(--primary); }
+.history-item strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.history-item time { color: #596884; font-size: 12px; }
+
 /* ---------- 欢迎区 ---------- */
 
 .welcome { display: flex; flex-direction: column; gap: 20px; padding: 0 4px 12px; }

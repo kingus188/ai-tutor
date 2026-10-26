@@ -51,6 +51,8 @@ curl -I http://127.0.0.1:3010                # 200
 
 Publish only the web port: host `3010:3000` forwards both the page and `/api/v1/*`. The backend remains bound to container loopback `127.0.0.1:8787`; do not publish 8787. An external Portal backend can use `http://<server-ip>:3010` as its base URL. See the [API guide](api.md) and [runnable Node client](../examples/tutoring-client.mjs) for direct chat, optional recognition/structured solving, history, limits, errors and cancellation.
 
+An external client must first log in with an existing account and retain its session cookie; export `AUTH_USERNAME` and `AUTH_PASSWORD` before running the Node example. Use HTTPS when `AUTH_COOKIE_SECURE=true`; HTTP examples apply to local testing with Secure cookies disabled.
+
 For a URL prefix, build a separate image:
 
 ```bash
@@ -64,7 +66,7 @@ node examples/tutoring-client.mjs http://192.168.20.31:3010/tutor --text '解方
 
 Use one container per host port. `BASE_PATH` is a Docker **build argument** that sets `NEXT_PUBLIC_BASE_PATH` for Next and the browser API prefix. Use a leading slash and no trailing slash, such as `/tutor`; omit it for a root deployment. Changing a runtime environment variable alone does not change the built paths. Next removes the prefix when rewriting to the private backend's `/api/v1/*`. Its backend `API_ORIGIN` is also fixed at build time, defaulting to `http://127.0.0.1:8787`; keep that default for this single-container layout. The Dockerfile does not offer an `API_ORIGIN` build argument. For a custom non-Docker build, set `API_ORIGIN` before `npm run build`.
 
-Model keys and provider settings belong only in the server environment. Chat accepts the question and full conversation history directly; no solution secret or encrypted state is required. The integrating application and gateway own access control for public tutoring, stored conversation history and forwarding caller cancellation. The account module authenticates account administration only; it does not add service authentication or restrict tutoring endpoints.
+Model keys and provider settings belong only in the server environment. Chat, recognition and structured solving require an account session cookie, JSON and `X-Requested-With: ai-tutor`. First-turn chat omits `conversationId`; follow-ups send that id and only the new user message, while the server loads saved history and images for the signed-in user. Completed turns are stored in the existing `/app/data/auth.sqlite` (`AUTH_DATABASE_PATH`); the two tutoring tables initialize automatically and add no required environment setting. The integrating application and gateway must forward cookies, `X-Conversation-Id` and caller cancellation; browser clients use the same-origin proxy.
 
 ## An external gateway is still required
 
@@ -81,6 +83,10 @@ etc.) and retain these Nginx settings from [deploy.md](deploy.md):
 
 Next's own proxy timeout is **180 seconds**; a 300-second Nginx timeout does not extend it. Disable response buffering at every gateway hop and forward disconnects, so cancelling a client stops its model operation. When putting Nginx in front of this single-image layout, forward the public path (including `/tutor` when built) to the web port; apply these streaming settings to the location carrying API traffic. The separate systemd example's direct backend upstream applies to that deployment layout. Nginx's 10 MiB body limit does not raise the application's 8 MiB limit, and gateway errors may have a different response format.
 
+## cpolar HTTPS deployment
+
+For the live deployment on `192.168.31.5`, see the [cpolar deployment and operations guide](deploy-cpolar.md) (Chinese). It records the deployed image, online model settings, gateway and tunnel boundaries, current URL, operational commands, fixed-domain setup, backup/rollback precautions, and observed verification. Keep host-specific facts there rather than duplicating them in this general image guide.
+
 ## Upgrades and rollback
 
 ```bash
@@ -90,4 +96,4 @@ docker run -d --name ai-tutor --restart unless-stopped -p 3010:3000 --env-file .
 # 回滚：用旧版本 tag 重复上面的 run
 ```
 
-Restarting interrupts active HTTP requests. Clients retain the question, images and history and choose whether to resend interrupted turns; there is no server-side conversation store or encryption key. Upgrade the frontend and backend together when moving from v0.1.1's encrypted-state API to direct answers. Rollback uses a matching older frontend/backend image and its previous configuration; no data migration is needed. Keep the image's build-time base path consistent with the client URL.
+Restarting interrupts active HTTP requests. Completed turns remain in the persisted auth database; interrupted or cancelled turns are not saved and clients choose whether to retry with the same conversation id. Deploy the frontend and backend together for login and conversation history, and update external clients to log in and send cookies/custom headers. Existing configuration and the persistent `/app/data` volume are reused; the new tutoring tables initialize automatically. Rollback uses a matching older frontend/backend image and its previous configuration; verify database compatibility and keep current data rather than restoring an old snapshot. Older releases may allow anonymous requests or lack history access. Keep the image's build-time base path consistent with the client URL.

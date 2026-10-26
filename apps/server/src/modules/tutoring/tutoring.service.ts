@@ -55,7 +55,17 @@ export function createTutoringService({
           // 错误由下面的 startPieceStream 和路由处理并记录，不再重复打印
           onError: () => {},
         });
-        return await startPieceStream(result.stream, signal, { reasoning });
+        const completedStream = (async function* () {
+          let completed = false;
+          for await (const part of result.stream) {
+            if (part.type === "finish")
+              completed = part.finishReason === "stop";
+            yield part;
+          }
+          if (!completed)
+            throw new Error("Model stream ended without a successful finish");
+        })();
+        return await startPieceStream(completedStream, signal, { reasoning });
       } catch (err) {
         if (signal?.aborted)
           throw new AppError(400, "REQUEST_CANCELLED", "已取消");

@@ -123,8 +123,21 @@ export function authRoutes(
   return router;
 }
 
+// Shared request protection for cookie-authenticated API modules.
+export function authenticatedRouter(auth: AuthService | undefined): Hono {
+  const router = new Hono();
+  router.use("*", async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    sessionUser(auth, c);
+    await next();
+  });
+  router.route("/", protectedRouter());
+  return router;
+}
+
 // 供挂在 adminRoutes 下的其他管理接口读取当前管理员，例如写审计记录
-export function sessionUser(auth: AuthService, c: Context) {
+export function sessionUser(auth: AuthService | undefined, c: Context) {
+  if (!auth) throw new AppError(401, "UNAUTHENTICATED", "请先登录");
   return auth.authenticate(getCookie(c, COOKIE)).session.user;
 }
 

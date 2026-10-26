@@ -90,6 +90,10 @@ export class AuthService {
       throw error;
     }
   }
+  // Shared infrastructure handle; feature repositories own their own tables.
+  get database() {
+    return this.repo.db;
+  }
   close(): void {
     this.repo.db.close();
   }

@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { APICallError, generateText, simulateReadableStream, wrapLanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 import { llmRateLimit } from "../src/http/llm-rate-limit";
 import { llmUsageLimit } from "../src/infra/llm/usage-limit";
 
@@ -80,7 +80,7 @@ test("real Node connections cannot evade the rate limit with forged forwarding h
     assert.ok(address && typeof address !== "string");
     const url = `http://127.0.0.1:${address.port}/api/v1/problems/recognize`;
     for (const [ip, status] of [["192.0.2.1", 200], ["192.0.2.2", 429]] as const) {
-      const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Real-IP": ip, "X-Forwarded-For": ip }, body: JSON.stringify({ text: "1+1" }) });
+      const response = await fetch(url, { method: "POST", headers: { ...AUTH_HEADERS, "X-Real-IP": ip, "X-Forwarded-For": ip }, body: JSON.stringify({ text: "1+1" }) });
       assert.equal(response.status, status);
       await response.text();
     }
@@ -124,7 +124,7 @@ test("recognition, solving and streaming return the same quota error before disp
   const mock = mockModel();
   const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db, dailyCalls: 1, maxOutputTokens: 128 }) });
   const app = createApp({ model });
-  const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body) });
   try {
     const stream = await post("/tutoring/chat", { messages: [{ role: "user", content: "1+1" }] });
     assert.equal(stream.status, 200);
@@ -174,7 +174,7 @@ test("SDK retries reserve another attempt and cannot pass an exhausted daily quo
     const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db, dailyCalls: 1, maxOutputTokens: 128 }) });
     const app = createApp({ model });
     try {
-      const response = await app.request(`/api/v1${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(path.includes("problems") ? { text: "test" } : { messages: [{ role: "user", content: "test" }] }) });
+      const response = await app.request(`/api/v1${path}`, { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(path.includes("problems") ? { text: "test" } : { messages: [{ role: "user", content: "test" }] }) });
       assert.equal(response.status, 429);
       assert.equal((await response.json()).error.code, "LLM_DAILY_LIMIT");
       assert.equal(mock.doGenerateCalls.length + mock.doStreamCalls.length, 1);

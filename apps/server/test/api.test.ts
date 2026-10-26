@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { API_PREFIX } from "@ai-tutor/shared";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { createApp } from "../src/app";
+import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
 
 const IMAGE = "data:image/png;base64,iVBORw0KGgo=";
 const SOLVED = `<subject>数学</subject>
@@ -57,7 +57,7 @@ function setup({ solveText = SOLVED, failSolve = false, failStream = false }: Se
   const post = (path: string, body: unknown) =>
     app.request(`${API_PREFIX}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: AUTH_HEADERS,
       body: JSON.stringify(body),
     });
   return { post, model };
@@ -207,7 +207,7 @@ test("学生取消后，识别请求中断模型调用", async () => {
   controller.abort();
   const res = await app.request(`${API_PREFIX}/problems/recognize`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: AUTH_HEADERS,
     body: JSON.stringify({ text: "解方程 x/2+3=7" }),
     signal: controller.signal,
   });

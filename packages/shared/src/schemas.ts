@@ -58,6 +58,7 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export const tutoringChatRequestSchema = z.object({
+  conversationId: z.string().uuid("对话 ID 格式不正确").optional(),
   messages: z
     .array(chatMessageSchema)
     .min(1, "消息不能为空")
