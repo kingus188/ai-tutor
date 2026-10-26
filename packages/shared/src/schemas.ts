@@ -1,12 +1,12 @@
 // 请求校验规则，只给后端用。前端只引用这里推导出的类型，避免把 zod 打进前端包。
 import { z } from "zod";
+import { MESSAGE_MAX_CHARS } from "./constants";
 
 // 校验失败的提示会直接展示给学生，统一用中文
 z.config(z.locales.zhCN());
 
 // 前端把照片压缩到 1600px 以内，正常只有几百 KB，这个上限只用来挡住异常请求
 const IMAGE_DATA_URL_MAX_CHARS = 6_000_000;
-const MESSAGE_MAX_CHARS = 2000;
 const CONVERSATION_MAX_MESSAGES = 80;
 
 export const imageDataUrlSchema = z

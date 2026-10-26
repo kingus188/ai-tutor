@@ -17,6 +17,7 @@ export function useConversation(onSessionExpired: () => void) {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const nextId = useRef(0);
   const currentId = useRef<string | null>(null);
+  const hasCompletedRound = useRef(false);
   const active = useRef<AbortController | null>(null);
 
   useEffect(() => () => { active.current?.abort(); }, []);
@@ -42,6 +43,8 @@ export function useConversation(onSessionExpired: () => void) {
     active.current = operation;
     setBusy(true);
     setError("");
+    // 尚无完整轮次时，上一题只是失败草稿；重试从这次题目开始。
+    if (!hasCompletedRound.current) setEntries([]);
     const [, replyId] = append(
       { kind: "user", text: message.content, ...(message.image ? { image: message.image } : {}) },
       { kind: "assistant", text: "", pending: "replying" },
@@ -62,10 +65,12 @@ export function useConversation(onSessionExpired: () => void) {
       operation.signal.throwIfAborted();
       if (active.current !== operation) return false;
       if (!text.trim()) throw new Error("老师没有给出解答，请重试");
+      hasCompletedRound.current = true;
       replace(replyId, { kind: "assistant", text, ...shown() });
       return true;
     } catch (err) {
       if (active.current === operation) {
+        if (!hasCompletedRound.current) select(null);
         if (err instanceof AuthApiError && err.status === 401) {
           onSessionExpired();
           return false;
@@ -95,6 +100,7 @@ export function useConversation(onSessionExpired: () => void) {
       setEntries(saved.messages.map((message): Entry => message.role === "user"
         ? { id: nextId.current++, kind: "user", text: message.content, ...(message.image ? { image: message.image } : {}) }
         : { id: nextId.current++, kind: "assistant", text: message.content }));
+      hasCompletedRound.current = true;
       select(saved.id);
       return true;
     } catch (err) {
@@ -122,6 +128,7 @@ export function useConversation(onSessionExpired: () => void) {
   function reset() {
     active.current?.abort();
     active.current = null;
+    hasCompletedRound.current = false;
     select(null);
     setEntries([]);
     setError("");
