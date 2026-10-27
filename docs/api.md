@@ -93,6 +93,10 @@ The list is an array, not a paginated envelope. It includes only the current use
 
 After a successful model completion, the server transactionally appends this turn's user text/image and assistant answer together. Reasoning is display-only: it is neither persisted nor used as follow-up history. Failed, interrupted or cancelled turns do not append messages; a first-turn empty shell can retain its id for retry but stays out of the list. Concurrent turns for one id return `409 CONVERSATION_BUSY`; a changed revision prevents a stale commit. The browser's “历史” button restores saved conversations, and “新题” resets the active view without deleting earlier history.
 
+### Durable recovery
+
+Chat execution uses `@earendil-works/pi-durable` without changing the response protocol. Following an unexpected server-process exit, resend the unfinished user message with the same conversation id and model selection. The server reuses the admitted receipt; if the SDK already committed the answer, it repairs the public-history projection without another model call. An unfinished model request may be resent and consume quota again. Discard the earlier partial response rather than appending it to the recovered response. Explicit cancellation and HTTP disconnect still cancel generation; failed/cancelled turns remain out of public history, although their execution checkpoints remain in the durable journal. Recovery is request-driven, not an automatic background run on startup. See [storage, migration and operational boundaries](durable-conversations.md).
+
 ### Chat request limits
 
 | Field | Contract |

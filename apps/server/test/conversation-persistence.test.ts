@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import type { AuthSession, ConversationDetail } from "@ai-tutor/shared";
 import { simulateReadableStream } from "ai";
@@ -40,7 +40,7 @@ async function bounded<T>(promise: T | PromiseLike<T>): Promise<T> {
 }
 
 // Explicit provider gates make failed and cancelled continuation turns deterministic.
-function streamGate() {
+function streamGate(deltas = 1) {
   let controller!: ReadableStreamDefaultController<Part>;
   let signal!: AbortSignal;
   let ended = false;
@@ -62,7 +62,7 @@ function streamGate() {
         start(c) {
           controller = c;
           c.enqueue({ type: "text-start", id: "t" });
-          c.enqueue({ type: "text-delta", id: "t", delta: "尚未完成" });
+          for (let n = 0; n < deltas; n++) c.enqueue({ type: "text-delta", id: "t", delta: "尚未完成" });
         },
         cancel() { release(); },
       });
@@ -106,8 +106,8 @@ async function fixture(t: TestContext) {
   assert.match(cookie, /^ai_tutor_session=/);
   const session = await login.json() as AuthSession;
   return {
-    app, auth, model, session,
-    holdNext() { const gate = streamGate(); queued.push(gate); return gate; },
+    app, auth, model, session, cookie,
+    holdNext(deltas = 1) { const gate = streamGate(deltas); queued.push(gate); return gate; },
     failNext() { queued.push(new Error("synthetic provider failure")); },
     post: (body: unknown, signal?: AbortSignal) => app.request(CHAT, {
       method: "POST", headers: { ...JSON_HEADERS, Cookie: cookie }, body: JSON.stringify(body), signal,
@@ -132,6 +132,53 @@ async function seed(f: Awaited<ReturnType<typeof fixture>>) {
   const id = await completed(await f.post({ messages: [{ role: "user", content: "已完成原题", image: IMAGE }] }));
   return { id, saved: await f.detail(id) };
 }
+
+test("chat is executed by a persisted Harness and continues after reopening the app", async (t) => {
+  const f = await fixture(t);
+  const { id, saved } = await seed(f);
+  const commits = () => Number(f.auth.database.prepare("SELECT COUNT(*) AS n FROM tutoring_durable_commits WHERE conversation_id=?").get(id)!.n);
+  assert.ok(commits() > 0);
+  const before = commits();
+  const reopened = createApp({ model: f.model, auth: f.auth });
+  const response = await reopened.request(CHAT, {
+    method: "POST", headers: { ...JSON_HEADERS, Cookie: f.cookie },
+    body: JSON.stringify({ conversationId: id, messages: [{ role: "user", content: "重开后继续" }] }),
+  });
+  assert.equal(await completed(response), id);
+  assert.ok(commits() > before);
+  const detail = await f.detail(id);
+  assert.deepEqual(detail.messages.slice(0, saved.messages.length), saved.messages);
+  assert.equal(detail.messages.length, 4);
+  assert.match(JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt), /已完成原题.*重开后继续/s);
+  assert.match(JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt), /image\/png/);
+});
+
+test("legacy history without a durable journal is imported once before continuing", async (t) => {
+  const f = await fixture(t);
+  const id = randomUUID();
+  const db = f.auth.database;
+  db.prepare("INSERT INTO tutoring_conversations(id,user_id,title,created_at,updated_at,revision) VALUES(?,?,?,?,?,1)")
+    .run(id, f.session.user.id, "升级前的题目", 1000, 2000);
+  const insert = db.prepare("INSERT INTO tutoring_messages(conversation_id,position,role,content,image) VALUES(?,?,?,?,?)");
+  insert.run(id, 0, "user", "升级前的原题", IMAGE);
+  insert.run(id, 1, "assistant", "升级前的解答", null);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='tutoring_durable_commits'").get(), undefined);
+  const saved = await f.detail(id);
+  assert.equal(saved.createdAt, new Date(1000).toISOString());
+  assert.equal(await completed(await f.post({ conversationId: id, messages: [{ role: "user", content: "升级后追问" }] })), id);
+  const after = await f.detail(id);
+  assert.deepEqual(after.messages.slice(0, 2), saved.messages);
+  assert.equal(after.createdAt, saved.createdAt);
+  assert.equal(after.title, saved.title);
+  const prompt = f.model.doStreamCalls.at(-1)!.prompt;
+  assert.equal(prompt.length, 4);
+  assert.match(JSON.stringify(prompt), /升级前的原题.*升级前的解答.*升级后追问/s);
+  assert.match(JSON.stringify(prompt), /image\/png/);
+  assert.ok(Number(db.prepare("SELECT COUNT(*) AS n FROM tutoring_durable_commits WHERE conversation_id=?").get(id)!.n) > 0);
+  assert.equal(await completed(await f.post({ conversationId: id, messages: [{ role: "user", content: "再次追问" }] })), id);
+  assert.equal(f.model.doStreamCalls.at(-1)!.prompt.length, 6);
+  assert.equal((await f.detail(id)).messages.length, 6);
+});
 
 test("errors and truncated follow-ups preserve every completed message and the existing conversation metadata", async (t) => {
   t.mock.method(console, "error", () => {});
@@ -174,6 +221,41 @@ test("cancelling an NDJSON response reader discards its partial follow-up and re
   const prompt = f.model.doStreamCalls.at(-1)!.prompt;
   assert.equal(prompt.length, 4);
   assert.doesNotMatch(JSON.stringify(prompt), /取消的追问/);
+});
+
+test("request cancellation under response backpressure releases the conversation without consuming the body", { timeout: 5000 }, async (t) => {
+  const f = await fixture(t);
+  const { id, saved } = await seed(f);
+  const gate = f.holdNext(3);
+  const controller = new AbortController();
+  const response = await bounded(f.post({ conversationId: id, messages: [{ role: "user", content: "背压时取消" }], reasoning: true }, controller.signal));
+  t.after(() => response.body?.cancel());
+  // Let all three deltas reach the unconsumed response and block writer.write.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort();
+  await bounded(gate.released.promise);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(await f.detail(id), saved);
+  assert.equal(await completed(await f.post({ conversationId: id, messages: [{ role: "user", content: "取消后继续" }] })), id);
+  assert.doesNotMatch(JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt), /背压时取消/);
+});
+
+test("a completed durable receipt repairs a failed history projection without repeating the model call", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const f = await fixture(t);
+  const { id, saved } = await seed(f);
+  const body = { conversationId: id, messages: [{ role: "user", content: "保存后重连" }], reasoning: true };
+  f.auth.database.exec("CREATE TRIGGER reject_projection BEFORE INSERT ON tutoring_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'projection interrupted'); END");
+  const interrupted = await f.post(body);
+  assert.match(await interrupted.text(), /CONVERSATION_SAVE_FAILED/);
+  assert.deepEqual(await f.detail(id), saved);
+  const calls = f.model.doStreamCalls.length;
+  f.auth.database.exec("DROP TRIGGER reject_projection");
+  const retry = await f.post(body);
+  assert.equal(retry.status, 200);
+  assert.doesNotMatch(await retry.text(), /\"type\":\"error\"/);
+  assert.equal(f.model.doStreamCalls.length, calls);
+  assert.equal((await f.detail(id)).messages.length, saved.messages.length + 2);
 });
 
 test("a failed assistant insert rolls back an existing conversation's messages, revision and metadata before retry", async (t) => {

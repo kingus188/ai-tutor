@@ -4,7 +4,7 @@ QuantumZhou's account/password/role capabilities are reimplemented in the existi
 
 ## Setup and persistence
 
-Node.js 22.13+ is required for built-in `node:sqlite`. No native database package is needed. Node may print an experimental SQLite warning depending on its version.
+Node.js 22.19+ is required for the tutoring durable runtime and built-in `node:sqlite`. No native database package is needed. Node may print an experimental SQLite warning depending on its version.
 
 | Variable | Meaning |
 |---|---|
@@ -15,7 +15,7 @@ Node.js 22.13+ is required for built-in `node:sqlite`. No native database packag
 
 For systemd, the supplied server unit uses `/opt/ai-tutor/data/auth.sqlite`. Create `/opt/ai-tutor/data` owned by the service user before startup. Do not keep account data under a versioned release directory. For Docker, `deploy/docker/run.sh` mounts `${AUTH_VOLUME:-${NAME}-data}` at `/app/data` and explicitly uses `/app/data/auth.sqlite`. Manual runs must also mount a persistent volume. Do not remove the volume on upgrade or rollback. Database files and WAL sidecars are excluded from Git and Docker build contexts.
 
-Back up a stopped database together with any WAL sidecars, or use a SQLite-consistent backup operation. A live copy of only the main file can lose recent writes. The current implementation initializes its own schema; it does not migrate an older QuantumZhou store. Tutoring reuses `AUTH_DATABASE_PATH` and automatically initializes `tutoring_conversations` and `tutoring_messages`, with user ownership and a transaction per completed turn. User text/images and assistant answers are stored; model reasoning is not. This adds no required configuration. Rolling back to a pre-authentication release leaves the database intact but removes the account feature; a pre-history release does not expose saved conversations. Deploy matching frontend/backend builds for the login-and-history contract.
+Back up a stopped database together with any WAL sidecars, or use a SQLite-consistent backup operation. A live copy of only the main file can lose recent writes. The current implementation initializes its own schema; it does not migrate an older QuantumZhou store. Tutoring reuses `AUTH_DATABASE_PATH` and automatically initializes `tutoring_conversations`, `tutoring_messages` and, on first chat, `tutoring_durable_commits`, with user ownership and a transaction per completed turn. The journal retains execution checkpoints for request-driven recovery; only complete successful turns enter public history. User text/images and assistant answers are stored; model reasoning is not. See [durable conversations](durable-conversations.md) for migration, retry and backup semantics. This adds no required configuration. Rolling back to a pre-authentication release leaves the database intact but removes the account feature; a pre-history release does not expose saved conversations. Deploy matching frontend/backend builds for the login-and-history contract.
 
 ## Browser pages
 

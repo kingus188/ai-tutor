@@ -134,7 +134,7 @@ docker compose exec -T gateway nginx -s reload
 
 ### 发布新镜像或回滚应用镜像
 
-先按[Docker 构建说明](deploy-docker.md)准备新镜像，保留旧标签；再编辑 `compose.yaml` 中应用的 `image`，执行上一节的重建、等待健康和网关重载命令。登录必需与对话入库须使用同一版前后端镜像；外部客户端也需更新登录、Cookie 与自定义请求头。现有 `AUTH_DATABASE_PATH=/app/data/auth.sqlite` 自动增加 `tutoring_conversations`、`tutoring_messages` 两表，不新增必填配置。不要改变 `./data:/app/data` 挂载，不要删除数据目录；认证库备份现在也覆盖已保存的题目、图片和回答。
+先按[Docker 构建说明](deploy-docker.md)准备新镜像，保留旧标签；再编辑 `compose.yaml` 中应用的 `image`，执行上一节的重建、等待健康和网关重载命令。登录必需与对话入库须使用同一版前后端镜像；外部客户端也需更新登录、Cookie 与自定义请求头。现有 `AUTH_DATABASE_PATH=/app/data/auth.sqlite` 自动初始化 `tutoring_conversations`、`tutoring_messages`，并在首次对话时增加 `tutoring_durable_commits`，不新增必填配置；旧历史导入及重启恢复见[底座说明](durable-conversations.md)。不要改变 `./data:/app/data` 挂载，不要删除数据目录；认证库备份现在也覆盖已保存的题目、图片和回答。
 
 回滚应用时将 `image` 改回经过确认的旧标签，沿用现有网关和 HTTPS 配置。旧应用必须兼容当前数据库结构；恢复旧数据库会丢失备份后的写入，不应作为普通镜像回滚操作。`compose.before-cpolar-20261026.yaml` 属于旧的内网直连布局，不能在网关仍占用主机端口时直接替换启动。
 

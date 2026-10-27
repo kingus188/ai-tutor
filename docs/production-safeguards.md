@@ -100,7 +100,7 @@ location ^~ /admin {
 
 ## SQLite 部署边界与迁移路径
 
-当前支持单主机、单后端进程，认证与对话共用 `AUTH_DATABASE_PATH`，学习另用 `LEARNING_DATABASE_PATH`，启用 WAL、外键和写锁等待。对话新增 `tutoring_conversations`、`tutoring_messages` 两表，启动时自动初始化，不增加必填配置；升级时前后端须一起部署。班级数量本身不能判断是否需要迁移；应观察持续写锁等待、请求延迟、数据体积、备份耗时及高可用需求。
+当前支持单主机、单后端进程，认证与对话共用 `AUTH_DATABASE_PATH`，学习另用 `LEARNING_DATABASE_PATH`，启用 WAL、外键和写锁等待。对话使用 `tutoring_conversations`、`tutoring_messages` 和 `tutoring_durable_commits` 三表；前两表启动时初始化，SDK 日志表在首次对话时初始化，不增加必填配置。旧历史在首次接续时导入 Pi durable，恢复和备份边界见[底座说明](durable-conversations.md)；升级时前后端须一起部署。班级数量本身不能判断是否需要迁移；应观察持续写锁等待、请求延迟、数据体积、备份耗时及高可用需求。
 
 不要把 SQLite 文件放到多主机共享盘后直接扩容，也不要为每个副本创建独立数据库，否则账户、学习状态和每日额度会分叉。当前备份和恢复必须同时覆盖认证库与学习库，并按 [部署文档](deploy.md) 处理 WAL。
 

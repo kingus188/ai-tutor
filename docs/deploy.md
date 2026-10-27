@@ -25,7 +25,7 @@ Tutoring now requires account login: configure `AUTH_JWT_SECRET`, first-start `A
 | Item | Requirement |
 |---|---|
 | System | Linux (Ubuntu 22.04+ / Debian 12+ / CentOS Stream 9, etc., using systemd) |
-| Node | 22.13+ or 24 (check with `node -v`); built-in SQLite is required |
+| Node | 22.19+ or 24 (check with `node -v`); Pi durable runtime and built-in SQLite are required |
 | Nginx | 1.18 or later. On Ubuntu 24.04, `apt install nginx` installs 1.24 |
 | Resources | 1 core and 1 GB are sufficient; most time is spent waiting for the model API |
 | Network | The server can reach `LLM_BASE_URL`; a domain name and HTTPS certificate are available |
@@ -183,7 +183,7 @@ sudo ln -sfn /opt/ai-tutor/releases/ai-tutor-<新版本> /opt/ai-tutor/current
 sudo systemctl restart ai-tutor-server ai-tutor-web
 ```
 
-Restarting interrupts requests in progress; completed conversations remain in `AUTH_DATABASE_PATH`, while interrupted turns are not saved. Deploy the frontend and backend together for login and saved history; external clients also need cookie login, JSON and `X-Requested-With: ai-tutor` on POST requests. This change reuses existing configuration and initializes the two tutoring tables automatically. Leave `.env` and both persistent databases in place. If a future version adds configuration settings, the release notes will describe them; add them using `.env.example` as a reference.
+Restarting interrupts requests in progress; completed conversations remain in `AUTH_DATABASE_PATH`. Interrupted turns stay out of public history, but durable execution checkpoints are retained; see [request-driven recovery](durable-conversations.md). Deploy the frontend and backend together for login and saved history; external clients also need cookie login, JSON and `X-Requested-With: ai-tutor` on POST requests. This change reuses existing configuration and initializes the three tutoring tables automatically (the durable journal on first chat). Leave `.env` and both persistent databases in place. If a future version adds configuration settings, the release notes will describe them; add them using `.env.example` as a reference.
 
 ## 5. Rollback
 

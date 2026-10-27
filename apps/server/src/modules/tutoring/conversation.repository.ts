@@ -7,6 +7,8 @@ import type {
   TutoringChatRequest,
 } from "@ai-tutor/shared";
 import { AppError } from "../../http/errors";
+import type { Storage } from "@earendil-works/pi-durable";
+import { TutoringStorage } from "./durable-storage";
 
 interface ConversationRow {
   id: string;
@@ -19,6 +21,7 @@ interface ConversationRow {
 export interface ConversationTurn {
   id: string;
   messages: ChatMessage[];
+  storage: Storage;
   complete(answer: string): void;
   release(): void;
 }
@@ -139,11 +142,13 @@ export class ConversationRepository {
         "INVALID_REQUEST",
         "这道题聊得太久了，请换一道题重新开始",
       );
+    const storage = new TutoringStorage(this.db, id);
     this.active.add(id);
     let released = false;
     return {
       id,
       messages,
+      storage,
       complete: (answer) => {
         if (released) throw new Error("Conversation turn has already ended");
         this.db.exec("BEGIN IMMEDIATE");

@@ -83,20 +83,25 @@ export function tutoringRoutes(
     if (requestSignal.aborted) abortRequest();
 
     const format = request.reasoning ? NDJSON : PLAIN;
-    let chunks: AsyncIterable<StreamPiece>;
+    let chunks: AsyncIterable<StreamPiece> | undefined;
     try {
       // Wait for first output so upstream failures can still return a JSON error.
       chunks = await tutoring.chat(
         { ...request, messages: turn.messages },
         operation.signal,
+        turn.storage,
       );
       if (operation.signal.aborted)
         throw new AppError(400, "REQUEST_CANCELLED", "已取消");
       if (format === NDJSON)
         chunks = coalescePieces(chunks, { flushMs: ndjsonFlushMs });
     } catch (err) {
-      turn.release();
-      requestSignal.removeEventListener("abort", abortRequest);
+      try {
+        await chunks?.[Symbol.asyncIterator]().return?.();
+      } finally {
+        turn.release();
+        requestSignal.removeEventListener("abort", abortRequest);
+      }
       throw err;
     }
 
@@ -104,19 +109,28 @@ export function tutoringRoutes(
     c.header("Cache-Control", "no-store, no-transform");
     return stream(c, async (out) => {
       out.onAbort(() => operation.abort());
-      const abortResponse = () => out.abort();
-      operation.signal.addEventListener("abort", abortResponse, { once: true });
+      // Stop waiting on response backpressure, but finish Harness cleanup before
+      // ending the response so a consumed cancellation can be retried immediately.
+      const write = async (text: string) => {
+        let cancelWrite!: () => void;
+        const cancelled = new Promise<void>((resolve) => {
+          cancelWrite = resolve;
+        });
+        operation.signal.addEventListener("abort", cancelWrite, { once: true });
+        try {
+          if (!operation.signal.aborted)
+            await Promise.race([out.write(text), cancelled]);
+        } finally {
+          operation.signal.removeEventListener("abort", cancelWrite);
+        }
+      };
       let answer = "";
       let saving = false;
       try {
-        if (operation.signal.aborted) {
-          out.abort();
-          return;
-        }
         for await (const piece of chunks) {
           if (operation.signal.aborted) break;
           if (piece.type === "text") answer += piece.text;
-          await out.write(format.piece(piece));
+          await write(format.piece(piece));
         }
         if (operation.signal.aborted) return;
         if (!answer.trim())
@@ -135,13 +149,13 @@ export function tutoringRoutes(
               err instanceof AppError
                 ? err.message
                 : "对话保存失败，本轮未保存，请重试";
-            await out.write(format.error(code, message));
-          } else await out.write(format.interrupted);
+            await write(format.error(code, message));
+          } else await write(format.interrupted);
         }
       } finally {
         turn.release();
-        operation.signal.removeEventListener("abort", abortResponse);
         requestSignal.removeEventListener("abort", abortRequest);
+        if (operation.signal.aborted) out.abort();
       }
     });
   });
