@@ -8,6 +8,7 @@ import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createLearningContext } from "./modules/learning/learning.context";
+import { createRuoyuApp } from "./modules/integration/ruoyu.app";
 
 // 先找启动目录下的 .env（部署时是发布包根目录），再找仓库根目录的 .env（开发时，src/ 和 dist/ 都在根目录下三层）。
 // 已经存在的环境变量不会被 .env 覆盖，所以也可以直接用 systemd 等注入
@@ -65,13 +66,41 @@ const server = serve(
   },
 );
 
+const compatServer = config.RUOYU_COMPAT_PORT
+  ? serve(
+      {
+        fetch: createRuoyuApp({
+          model: models.model,
+          modelCatalog: models.catalog,
+          ndjsonFlushMs: config.NDJSON_FLUSH_MS,
+          rateLimit: {
+            requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
+            trustProxy: config.LLM_TRUST_PROXY,
+          },
+        }).fetch,
+        hostname: "127.0.0.1",
+        port: config.RUOYU_COMPAT_PORT,
+      },
+      (info) => {
+        console.log(
+          `Ruoyu compatibility listening on http://127.0.0.1:${info.port} (private backend only)`,
+        );
+      },
+    )
+  : undefined;
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
-    server.close(() => {
-      learning.db.close();
-      auth.close();
-      process.exit(0);
-    });
-    if ("closeAllConnections" in server) server.closeAllConnections();
+    const servers = compatServer ? [server, compatServer] : [server];
+    let pending = servers.length;
+    for (const listener of servers) {
+      listener.close(() => {
+        if (--pending !== 0) return;
+        learning.db.close();
+        auth.close();
+        process.exit(0);
+      });
+      if ("closeAllConnections" in listener) listener.closeAllConnections();
+    }
   });
 }

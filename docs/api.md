@@ -1,14 +1,14 @@
 # Direct-answer API
 
-Submit text or a problem image directly to chat and receive a detailed worked solution as a UTF-8 stream, starting with the first reply. No recognition, structured solve, encrypted solution or special answer command is required first. Chat, recognition and structured solving use `POST`, `Content-Type: application/json` and `X-Requested-With: ai-tutor`.
+Submit text or a problem image directly to chat and receive a detailed worked solution as a UTF-8 stream, starting with the first reply. No recognition, structured solve, encrypted solution or special answer command is required first. On the native public listener/Next proxy, chat, recognition and structured solving use `POST`, `Content-Type: application/json` and `X-Requested-With: ai-tutor`.
 
-All `/problems/*` and `/tutoring/*` operations below require a valid `ai_tutor_session` cookie, checked by the server. Sign in first; see [Accounts and permissions](auth.md#http-api) for registration, login and session renewal. Conversation history belongs to the current user; account administration additionally requires an administrator.
+All native public `/problems/*` and `/tutoring/*` operations below require a valid `ai_tutor_session` cookie, checked by the server. Sign in first; see [Accounts and permissions](auth.md#http-api) for registration, login and session renewal. Conversation history belongs to the current user; account administration additionally requires an administrator. The [Ruoyu BFF private compatibility listener](#ruoyu-bff-private-compatibility-listener) uses a separate port and stateless contract; it does not bypass authentication on the public listener or Next.
 
 ## Migration from v0.1.1 to v0.1.2
 
 v0.1.2 removed the encrypted-solution API: the structured solve response became `{ answer, steps, points }`, and `SOLUTION_SECRET` is no longer required or used. An old encrypted value cannot restore the question in this implementation.
 
-The current API also requires login and persists conversations. Upgrade the frontend and backend together, including external clients: log in, keep the cookie, omit `conversationId` on the first turn, read `X-Conversation-Id` from the response, then send that id and only the latest user message. The server loads completed history and original images. Existing `AUTH_DATABASE_PATH` is reused; its two tutoring tables initialize automatically, with no new required configuration. Earlier in-memory conversations are not imported automatically.
+The native public API also requires login and persists conversations. Upgrade the frontend and backend together, including external session clients: log in, keep the cookie, omit `conversationId` on the first turn, read `X-Conversation-Id` from the response, then send that id and only the latest user message. The server loads completed history and original images. Existing `AUTH_DATABASE_PATH` is reused; its two tutoring tables initialize automatically, with no new required configuration. Earlier in-memory conversations are not imported automatically.
 
 The `/api/v1` paths are retained. Unknown object keys are stripped, so sending a legacy `token` field does not restore the old behavior.
 
@@ -19,6 +19,48 @@ The `/api/v1` paths are retained. Unknown object keys are stripped, so sending a
 | GET | Saved conversation detail | `/api/v1/tutoring/conversations/:id` | `200` JSON `ConversationDetail` |
 | POST | Optional recognition | `/api/v1/problems/recognize` | `200` JSON `{ subject, question }` |
 | POST | Optional structured solve | `/api/v1/problems/solve` | `200` JSON `{ answer, steps, points }` |
+
+## Ruoyu BFF private compatibility listener
+
+Ruoyu.Study User Portal authenticates users in its own BFF and sends the complete current conversation, including original user images, on every call. The existing BFF creates upstream requests without forwarding browser credentials or browser-origin headers. Its source and frontend remain unchanged; this integration uses the existing URL setting, with no new BFF code or configuration keys.
+
+| Server | Configuration | Value |
+|---|---|---|
+| AI Tutor backend | `RUOYU_COMPAT_PORT` | Integer `0..65535`; default `0` disables the listener. A value greater than zero starts a separate listener fixed to `127.0.0.1` and must differ from `PORT`, for example `8788` with native `PORT=8787`. |
+| Ruoyu User Portal backend | Existing `AiTutorService:Url` (`AiTutorService__Url` environment form) | Private base URL such as `http://127.0.0.1:8788` when both processes share the host/network namespace, or a controlled allowlisted private gateway URL. Do not append `/api/v1`; the BFF appends operation paths. |
+| Existing Ruoyu startup script | `AI_TUTOR_URL` | Where that script is used, its existing mapping supplies `AiTutorService__Url`; this is not an additional AI Tutor setting. |
+
+Deploy an AI Tutor build implementing this listener; setting the variable alone cannot add it to an older build. The usual AI Tutor model/account/bootstrap settings remain required. Configure the port, update the BFF's existing upstream URL and arrange private connectivity, then restart/recreate the affected processes to load configuration. This requires deployment configuration even though no BFF code changes are needed. Docker loopback is container-local; another container or the host cannot reach it automatically. See the [private gateway deployment](deploy-docker.md#private-ruoyu-bff-compatibility-listener).
+
+The private listener requires **no Bearer token or Cookie** and no `X-Requested-With`; POST requests require `Content-Type: application/json`. It rejects any request containing `Origin` or `Sec-Fetch-Site`, even `Sec-Fetch-Site: same-origin`, `same-site` or `none`, to prevent localhost browser abuse. This is a browser defense, not authentication for arbitrary network clients. Never expose this listener through public reverse-proxy routes or Next; keep the native public listener's cookie/CSRF checks unchanged. A private gateway must allow only the BFF source and deny all others, and must preserve these headers so the listener can reject them.
+
+Only these routes are available on the private listener:
+
+| Method | Path | Successful response |
+|---|---|---|
+| GET | `/health` | JSON `{ "ok": true }` |
+| GET | `/api/v1/models` | JSON `{ "models": [{ "id", "label" }] }` |
+| POST | `/api/v1/problems/recognize` | JSON `{ subject, question }` |
+| POST | `/api/v1/problems/solve` | JSON `{ answer, steps, points }` |
+| POST | `/api/v1/tutoring/chat` | Plain UTF-8 text by default; NDJSON when `reasoning: true`; no `X-Conversation-Id` |
+
+No account, administrator, learning or saved-conversation API is mounted. Requests retain the same input validation, **8 MiB** body limit, per-client rate limits, model selection/fallback, output limits and daily model quota. Chat accepts 1–80 user/assistant messages, user content up to 2,000 characters, assistant content up to 20,000, and JPEG/PNG/WebP data URLs up to 6,000,000 characters including the prefix. The full resent history must fit these limits; the server does not silently truncate it.
+
+Chat sends `{messages:[...],reasoning:true}` with all completed user/assistant history plus the latest user input, preserving images on their original user entries. It is stateless: no tutoring conversations, messages or durable checkpoints are persisted to the database. `conversationId` is not accepted. Retry by resending the previous completed history and failed input; no cross-request durable recovery or saved-history lookup is available. Model-usage/quota metadata still follows the existing usage policy, so stateless chat does not mean the whole application stops using its database.
+
+For a same-network-namespace example with `RUOYU_COMPAT_PORT=8788`:
+
+```bash
+curl --fail-with-body http://127.0.0.1:8788/health
+curl --fail-with-body http://127.0.0.1:8788/api/v1/models
+curl -N --fail-with-body http://127.0.0.1:8788/api/v1/tutoring/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"解方程 x + 1 = 3。"},{"role":"assistant","content":"两边减去 1，得到 x = 2。"},{"role":"user","content":"为什么两边都可以减 1？"}],"reasoning":true}'
+```
+
+Response bodies, NDJSON `reasoning`/`text`/`error` events, JSON errors before first output and cancellation follow the stream contracts below; the saved-conversation lifecycle does not apply. Ruoyu's existing BFF error allowlist can map upstream `429` rate/quota failures to `502 AI_TUTOR_UPSTREAM_ERROR`; inspect the upstream status when diagnosing a generic browser error.
+
+The remaining login, cookie, `conversationId` and saved-history examples describe the **native public API**.
 
 ## Login for curl examples
 

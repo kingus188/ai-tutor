@@ -49,9 +49,9 @@ curl -I http://127.0.0.1:3010                # 200
 
 ## External tutoring over the LAN
 
-Publish only the web port: host `3010:3000` forwards both the page and `/api/v1/*`. The backend remains bound to container loopback `127.0.0.1:8787`; do not publish 8787. An external Portal backend can use `http://<server-ip>:3010` as its base URL. See the [API guide](api.md) and [runnable Node client](../examples/tutoring-client.mjs) for direct chat, optional recognition/structured solving, history, limits, errors and cancellation.
+Publish only the web port: host `3010:3000` forwards both the page and `/api/v1/*`. The native backend remains bound to container loopback `127.0.0.1:8787`; do not publish 8787. An external client using AI Tutor account sessions can use `http://<server-ip>:3010` as its base URL. The unchanged Ruoyu BFF instead needs the separate [private compatibility listener](#private-ruoyu-bff-compatibility-listener). See the [API guide](api.md) and [runnable Node client](../examples/tutoring-client.mjs) for session-based chat, optional recognition/structured solving, history, limits, errors and cancellation.
 
-An external client must first log in with an existing account and retain its session cookie; export `AUTH_USERNAME` and `AUTH_PASSWORD` before running the Node example. Use HTTPS when `AUTH_COOKIE_SECURE=true`; HTTP examples apply to local testing with Secure cookies disabled.
+An external session client must first log in with an existing account and retain its session cookie; export `AUTH_USERNAME` and `AUTH_PASSWORD` before running the Node example. Use HTTPS when `AUTH_COOKIE_SECURE=true`; HTTP examples apply to local testing with Secure cookies disabled. Recreate containers after changing environment-file values; a container restart alone does not reload them.
 
 For a URL prefix, build a separate image:
 
@@ -66,7 +66,49 @@ node examples/tutoring-client.mjs http://192.168.20.31:3010/tutor --text '解方
 
 Use one container per host port. `BASE_PATH` is a Docker **build argument** that sets `NEXT_PUBLIC_BASE_PATH` for Next and the browser API prefix. Use a leading slash and no trailing slash, such as `/tutor`; omit it for a root deployment. Changing a runtime environment variable alone does not change the built paths. Next removes the prefix when rewriting to the private backend's `/api/v1/*`. Its backend `API_ORIGIN` is also fixed at build time, defaulting to `http://127.0.0.1:8787`; keep that default for this single-container layout. The Dockerfile does not offer an `API_ORIGIN` build argument. For a custom non-Docker build, set `API_ORIGIN` before `npm run build`.
 
-Model keys and provider settings belong only in the server environment. Chat, recognition and structured solving require an account session cookie, JSON and `X-Requested-With: ai-tutor`. First-turn chat omits `conversationId`; follow-ups send that id and only the new user message, while the server loads saved history and images for the signed-in user. Completed turns are stored in the existing `/app/data/auth.sqlite` (`AUTH_DATABASE_PATH`); the two tutoring tables initialize automatically and add no required environment setting. The integrating application and gateway must forward cookies, `X-Conversation-Id` and caller cancellation; browser clients use the same-origin proxy.
+Model keys and provider settings belong only in the server environment. Native public chat, recognition and structured solving require an account session cookie, JSON and `X-Requested-With: ai-tutor`. First-turn chat omits `conversationId`; follow-ups send that id and only the new user message, while the server loads saved history and images for the signed-in user. Completed turns are stored in the existing `/app/data/auth.sqlite` (`AUTH_DATABASE_PATH`); the two tutoring tables initialize automatically and add no required environment setting. Session-client integrations and their gateway must forward cookies, `X-Conversation-Id` and caller cancellation; browser clients use the same-origin proxy.
+
+## Private Ruoyu BFF compatibility listener
+
+Use an AI Tutor build implementing `RUOYU_COMPAT_PORT`, an integer from `0` to `65535`. Its default `0` disables compatibility access; a positive value starts a separate listener with hostname fixed to `127.0.0.1` and must differ from native `PORT`. In this image the native port is fixed to `8787`, so `RUOYU_COMPAT_PORT=8788` is an example. This listener requires no Bearer token or Cookie. It rejects requests containing `Origin` or any `Sec-Fetch-Site` header, including same-origin values; POSTs still require JSON. Keep the native listener and Next cookie/CSRF protection intact, keep Next's `API_ORIGIN` pointed at the native backend, and never route public traffic to the compatibility port.
+
+Only `GET /health`, `GET /api/v1/models` and `POST /api/v1/problems/recognize`, `/api/v1/problems/solve`, `/api/v1/tutoring/chat` are available there. Chat is stateless: resend full history including original user images, omit `conversationId`, and expect plain text by default or NDJSON with `reasoning: true`. No tutoring history or durable checkpoints are stored in the database. The same validation, 8 MiB body limit, rate/output limits and model quota apply; usage metadata can still be persisted. See the [API contract](api.md#ruoyu-bff-private-compatibility-listener).
+
+The unchanged Ruoyu BFF uses its existing `AiTutorService:Url` (`AiTutorService__Url` in the environment), or the existing startup script's `AI_TUTOR_URL` mapping, pointed at the **private base URL** without `/api/v1` or Next's `/tutor` prefix. No new BFF code or configuration keys are required. Enabling the AI Tutor port, changing the existing upstream URL and arranging private network access are still deployment work.
+
+Docker's `127.0.0.1` belongs to the container's network namespace. Neither a host BFF, a host Nginx instance nor another bridge-network container can automatically reach it, even on the same physical machine. Do not directly publish the compatibility port with `-p`; port publishing targets the container network interface, not its loopback listener. Choose an explicit topology:
+
+- With a host deployment, AI Tutor and the BFF can use same-host `http://127.0.0.1:8788`; for a remote BFF, a host gateway can reach that loopback listener and expose a separately allowlisted private endpoint.
+- With Docker, the BFF or private gateway must share AI Tutor's network namespace to reach `127.0.0.1:8788`. Sharing only a bridge network is insufficient. A gateway in that namespace needs a separately configured private ingress restricted to the BFF source; the default image/run script does not provision it.
+
+For a **host deployment** with host Nginx, this root-path example uses illustrative private addresses: `10.20.0.10` is the gateway and `10.20.0.25` is the BFF's actual source address as seen by Nginx. Replace them for the deployment and enforce the same restriction at the firewall. Do not place this server block on a public listener or forward a public virtual host to it. The unchanged BFF would use `AiTutorService:Url=http://10.20.0.10:8789`.
+
+```nginx
+server {
+    listen 10.20.0.10:8789;
+    server_name _;
+    allow 10.20.0.25;
+    deny all;
+    client_max_body_size 8m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_connect_timeout 175s;
+        proxy_read_timeout 175s;
+        proxy_send_timeout 175s;
+        send_timeout 175s;
+        proxy_ignore_client_abort off;
+    }
+}
+```
+
+Preserve `Origin` and `Sec-Fetch-Site` headers so browser-origin requests remain rejectable; do not strip them to bypass the check. Restrict by the actual network source, not caller-supplied forwarding headers. Use private TLS when the cross-host transport requires it. The 175-second gateway timeouts do not extend the BFF's existing timeout budgets. Keep buffering/cache disabled and propagate disconnects at every hop. This host example cannot reach a normal bridge container's loopback; a container gateway requires the shared-namespace topology above.
 
 ## An external gateway is still required
 

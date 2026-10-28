@@ -49,6 +49,8 @@ const configSchema = z
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true"),
+    // 兼容现有 Ruoyu BFF：独立的本机监听端口，0 表示关闭。
+    RUOYU_COMPAT_PORT: z.coerce.number().int().min(0).max(65535).default(0),
     AUTH_JWT_SECRET: z.string().min(32, "AUTH_JWT_SECRET 至少需要 32 个字符"),
     AUTH_DATABASE_PATH: z.string().min(1).default("data/auth.sqlite"),
     LEARNING_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
@@ -70,6 +72,16 @@ const configSchema = z
       .transform((value) => value === "true"),
   })
   .superRefine((config, ctx) => {
+    if (
+      config.RUOYU_COMPAT_PORT !== 0 &&
+      config.RUOYU_COMPAT_PORT === config.PORT
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["RUOYU_COMPAT_PORT"],
+        message: "兼容端口不能与 PORT 相同",
+      });
+    }
     if (
       Boolean(config.AUTH_ADMIN_USERNAME) !==
       Boolean(config.AUTH_ADMIN_PASSWORD)
