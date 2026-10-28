@@ -4,6 +4,7 @@ export type LlmOperation =
   | "recognize"
   | "solve"
   | "mistake-analysis"
+  | "mistake-split"
   | "admin-test";
 
 export type LlmCallStatus = "ok" | "error" | "cancelled";

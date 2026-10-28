@@ -17,6 +17,7 @@ const MODEL_PATHS = new Set([
   `${API_PREFIX}/problems/solve`,
   `${API_PREFIX}/tutoring/chat`,
   `${API_PREFIX}/mistakes/submit`,
+  `${API_PREFIX}/mistakes/split`,
 ]);
 const REANALYZE_PATH = new RegExp(`^${API_PREFIX}/mistakes/[^/]+/reanalyze$`);
 

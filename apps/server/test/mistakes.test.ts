@@ -135,6 +135,47 @@ test("linked students may submit and practice but not edit or review",async()=>{
   }finally{f.close();}
 });
 
+test("revision-scoped recovery excludes historical analyses after reclassification or image replacement", async (t) => {
+  for (const change of ["subject", "image", "same-image-new-revision"] as const) {
+    await t.test(change, async () => {
+      const f = setup();
+      try {
+        f.context.db.prepare("UPDATE learning_students SET subjects=? WHERE id='s'").run('["math","english"]');
+        f.context.db.prepare("UPDATE learning_staff SET subjects=? WHERE user_id='teacher'").run('["math","english"]');
+        const [old] = await (await f.request("/submit", { uploadId: "u" })).json();
+        assert.equal((await f.request(`/${old.id}/review`, { status: "rejected", rootCause: "重新拍照或选择科目" })).status, 200);
+        const service = new UploadService(f.context), actor = { id: "teacher", roles: [] } as unknown as AuthUser;
+        const current = change === "image"
+          ? service.replaceImage(actor, "u", "image", "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+          : service.classify(actor, "u", { classification: "mistake", subject: change === "subject" ? "english" : "math" });
+        const path = `/uploads/u?revision=${encodeURIComponent(current.revision)}`;
+        const before = await f.request(path, undefined, "GET");
+        assert.equal(before.status, 200);
+        assert.deepEqual(await before.json(), [], "old upload history is not completion of the current revision");
+        assert.equal((await f.request("/submit", { uploadId: "u", revision: current.revision })).status, 201);
+        const recovered = await (await f.request(path, undefined, "GET")).json();
+        assert.equal(recovered.length, 1);
+        assert.notEqual(recovered[0].id, old.id);
+        assert.equal(recovered[0].subject, current.subject);
+        assert.deepEqual(recovered[0].images, current.images);
+        assert.equal(f.model.doGenerateCalls.length, 2);
+        assert.equal((await (await f.request("/uploads/u", undefined, "GET")).json()).length, 2, "unscoped history remains available");
+        assert.equal((await f.request("/uploads/u?revision=revision-1", undefined, "GET")).status, 409, "stale recovery cannot read a different current revision");
+      } finally { f.close(); }
+    });
+  }
+});
+
+test("a stale expected upload revision cannot analyze modified content", async () => {
+  const f = setup();
+  try {
+    const response = await f.request("/submit", { uploadId: "u", revision: "stale-revision" });
+    assert.equal(response.status, 409);
+    assert.equal(f.model.doGenerateCalls.length, 0);
+    assert.equal(f.context.db.prepare("SELECT status FROM learning_uploads WHERE id='u'").get()!.status, "staged");
+  } finally { f.close(); }
+});
+
 test("optimistic edits reject stale versions and overlapping image allocation",async()=>{
   const f=setup();
   try{

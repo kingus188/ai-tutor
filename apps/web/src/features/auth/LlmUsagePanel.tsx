@@ -5,7 +5,7 @@ import type { LlmCall, LlmUsageStats } from "@ai-tutor/shared";
 import { AuthApiError, errorText, request } from "./api";
 
 const ranges = [{ hours: 24, label: "24 小时" }, { hours: 168, label: "7 天" }, { hours: 720, label: "30 天" }];
-const operations: Record<string, string> = { chat: "对话", recognize: "识题", solve: "解题", "mistake-analysis": "错题分析", "admin-test": "后台测试", unknown: "其他" };
+const operations: Record<string, string> = { chat: "对话", recognize: "识题", solve: "解题", "mistake-analysis": "错题分析", "mistake-split": "分题识别", "admin-test": "后台测试", unknown: "其他" };
 const statuses: Record<LlmCall["status"], string> = { ok: "成功", error: "失败", cancelled: "已取消" };
 
 function duration(ms: number | null): string {

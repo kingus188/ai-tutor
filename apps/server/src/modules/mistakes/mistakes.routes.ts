@@ -17,6 +17,7 @@ import { callLabel } from "../../infra/llm/call-log";
 import type { LearningContext } from "../learning/learning.context";
 import { learningRouter } from "../learning/learning.router";
 import { initializeUploads, UploadService } from "../learning/uploads.service";
+import { splitQuestions, splitQuestionsRequestSchema } from "./question-split";
 
 type Upload = {
   id: string;
@@ -337,6 +338,23 @@ export function createMistakeRoutes(
       );
     }
   }
+  app.post("/split", async (c) => {
+    const actor = ctx.actor(c);
+    const { studentId, subject, image } = await parseJsonBody(
+      c,
+      splitQuestionsRequestSchema,
+    );
+    permit(actor, studentId, subject);
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await splitQuestions({
+        model: options.model,
+        subject,
+        image,
+        signal: c.req.raw.signal,
+      }),
+    );
+  });
   app.get("/", (c) => {
     const actor = ctx.actor(c),
       studentId = c.req.query("studentId"),
@@ -400,23 +418,27 @@ export function createMistakeRoutes(
     const actor = ctx.actor(c),
       u = upload(c.req.param("id"));
     permit(actor, u.student_id, u.subject);
+    const revision = c.req.query("revision");
+    if (revision !== undefined && (!revision.length || revision.length > 100))
+      throw new AppError(400, "INVALID_REVISION", "来源版本无效");
+    if (revision !== undefined && revision !== u.revision)
+      conflict("上传版本已改变，请重新检查图片和科目");
+    const rows = revision === undefined
+      ? db.prepare("SELECT * FROM learning_mistakes WHERE upload_id=? ORDER BY created_at,rowid").all(u.id)
+      : db.prepare("SELECT m.* FROM learning_mistakes m JOIN learning_source_snapshots s ON s.id=m.source_id WHERE s.upload_id=? AND s.revision=? ORDER BY m.created_at,m.rowid").all(u.id, revision);
     return c.json(
-      (
-        db
-          .prepare(
-            "SELECT * FROM learning_mistakes WHERE upload_id=? ORDER BY created_at,rowid",
-          )
-          .all(u.id) as Row[]
-      )
+      (rows as Row[])
         .filter((r) => visible(actor, r))
         .map(detail),
     );
   });
   app.post("/submit", async (c) => {
     const actor = ctx.actor(c),
-      body = await parseJsonBody(c, z.object({ uploadId: z.string().min(1) })),
+      body = await parseJsonBody(c, z.object({ uploadId: z.string().min(1), revision: z.string().min(1).max(100).optional() })),
       u = upload(body.uploadId);
     permit(actor, u.student_id, u.subject);
+    if (body.revision !== undefined && body.revision !== u.revision)
+      conflict("上传版本已改变，请重新检查图片和科目");
     if (u.classification !== "mistake") conflict("请先将上传分类为错题");
     if (
       !["staged", "processing"].includes(u.status) ||

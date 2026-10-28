@@ -48,6 +48,7 @@ test("model routes share one IP bucket, ignore forged headers, and recover after
   assert.equal(blocked.headers.get("Retry-After"), "60");
   assert.equal((await blocked.json()).error.code, "RATE_LIMITED");
   assert.equal((await request("/mistakes/submit")).status, 429);
+  assert.equal((await request("/mistakes/split")).status, 429);
   assert.equal((await request("/mistakes/item/reanalyze")).status, 429);
   assert.equal((await request("/auth/login")).status, 200);
   assert.equal((await request("/tutoring/chat", "192.0.2.2")).status, 200);
