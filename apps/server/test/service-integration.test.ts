@@ -158,7 +158,8 @@ test("source allowlist matches peer addresses and always allows loopback", () =>
   }
 });
 
-test("allowlisted compatibility app rejects other peers before any model work", async () => {
+test("allowlisted compatibility app rejects other peers before any model work", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
   const llm = model();
   const app = createRuoyuApp({
     model: llm,
@@ -202,6 +203,15 @@ test("allowlisted compatibility app rejects other peers before any model work", 
   );
   // Without a socket peer (no Node server binding) nothing is trusted.
   assert.equal((await app.request("/health")).status, 403);
+  // Repeated rejections from one source are logged once per window.
+  assert.deepEqual(
+    warn.mock.calls.map((call) => String(call.arguments[0]).split(";")[0]),
+    [
+      "Ruoyu compatibility rejected client 192.168.31.99",
+      "Ruoyu compatibility rejected client 10.0.0.1",
+      "Ruoyu compatibility rejected client unknown",
+    ],
+  );
   assert.equal(llm.doStreamCalls.length, 0);
   const allowed = await request("::ffff:192.168.31.20");
   assert.equal(allowed.status, 200);

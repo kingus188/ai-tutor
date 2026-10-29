@@ -112,6 +112,8 @@ Which source address the listener sees depends on the path:
 
 Bind the published port to a private interface when the host has a public one, for example `-p 192.168.31.5:8788:8788`. Plain HTTP is intended for a trusted LAN; use private TLS or a VPN when the BFF traffic crosses an untrusted network. Rate limits count per peer address, so all Ruoyu users share the BFF's per-minute budget: raise `LLM_REQUESTS_PER_MINUTE` accordingly (see [production safeguards](production-safeguards.md)).
 
+**Upgrading from v0.1.6:** the listener used to be fixed to `127.0.0.1`. A deployment that already sets `RUOYU_COMPAT_PORT` without an allowlist now fails at startup with a `RUOYU_COMPAT_ALLOWED_IPS` configuration error. Add the BFF's address to the allowlist, or set `RUOYU_COMPAT_HOST=127.0.0.1` to keep the previous loopback-only behavior.
+
 ### Optional private gateway
 
 A gateway is no longer required, but still works when TLS termination, a separate private interface or central access control is wanted. Set `RUOYU_COMPAT_HOST=127.0.0.1` for a host deployment and proxy from host Nginx to `http://127.0.0.1:8788`. With Docker, a gateway must either share AI Tutor's network namespace or reach a published port as above; a bridge-network container cannot reach the container's loopback listener. Gateway rules: allow only the BFF source, `client_max_body_size 8m`, disable request/response buffering, proxy cache and gzip, use read/send timeouts of at least 175 seconds, preserve `Origin`/`Sec-Fetch-Site` so browser requests remain rejectable, and propagate client disconnects.

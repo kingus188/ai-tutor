@@ -121,7 +121,8 @@ const configSchema = z
       ctx.addIssue({
         code: "custom",
         path: ["RUOYU_COMPAT_ALLOWED_IPS"],
-        message: "兼容接口监听非回环地址时必须配置来源白名单",
+        message:
+          "兼容接口监听非回环地址时必须配置来源白名单；只在本机访问请设 RUOYU_COMPAT_HOST=127.0.0.1",
       });
     }
     if (

@@ -63,7 +63,12 @@ export function createRuoyuApp(deps: RuoyuDeps): Hono {
   return app;
 }
 
+const REJECT_LOG_MS = 60_000;
+const MAX_REJECT_LOG = 1_000;
+
 function allowedClientsOnly(list: BlockList): MiddlewareHandler {
+  // Log each rejected source at most once a minute so a LAN scanner cannot flood the logs.
+  const logged = new Map<string, number>();
   return async (c, next) => {
     const peer =
       c.env?.incoming || c.env?.server?.incoming
@@ -71,9 +76,15 @@ function allowedClientsOnly(list: BlockList): MiddlewareHandler {
         : undefined;
     if (!peer || !isAllowedClient(list, peer)) {
       c.header("Cache-Control", "no-store");
-      console.warn(
-        `Ruoyu compatibility rejected client ${peer ?? "unknown"}; add it to RUOYU_COMPAT_ALLOWED_IPS if it is the BFF`,
-      );
+      const source = peer ?? "unknown";
+      const now = Date.now();
+      if ((logged.get(source) ?? 0) <= now) {
+        if (logged.size >= MAX_REJECT_LOG) logged.clear();
+        logged.set(source, now + REJECT_LOG_MS);
+        console.warn(
+          `Ruoyu compatibility rejected client ${source}; add it to RUOYU_COMPAT_ALLOWED_IPS if it is the BFF`,
+        );
+      }
       throw new AppError(
         403,
         "CLIENT_REJECTED",
