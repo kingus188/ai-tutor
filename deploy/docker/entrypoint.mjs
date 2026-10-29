@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 单容器双进程入口。对外只暴露前端端口（默认 3000），后端只监听容器内回环地址，
+// 单容器双进程入口。对外只暴露前端端口（默认 3000），后端只监听容器内回环地址
+// （可选的 Ruoyu 兼容接口按 RUOYU_COMPAT_HOST/PORT 单独监听，经 --env-file 透传），
 // 前端在编译期已把 /api 转发到 http://127.0.0.1:8787，与这里的默认值对应。
 // 子进程异常退出时 3 秒后自动重启，等价于 systemd 部署里 Restart=always 的行为。
 import { spawn } from "node:child_process";

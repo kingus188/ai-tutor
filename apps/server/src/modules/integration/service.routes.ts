@@ -9,7 +9,7 @@ import type { ProblemService } from "../problem/problem.service";
 import { streamTutoringResponse } from "../tutoring/chat-response";
 import type { TutoringService } from "../tutoring/tutoring.service";
 
-// Mounted only on the dedicated loopback listener, never on the public app.
+// Mounted only on the dedicated compatibility listener, never on the public app.
 export function serviceRoutes(options: {
   problems: ProblemService;
   tutoring: TutoringService;

@@ -8,6 +8,7 @@ import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createLearningContext } from "./modules/learning/learning.context";
+import { createAllowedClients } from "./modules/integration/allowed-clients";
 import { createRuoyuApp } from "./modules/integration/ruoyu.app";
 
 // 先找启动目录下的 .env（部署时是发布包根目录），再找仓库根目录的 .env（开发时，src/ 和 dist/ 都在根目录下三层）。
@@ -77,13 +78,26 @@ const compatServer = config.RUOYU_COMPAT_PORT
             requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
             trustProxy: config.LLM_TRUST_PROXY,
           },
+          ...(config.RUOYU_COMPAT_ALLOWED_IPS.length > 0
+            ? {
+                allowedClients: createAllowedClients(
+                  config.RUOYU_COMPAT_ALLOWED_IPS,
+                ),
+              }
+            : {}),
         }).fetch,
-        hostname: "127.0.0.1",
+        hostname: config.RUOYU_COMPAT_HOST,
         port: config.RUOYU_COMPAT_PORT,
       },
       (info) => {
+        const host = config.RUOYU_COMPAT_HOST.includes(":")
+          ? `[${config.RUOYU_COMPAT_HOST}]`
+          : config.RUOYU_COMPAT_HOST;
+        const allowed = config.RUOYU_COMPAT_ALLOWED_IPS.length
+          ? `allowed clients: loopback, ${config.RUOYU_COMPAT_ALLOWED_IPS.join(", ")}`
+          : "loopback clients only";
         console.log(
-          `Ruoyu compatibility listening on http://127.0.0.1:${info.port} (private backend only)`,
+          `Ruoyu compatibility listening on http://${host}:${info.port} (${allowed})`,
         );
       },
     )
