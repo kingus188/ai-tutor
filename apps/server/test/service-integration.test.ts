@@ -6,6 +6,10 @@ import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { createRuoyuApp } from "../src/modules/integration/ruoyu.app";
+import {
+  createAllowedClients,
+  isAllowedClient,
+} from "../src/modules/integration/allowed-clients";
 import { loadConfig } from "../src/config";
 import { createAuthenticatedApp, AUTH_HEADERS } from "./authenticated-app";
 import { createAuthService } from "../src/modules/auth/auth.service";
@@ -77,7 +81,11 @@ test("Ruoyu listener is disabled by default and invalid/conflicting ports fail s
   };
   assert.equal(loadConfig(base).RUOYU_COMPAT_PORT, 0);
   assert.equal(
-    loadConfig({ ...base, RUOYU_COMPAT_PORT: "8788" }).RUOYU_COMPAT_PORT,
+    loadConfig({
+      ...base,
+      RUOYU_COMPAT_PORT: "8788",
+      RUOYU_COMPAT_ALLOWED_IPS: "192.168.31.20",
+    }).RUOYU_COMPAT_PORT,
     8788,
   );
   for (const port of ["-1", "65536", "1.5", "invalid", "8787"]) {
@@ -86,6 +94,132 @@ test("Ruoyu listener is disabled by default and invalid/conflicting ports fail s
       /RUOYU_COMPAT_PORT/,
     );
   }
+});
+
+test("a published compatibility listener requires a valid source allowlist", () => {
+  const base = {
+    LLM_API_KEY: "synthetic-key",
+    AUTH_JWT_SECRET: "x".repeat(32),
+    RUOYU_COMPAT_PORT: "8788",
+  };
+  // Loopback-only binding needs no allowlist.
+  const loopback = loadConfig({ ...base, RUOYU_COMPAT_HOST: "127.0.0.1" });
+  assert.equal(loopback.RUOYU_COMPAT_HOST, "127.0.0.1");
+  assert.deepEqual(loopback.RUOYU_COMPAT_ALLOWED_IPS, []);
+  // All interfaces by default, so `docker run -p` reaches it directly.
+  const published = loadConfig({
+    ...base,
+    RUOYU_COMPAT_ALLOWED_IPS: " 192.168.31.20, 172.16.0.0/12 ,fd00::/8",
+  });
+  assert.equal(published.RUOYU_COMPAT_HOST, "0.0.0.0");
+  assert.deepEqual(published.RUOYU_COMPAT_ALLOWED_IPS, [
+    "192.168.31.20",
+    "172.16.0.0/12",
+    "fd00::/8",
+  ]);
+  // A disabled listener does not need an allowlist, whatever its host.
+  assert.equal(
+    loadConfig({ ...base, RUOYU_COMPAT_PORT: "0", RUOYU_COMPAT_HOST: "::" })
+      .RUOYU_COMPAT_PORT,
+    0,
+  );
+  for (const env of [
+    {},
+    { RUOYU_COMPAT_HOST: "0.0.0.0" },
+    { RUOYU_COMPAT_HOST: "::" },
+    { RUOYU_COMPAT_HOST: "localhost" },
+    { RUOYU_COMPAT_ALLOWED_IPS: "10.0.0.300" },
+    { RUOYU_COMPAT_ALLOWED_IPS: "10.0.0.0/33" },
+    { RUOYU_COMPAT_ALLOWED_IPS: "bff.lan" },
+  ]) {
+    assert.throws(() => loadConfig({ ...base, ...env }), /RUOYU_COMPAT_/);
+  }
+});
+
+test("source allowlist matches peer addresses and always allows loopback", () => {
+  const list = createAllowedClients([
+    "192.168.31.20",
+    "172.16.0.0/12",
+    "fd00::/8",
+  ]);
+  for (const address of [
+    "192.168.31.20",
+    "::ffff:192.168.31.20",
+    "172.17.0.1",
+    "fd12::1",
+    "127.0.0.1",
+    "::ffff:127.0.0.1",
+    "::1",
+  ]) {
+    assert.equal(isAllowedClient(list, address), true, address);
+  }
+  for (const address of ["192.168.31.21", "10.0.0.1", "fe80::1", "", "x"]) {
+    assert.equal(isAllowedClient(list, address), false, address);
+  }
+});
+
+test("allowlisted compatibility app rejects other peers before any model work", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const llm = model();
+  const app = createRuoyuApp({
+    model: llm,
+    allowedClients: createAllowedClients(["192.168.31.20"]),
+  });
+  const from = (remoteAddress: string) => ({
+    incoming: { socket: { remoteAddress } },
+  });
+  const request = (remoteAddress: string, path = PATH) =>
+    app.request(
+      path,
+      {
+        method: "POST",
+        headers: HEADERS,
+        body: JSON.stringify({ messages: [USER] }),
+      },
+      from(remoteAddress),
+    );
+  const rejected = await request("192.168.31.99");
+  assert.equal(rejected.status, 403);
+  assert.equal((await rejected.json()).error.code, "CLIENT_REJECTED");
+  assert.equal(
+    (await app.request("/health", {}, from("10.0.0.1"))).status,
+    403,
+  );
+  // Forwarding headers cannot impersonate an allowed source.
+  assert.equal(
+    (
+      await app.request(
+        "/health",
+        {
+          headers: {
+            "X-Real-IP": "192.168.31.20",
+            "X-Forwarded-For": "192.168.31.20",
+          },
+        },
+        from("10.0.0.1"),
+      )
+    ).status,
+    403,
+  );
+  // Without a socket peer (no Node server binding) nothing is trusted.
+  assert.equal((await app.request("/health")).status, 403);
+  // Repeated rejections from one source are logged once per window.
+  assert.deepEqual(
+    warn.mock.calls.map((call) => String(call.arguments[0]).split(";")[0]),
+    [
+      "Ruoyu compatibility rejected client 192.168.31.99",
+      "Ruoyu compatibility rejected client 10.0.0.1",
+      "Ruoyu compatibility rejected client unknown",
+    ],
+  );
+  assert.equal(llm.doStreamCalls.length, 0);
+  const allowed = await request("::ffff:192.168.31.20");
+  assert.equal(allowed.status, 200);
+  assert.equal(await allowed.text(), "答案是2");
+  assert.equal(
+    (await app.request("/health", {}, from("127.0.0.1"))).status,
+    200,
+  );
 });
 
 test("unchanged Ruoyu full-history requests stream without credentials or persistence", async () => {

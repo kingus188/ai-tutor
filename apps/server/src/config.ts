@@ -1,5 +1,10 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 import { DEFAULT_NDJSON_FLUSH_MS } from "./infra/llm/ai-sdk";
+import {
+  isAllowedClientEntry,
+  isLoopbackAddress,
+} from "./modules/integration/allowed-clients";
 
 const configSchema = z
   .object({
@@ -51,6 +56,32 @@ const configSchema = z
       .transform((value) => value === "true"),
     // 兼容现有 Ruoyu BFF：独立的本机监听端口，0 表示关闭。
     RUOYU_COMPAT_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+    // 兼容接口监听地址：默认 0.0.0.0，Docker 用 -p 直接发布即可被 BFF 访问；
+    // 非回环地址必须用 RUOYU_COMPAT_ALLOWED_IPS 限定 BFF 的来源，设为 127.0.0.1 则只在本机可达
+    RUOYU_COMPAT_HOST: z
+      .string()
+      .trim()
+      .default("0.0.0.0")
+      .refine((value) => isIP(value) !== 0, "必须是 IP 地址"),
+    // 逗号分隔的 IP 或 CIDR，按 TCP 对端地址校验；本机回环始终放行
+    RUOYU_COMPAT_ALLOWED_IPS: z
+      .string()
+      .default("")
+      .transform((value) =>
+        value
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+      )
+      .superRefine((entries, ctx) => {
+        for (const entry of entries) {
+          if (!isAllowedClientEntry(entry))
+            ctx.addIssue({
+              code: "custom",
+              message: `${entry} 不是合法的 IP 或 CIDR`,
+            });
+        }
+      }),
     AUTH_JWT_SECRET: z.string().min(32, "AUTH_JWT_SECRET 至少需要 32 个字符"),
     AUTH_DATABASE_PATH: z.string().min(1).default("data/auth.sqlite"),
     LEARNING_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
@@ -80,6 +111,18 @@ const configSchema = z
         code: "custom",
         path: ["RUOYU_COMPAT_PORT"],
         message: "兼容端口不能与 PORT 相同",
+      });
+    }
+    if (
+      config.RUOYU_COMPAT_PORT !== 0 &&
+      !isLoopbackAddress(config.RUOYU_COMPAT_HOST) &&
+      config.RUOYU_COMPAT_ALLOWED_IPS.length === 0
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["RUOYU_COMPAT_ALLOWED_IPS"],
+        message:
+          "兼容接口监听非回环地址时必须配置来源白名单；只在本机访问请设 RUOYU_COMPAT_HOST=127.0.0.1",
       });
     }
     if (
