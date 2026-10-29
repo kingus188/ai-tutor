@@ -423,18 +423,29 @@ export function createMistakeRoutes(
       throw new AppError(400, "INVALID_REVISION", "来源版本无效");
     if (revision !== undefined && revision !== u.revision)
       conflict("上传版本已改变，请重新检查图片和科目");
-    const rows = revision === undefined
-      ? db.prepare("SELECT * FROM learning_mistakes WHERE upload_id=? ORDER BY created_at,rowid").all(u.id)
-      : db.prepare("SELECT m.* FROM learning_mistakes m JOIN learning_source_snapshots s ON s.id=m.source_id WHERE s.upload_id=? AND s.revision=? ORDER BY m.created_at,m.rowid").all(u.id, revision);
-    return c.json(
-      (rows as Row[])
-        .filter((r) => visible(actor, r))
-        .map(detail),
-    );
+    const rows =
+      revision === undefined
+        ? db
+            .prepare(
+              "SELECT * FROM learning_mistakes WHERE upload_id=? ORDER BY created_at,rowid",
+            )
+            .all(u.id)
+        : db
+            .prepare(
+              "SELECT m.* FROM learning_mistakes m JOIN learning_source_snapshots s ON s.id=m.source_id WHERE s.upload_id=? AND s.revision=? ORDER BY m.created_at,m.rowid",
+            )
+            .all(u.id, revision);
+    return c.json((rows as Row[]).filter((r) => visible(actor, r)).map(detail));
   });
   app.post("/submit", async (c) => {
     const actor = ctx.actor(c),
-      body = await parseJsonBody(c, z.object({ uploadId: z.string().min(1), revision: z.string().min(1).max(100).optional() })),
+      body = await parseJsonBody(
+        c,
+        z.object({
+          uploadId: z.string().min(1),
+          revision: z.string().min(1).max(100).optional(),
+        }),
+      ),
       u = upload(body.uploadId);
     permit(actor, u.student_id, u.subject);
     if (body.revision !== undefined && body.revision !== u.revision)
