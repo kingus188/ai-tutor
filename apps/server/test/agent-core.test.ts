@@ -20,7 +20,7 @@ test("Agent startup needs model credentials only and rejects public binds", () =
     assert.throws(() => loadConfig({ ...env, HOST: host }), /HOST/);
   for (const port of ["-1", "65536", "1.5", "invalid", "8787"])
     assert.throws(() => loadConfig({ ...env, RUOYU_COMPAT_PORT: port }), /RUOYU_COMPAT_PORT/);
-  assert.equal(loadConfig({ ...env, RUOYU_COMPAT_PORT: "8788" }).RUOYU_COMPAT_PORT, 8788);
+  assert.equal(loadConfig({ ...env, RUOYU_COMPAT_PORT: "8788", RUOYU_COMPAT_HOST: "127.0.0.1" }).RUOYU_COMPAT_PORT, 8788);
   assert.equal(loadConfig({ ...env, LEARNING_DATABASE_PATH: "previous.sqlite" }).AGENT_DATABASE_PATH, "previous.sqlite");
   assert.equal(loadConfig({ ...env, LEARNING_DATABASE_PATH: "previous.sqlite", AGENT_DATABASE_PATH: "agent.sqlite" }).AGENT_DATABASE_PATH, "agent.sqlite");
 });

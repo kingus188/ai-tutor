@@ -16,9 +16,9 @@ npm run package
 
 发布包只包含 `server/index.js`、环境变量模板、systemd 文件及部署说明。运行目录外保管模型密钥和数据库。`deploy/ai-tutor-server.service` 示例使用 `/opt/ai-tutor/.env` 和 `/opt/ai-tutor/data/learning.sqlite`；按实际环境调整运行用户和 Node 路径后再安装。
 
-服务默认 `127.0.0.1:8787`；HOST 只接受 127.0.0.1、::1 或 localhost。Ruoyu BFF 使用现有 `AiTutorService:Url` 指向同网络命名空间的回环地址。既有 `RUOYU_COMPAT_PORT` 可继续开启另一个回环端口，不能等于 PORT。
+主服务默认 `127.0.0.1:8787`；HOST 只接受 127.0.0.1、::1 或 localhost。Ruoyu BFF 使用现有 `AiTutorService:Url` 指向同网络命名空间的回环地址，或开启 `RUOYU_COMPAT_PORT` 供跨主机访问，该端口不能等于 PORT。兼容入口 HOST 默认 0.0.0.0；非回环监听必须配置 `RUOYU_COMPAT_ALLOWED_IPS`，填入实际 BFF 来源 IP/CIDR；本机调用可设 `RUOYU_COMPAT_HOST=127.0.0.1`。兼容入口不开放模型管理接口。
 
-跨主机访问需要受控私有网关，仅允许 BFF 的实际来源地址并禁止其他来源；保留 Origin/Sec-Fetch-Site 头让 Agent 拒绝浏览器请求。关闭响应缓冲、压缩和缓存，允许 8 MiB 请求，读取/发送超时至少覆盖 Ruoyu 的 175 秒间隔预算。不要把私有入口或模型管理接口转发到公网。
+跨主机可直接连接来源受限的兼容入口，不再强制额外网关；跨不可信网络应配合 TLS 和防火墙。若已有代理，白名单必须匹配服务实际看到的 TCP 来源，且代理本身需限制 BFF 来源；保留 Origin/Sec-Fetch-Site 头。关闭响应缓冲、压缩和缓存，允许 8 MiB 请求，读取/发送超时至少覆盖 Ruoyu 的 175 秒间隔预算。不要公开转发主入口的模型管理接口。
 
 ## 从完整应用升级
 

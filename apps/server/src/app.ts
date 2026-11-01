@@ -1,10 +1,12 @@
 import { API_PREFIX } from "@ai-tutor/shared";
 import type { LanguageModel } from "ai";
+import type { BlockList } from "node:net";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
 import { llmRateLimit } from "./http/llm-rate-limit";
 import { AppError, errorBody, handleError } from "./http/errors";
+import { allowedClientsOnly } from "./modules/integration/allowed-clients";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
@@ -17,6 +19,7 @@ import {
 
 export interface AppDeps {
   model: LanguageModel;
+  allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   ndjsonFlushMs?: number;
   modelCatalog?: () => { id: string; label: string }[];
@@ -27,10 +30,12 @@ export interface AppDeps {
   };
 }
 
-// Only mounted on loopback. The caller owns user authentication and history.
+// Loopback or a source-restricted BFF listener; callers own auth and history.
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   app.use(logger());
+  if (deps.allowedClients)
+    app.use("*", allowedClientsOnly(deps.allowedClients));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     if (

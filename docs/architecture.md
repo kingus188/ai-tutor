@@ -9,7 +9,7 @@ Ruoyu / trusted backend
                          -> SQLite model settings, quotas and call metadata
 ```
 
-`apps/server/src/app.ts` 装配私有路由和请求保护；`index.ts` 只打开运行状态库、模型和 HTTP 监听器。`config.ts` 拒绝非回环监听地址。可选 `RUOYU_COMPAT_PORT` 复用同一个应用，不维护另一套业务接口。
+`apps/server/src/app.ts` 装配 Agent 路由和请求保护；`index.ts` 只打开运行状态库、模型和 HTTP 监听器。`config.ts` 拒绝主端口的非回环监听地址。可选 Ruoyu 端口复用相同的推理实现，加入实际 TCP 来源白名单校验，并排除模型管理接口；非回环兼容监听缺少白名单时拒绝启动。
 
 `modules/tutoring` 负责提示词、Pi Harness、流式交付与取消。每个请求通过 `MemoryStorage` 创建独立执行，调用方提交全部历史，不保存对话或检查点。`modules/problem` 提供可选识题和结构化解题，两者与聊天独立。
 

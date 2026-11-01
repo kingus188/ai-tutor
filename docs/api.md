@@ -1,6 +1,8 @@
 # Private Agent API
 
-所有接口仅供受信任后端调用。生产入口固定在回环地址，不提供用户账号、Cookie 或 CSRF 会话。任意带 `Origin` 或 `Sec-Fetch-Site` 的请求返回 403；这一检查不是网络身份认证，不能代替私有网关的来源限制。
+所有接口仅供受信任后端调用。主入口固定在回环地址，不提供用户账号、Cookie 或 CSRF 会话。任意带 `Origin` 或 `Sec-Fetch-Site` 的请求返回 403；这一检查不是网络身份认证。
+
+可选 Ruoyu 入口通过 `RUOYU_COMPAT_PORT` 开启，按 `RUOYU_COMPAT_HOST` 监听，默认 0.0.0.0；非回环监听必须配置 `RUOYU_COMPAT_ALLOWED_IPS`（逗号分隔 IP/CIDR）。只信任 TCP 来源，缺失或不匹配返回 403 `CLIENT_REJECTED`。此入口仅挂载 health、models、recognize、solve 和 chat，不挂载下表 `/api/v1/llm/*` 管理接口。
 
 | Method | Path | Purpose |
 | --- | --- | --- |

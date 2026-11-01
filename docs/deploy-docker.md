@@ -11,6 +11,8 @@ deploy/docker/run.sh ai-tutor:agent
 
 默认 `NETWORK_MODE=host` 适用于 Linux，使 BFF 通过宿主回环地址访问。Docker Desktop 需自行启用并验证 host networking，或使用 `NETWORK_MODE=container:<BFF容器名>` 共享网络命名空间。普通 bridge 网络中的另一个容器或宿主不能直接访问容器的回环地址，仅发布端口也无法解决。
 
-镜像不发布公网 Web 端口，不允许将 HOST 改为 0.0.0.0。跨主机时由共享网络命名空间中的私有网关提供受来源限制的入口，绝不能公开转发。原 `/app/data/auth.sqlite` 和学习业务表保留，不参与 Agent 请求。
+跨主机 Ruoyu 调用可使用 `RUOYU_PORT=8788 deploy/docker/run.sh ai-tutor:agent`。脚本默认改用 bridge 网络，只发布同号兼容端口，并设置 RUOYU_COMPAT_PORT；`.env` 中配置 `RUOYU_COMPAT_HOST=0.0.0.0` 和 `RUOYU_COMPAT_ALLOWED_IPS=<BFF实际来源IP或CIDR>`。缺少白名单会拒绝启动，转发头不能绕过校验，且该端口不提供模型管理能力。
+
+镜像不发布 Web 端口，主入口 HOST 仍不允许 0.0.0.0。原 `/app/data/auth.sqlite` 和学习业务表保留，不参与 Agent 请求。
 
 容器健康检查检查内部 `/health`。`npm run verify:public-api` 验证打包后的 Node 服务，不等同于 Docker 构建、目标机器网络或真实模型验收。

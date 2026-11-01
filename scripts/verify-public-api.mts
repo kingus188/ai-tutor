@@ -58,12 +58,13 @@ try {
   const port = await freePort();
   const compatPort = await freePort();
   const base = `http://127.0.0.1:${port}`;
+  const compatBase = `http://127.0.0.1:${compatPort}`;
   const database = path.join(directory, "agent.sqlite");
   const start = async (legacyPath = false) => {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
-      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: "4", LLM_REQUESTS_PER_MINUTE: "1000" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: "4", LLM_REQUESTS_PER_MINUTE: "1000" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.on("error", (error) => { diagnostics = error.message; });
@@ -85,17 +86,18 @@ try {
     child.kill("SIGTERM");
     try { await exited; } finally { clearTimeout(timer); }
   };
-  const post = (route: string, body: unknown) => fetch(`${base}/api/v1/${route}`, {
+  const post = (route: string, body: unknown, endpoint = base) => fetch(`${endpoint}/api/v1/${route}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
   try {
     await start();
     assert.deepEqual(await (await fetch(`http://127.0.0.1:${compatPort}/health`)).json(), { ok: true });
+    assert.equal((await fetch(`http://127.0.0.1:${compatPort}/api/v1/llm/usage`)).status, 404);
     assert.equal((await fetch(`${base}/api/v1/models`, { headers: { Origin: "https://example.test" } })).status, 403);
     assert.equal((await fetch(`${base}/api/v1/auth/me`)).status, 404);
     assert.deepEqual(await (await post("problems/recognize", { text: "x+1=3" })).json(), { subject: "数学", question: "x+1=3" });
     assert.deepEqual(await (await post("problems/solve", { subject: "数学", question: "x+1=3" })).json(), { answer: "x=2", steps: "两边减1", points: "方程" });
-    const response = await post("tutoring/chat", { messages: [{ role: "user", content: "x+1=3" }], reasoning: true });
+    const response = await post("tutoring/chat", { messages: [{ role: "user", content: "x+1=3" }], reasoning: true }, compatBase);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type")!, /application\/x-ndjson/);
     assert.equal(response.headers.get("x-conversation-id"), null);
@@ -111,7 +113,7 @@ try {
     }
     text += decoder.decode();
     assert.equal(text.trim().split("\n").map((line) => JSON.parse(line).text).join(""), "答案：x=2😀，两边减1。");
-    const cancelled = await post("tutoring/chat", { messages: [{ role: "user", content: "cancel-this-request" }] });
+    const cancelled = await post("tutoring/chat", { messages: [{ role: "user", content: "cancel-this-request" }] }, compatBase);
     const cancelledReader = cancelled.body!.getReader();
     await cancelledReader.read();
     await cancelledReader.cancel();

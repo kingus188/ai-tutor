@@ -7,6 +7,7 @@ import { loadConfig } from "./config";
 import { openAgentDatabase } from "./infra/db/agent.database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
+import { createAllowedClients } from "./modules/integration/allowed-clients";
 
 const envFile = [
   path.resolve(".env"),
@@ -24,7 +25,7 @@ const models = createModels({
   dailyCalls: config.LLM_DAILY_CALL_LIMIT,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
 });
-const app = createApp({
+const dependencies = {
   model: models.model,
   modelCatalog: models.catalog,
   rateLimit: {
@@ -32,18 +33,32 @@ const app = createApp({
     trustProxy: config.LLM_TRUST_PROXY,
   },
   ndjsonFlushMs: config.NDJSON_FLUSH_MS,
+};
+const app = createApp({
+  ...dependencies,
   llmAdmin: {
     log,
     dailyCallLimit: config.LLM_DAILY_CALL_LIMIT,
     models: models.admin,
   },
 });
-const ports = [config.PORT];
-if (config.RUOYU_COMPAT_PORT) ports.push(config.RUOYU_COMPAT_PORT);
-const servers = ports.map((port) =>
-  serve({ fetch: app.fetch, port, hostname: config.HOST }, (info) => {
+const listeners: { app: typeof app; port: number; hostname: string }[] = [
+  { app, port: config.PORT, hostname: config.HOST },
+];
+if (config.RUOYU_COMPAT_PORT)
+  listeners.push({
+    // Remote BFFs get only inference routes, never model-management endpoints.
+    app: createApp({
+      ...dependencies,
+      allowedClients: createAllowedClients(config.RUOYU_COMPAT_ALLOWED_IPS),
+    }),
+    port: config.RUOYU_COMPAT_PORT,
+    hostname: config.RUOYU_COMPAT_HOST,
+  });
+const servers = listeners.map(({ app, port, hostname }) =>
+  serve({ fetch: app.fetch, port, hostname }, (info) => {
     console.log(
-      `Agent API listening on http://${config.HOST}:${info.port} (private backend only)`,
+      `Agent API listening on ${hostname}:${info.port} (private backend only)`,
     );
   }),
 );

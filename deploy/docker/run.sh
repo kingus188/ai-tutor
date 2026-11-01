@@ -5,7 +5,14 @@ cd "$(dirname "$0")/../.."
 IMAGE="${1:-ai-tutor:agent}"
 NAME="${NAME:-ai-tutor}"
 # Linux host networking, or container:<BFF name> to share its network namespace.
-NETWORK_MODE="${NETWORK_MODE:-host}"
+RUOYU_PORT="${RUOYU_PORT:-}"
+RUOYU_ARGS=()
+if [ -n "$RUOYU_PORT" ]; then
+  NETWORK_MODE="${NETWORK_MODE:-bridge}"
+  RUOYU_ARGS=(-p "${RUOYU_PORT}:${RUOYU_PORT}" -e "RUOYU_COMPAT_PORT=${RUOYU_PORT}")
+else
+  NETWORK_MODE="${NETWORK_MODE:-host}"
+fi
 # Retain an explicitly configured former volume name during upgrades.
 DATA_VOLUME="${DATA_VOLUME:-${AUTH_VOLUME:-${NAME}-data}}"
 
@@ -16,6 +23,7 @@ fi
 
 docker run -d --name "$NAME" --restart unless-stopped \
   --network "$NETWORK_MODE" \
+  ${RUOYU_ARGS[@]+"${RUOYU_ARGS[@]}"} \
   --env-file .env \
   -v "${DATA_VOLUME}:/app/data" \
   -e AGENT_DATABASE_PATH=/app/data/learning.sqlite \

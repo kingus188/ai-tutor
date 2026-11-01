@@ -15,11 +15,11 @@ cp .env.example .env
 npm run dev
 ```
 
-默认监听 `127.0.0.1:8787`，`HOST` 只接受回环地址。无用户登录的 Agent API 仅供受信任后端调用，拒绝包含 `Origin` 或 `Sec-Fetch-Site` 的请求。跨主机时使用仅允许调用方来源的私有网关；不能转发到公网。
+主入口默认监听 `127.0.0.1:8787`，`HOST` 只接受回环地址。无用户登录的 Agent API 仅供受信任后端调用，拒绝包含 `Origin` 或 `Sec-Fetch-Site` 的请求。跨主机可使用来源受限的 Ruoyu 入口，不能无保护地转发到公网。
 
 ## Ruoyu 接入
 
-Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` / `AI_TUTOR_URL` 指向本服务的私有地址，不追加 `/api/v1`。已有 `RUOYU_COMPAT_PORT` 可继续配置一个额外回环端口；主端口和兼容端口现在提供相同的 Agent API。
+Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` / `AI_TUTOR_URL` 指向本服务的受限地址，不追加 `/api/v1`。`RUOYU_COMPAT_PORT` 可配置额外的 BFF 入口：`RUOYU_COMPAT_HOST` 默认 0.0.0.0，启用非回环监听时必须用 `RUOYU_COMPAT_ALLOWED_IPS` 指定调用方 IP 或 CIDR；本机调用可设 `RUOYU_COMPAT_HOST=127.0.0.1`。白名单按实际 TCP 来源校验，不信任转发头。此入口仅提供推理、模型列表和健康检查，不提供模型管理接口。
 
 每次聊天提交完整 `messages`（含历史原图），不使用 `conversationId`。不保存题目、图片、答案或推理内容。Pi Harness 仅维护当前请求的内存执行状态；服务重启不恢复已中断的请求。
 
