@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { API_PREFIX } from "@ai-tutor/shared";
 import { imageDataUrlSchema } from "@ai-tutor/shared/schemas";
 import { MockLanguageModelV4 } from "ai/test";
-import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
+import { createApp, JSON_HEADERS } from "./test-app";
 
 const INTERNAL_MARKER = "synthetic-internal-marker";
 const IMAGE = "data:image/png;base64,QUJD";
@@ -36,7 +36,7 @@ function setup(generate: (call: GenerateCall) => Promise<string> = async () => O
   });
   const app = createApp({ model });
   const rawPost = (path: Path, body: BodyInit, init: RequestInit = {}) => {
-    const headers = new Headers(AUTH_HEADERS);
+    const headers = new Headers(JSON_HEADERS);
     new Headers(init.headers).forEach((value, name) => headers.set(name, value));
     return app.request(`${API_PREFIX}${path}`, {
       method: "POST",
@@ -226,7 +226,7 @@ test("8 MiB body limit is inclusive for known-length and streamed JSON on both e
             response = await rawPost(path, stream, init);
           } else {
             response = await rawPost(path, body, {
-              headers: { ...AUTH_HEADERS, "Content-Length": String(Buffer.byteLength(body)) },
+              headers: { ...JSON_HEADERS, "Content-Length": String(Buffer.byteLength(body)) },
             });
           }
           if (extra) {

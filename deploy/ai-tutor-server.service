@@ -1,6 +1,6 @@
 # 后端服务。复制到 /etc/systemd/system/ 后：systemctl enable --now ai-tutor-server
 [Unit]
-Description=AI 学习辅导 - 后端
+Description=AI Tutor Agent API (private)
 After=network-online.target
 Wants=network-online.target
 
@@ -10,7 +10,7 @@ User=aitutor
 WorkingDirectory=/opt/ai-tutor/current
 # 配置放在版本目录之外，升级时不会被覆盖
 EnvironmentFile=/opt/ai-tutor/.env
-Environment=AUTH_DATABASE_PATH=/opt/ai-tutor/data/auth.sqlite
+# Keep the legacy fallback so existing EnvironmentFile paths still take priority.
 Environment=LEARNING_DATABASE_PATH=/opt/ai-tutor/data/learning.sqlite
 # node 路径以服务器上 `which node` 的结果为准
 ExecStart=/usr/bin/node server/index.js

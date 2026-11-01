@@ -39,8 +39,7 @@ const saveSettings = z
   })
   .strict();
 
-// 挂在 adminRoutes 下，由它负责登录、管理员和 CSRF 校验。
-// 运行数据只读；模型配置只改启用、优先级和超时，模型本身和 Key 仍来自环境变量。
+// Mounted only on the private Agent API; model keys stay in environment variables.
 export function llmAdminRoutes(options: {
   log: CallLog;
   dailyCallLimit: number;

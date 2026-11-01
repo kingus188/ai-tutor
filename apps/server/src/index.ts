@@ -1,106 +1,63 @@
-import { serve } from "@hono/node-server";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { loadConfig } from "./config";
+import { openAgentDatabase } from "./infra/db/agent.database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
-import { createAuthService } from "./modules/auth/auth.service";
-import { createLearningContext } from "./modules/learning/learning.context";
-import { createRuoyuApp } from "./modules/integration/ruoyu.app";
 
-// 先找启动目录下的 .env（部署时是发布包根目录），再找仓库根目录的 .env（开发时，src/ 和 dist/ 都在根目录下三层）。
-// 已经存在的环境变量不会被 .env 覆盖，所以也可以直接用 systemd 等注入
-const ENV_FILES = [
+const envFile = [
   path.resolve(".env"),
   fileURLToPath(new URL("../../../.env", import.meta.url)),
-];
-const envFile = ENV_FILES.find((file) => existsSync(file));
+].find((file) => existsSync(file));
 if (envFile) process.loadEnvFile(envFile);
 
 const config = loadConfig();
-const auth = createAuthService({
-  databasePath: config.AUTH_DATABASE_PATH,
-  jwtSecret: config.AUTH_JWT_SECRET,
-  adminUsername: config.AUTH_ADMIN_USERNAME,
-  adminPassword: config.AUTH_ADMIN_PASSWORD,
-});
-const learning = createLearningContext({
-  databasePath: config.LEARNING_DATABASE_PATH,
-  auth,
-});
-
-const callLog = createCallLog({ db: learning.db });
+const db = openAgentDatabase(config.AGENT_DATABASE_PATH);
+const log = createCallLog({ db });
 const models = createModels({
   profiles: config.LLM_MODEL_PROFILES,
-  db: learning.db,
-  log: callLog,
+  db,
+  log,
   dailyCalls: config.LLM_DAILY_CALL_LIMIT,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
 });
-
 const app = createApp({
-  auth,
-  learning,
-  lexarborBaseUrl: config.LEXARBOR_BASE_URL,
-  cookieSecure: config.AUTH_COOKIE_SECURE,
+  model: models.model,
+  modelCatalog: models.catalog,
   rateLimit: {
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,
   },
   ndjsonFlushMs: config.NDJSON_FLUSH_MS,
   llmAdmin: {
-    log: callLog,
+    log,
     dailyCallLimit: config.LLM_DAILY_CALL_LIMIT,
     models: models.admin,
   },
-  model: models.model,
-  modelCatalog: models.catalog,
 });
-
-const server = serve(
-  { fetch: app.fetch, port: config.PORT, hostname: config.HOST },
-  (info) => {
-    console.log(`server listening on http://${config.HOST}:${info.port}`);
-  },
+const ports = [config.PORT];
+if (config.RUOYU_COMPAT_PORT) ports.push(config.RUOYU_COMPAT_PORT);
+const servers = ports.map((port) =>
+  serve({ fetch: app.fetch, port, hostname: config.HOST }, (info) => {
+    console.log(
+      `Agent API listening on http://${config.HOST}:${info.port} (private backend only)`,
+    );
+  }),
 );
 
-const compatServer = config.RUOYU_COMPAT_PORT
-  ? serve(
-      {
-        fetch: createRuoyuApp({
-          model: models.model,
-          modelCatalog: models.catalog,
-          ndjsonFlushMs: config.NDJSON_FLUSH_MS,
-          rateLimit: {
-            requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
-            trustProxy: config.LLM_TRUST_PROXY,
-          },
-        }).fetch,
-        hostname: "127.0.0.1",
-        port: config.RUOYU_COMPAT_PORT,
-      },
-      (info) => {
-        console.log(
-          `Ruoyu compatibility listening on http://127.0.0.1:${info.port} (private backend only)`,
-        );
-      },
-    )
-  : undefined;
-
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => {
-    const servers = compatServer ? [server, compatServer] : [server];
-    let pending = servers.length;
-    for (const listener of servers) {
-      listener.close(() => {
-        if (--pending !== 0) return;
-        learning.db.close();
-        auth.close();
-        process.exit(0);
+let closing = false;
+for (const signal of ["SIGINT", "SIGTERM"] as const)
+  process.on(signal, () => {
+    if (closing) return;
+    closing = true;
+    let remaining = servers.length;
+    for (const server of servers) {
+      server.close(() => {
+        if (--remaining === 0) db.close();
       });
-      if ("closeAllConnections" in listener) listener.closeAllConnections();
+      if ("closeAllConnections" in server) server.closeAllConnections();
     }
   });
-}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
+import { createApp, JSON_HEADERS } from "./test-app";
 import { loadConfig } from "../src/config";
 import { coalescePieces, type StreamPiece } from "../src/infra/llm/ai-sdk";
 
@@ -181,7 +181,7 @@ function chatApp(deltas: string[], ndjsonFlushMs?: number) {
   ] as never }) }) });
   const app = createApp({ model, ndjsonFlushMs });
   return () => app.request("/api/v1/tutoring/chat", {
-    method: "POST", headers: AUTH_HEADERS,
+    method: "POST", headers: JSON_HEADERS,
     body: JSON.stringify({ messages: [{ role: "user", content: "开始" }], reasoning: true }),
   });
 }
@@ -200,7 +200,7 @@ test("reasoning chat merges tiny provider deltas into fewer NDJSON events", asyn
 });
 
 test("NDJSON_FLUSH_MS defaults to 50 and accepts 0", () => {
-  const base = { AUTH_JWT_SECRET: "x".repeat(32), LLM_API_KEY: "k" };
+  const base = { LLM_API_KEY: "k" };
   assert.equal(loadConfig(base).NDJSON_FLUSH_MS, 50);
   assert.equal(loadConfig({ ...base, NDJSON_FLUSH_MS: "0" }).NDJSON_FLUSH_MS, 0);
   assert.throws(() => loadConfig({ ...base, NDJSON_FLUSH_MS: "-1" }), /NDJSON_FLUSH_MS/);

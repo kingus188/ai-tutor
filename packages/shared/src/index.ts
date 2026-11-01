@@ -3,11 +3,4 @@
 export * from "./constants";
 export type * from "./types";
 export type { ChatMessage, RecognizeProblemRequest, SolveProblemRequest, TutoringChatRequest } from "./schemas";
-export type * from "./auth";
-export type * from "./uploads";
-export type * from "./learning";
-export { LEARNING_SUBJECTS } from "./learning";
-export type * from "./mistakes";
-export type * from "./homework";
-export type * from "./vocabulary";
 export type * from "./llm-admin";

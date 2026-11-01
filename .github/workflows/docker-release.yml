@@ -23,13 +23,15 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.13.0
+          node-version: 22.19.0
           cache: npm
 
       - run: npm ci
       - run: npm test
       - run: npm run typecheck
       - run: npm run format:check
+      - run: npm run build
+      - run: npm run verify:public-api
 
       - uses: docker/setup-buildx-action@v3
 

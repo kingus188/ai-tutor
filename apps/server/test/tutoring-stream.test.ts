@@ -7,10 +7,9 @@ import { API_PREFIX } from "@ai-tutor/shared";
 import type { TextStreamPart, ToolSet } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
-import { createAuthenticatedApp as createApp, AUTH_HEADERS, testAuth } from "./authenticated-app";
+import { createApp, JSON_HEADERS } from "./test-app";
 import { handleError } from "../src/http/errors";
 import { startPieceStream } from "../src/infra/llm/ai-sdk";
-import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
 
 const PATH = `${API_PREFIX}/tutoring/chat`;
@@ -103,7 +102,7 @@ function setup(options: { reasoning?: boolean } = {}) {
   const app = createApp({ model });
   const body = { messages: [{ role: "user", content: "开始" }], ...options };
   const post = (signal?: AbortSignal) => app.request(PATH, {
-    method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body), signal,
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body), signal,
   });
   const nextCall = () => {
     const gate = deferred<(typeof calls)[number]>();
@@ -333,7 +332,7 @@ test("actual Node HTTP disconnect aborts the model before and during output", as
     assert.ok(address && typeof address !== "string");
     const firstData = deferred();
     const started = s.nextCall();
-    const req = httpRequest({ hostname: "127.0.0.1", port: address.port, path: PATH, method: "POST", headers: AUTH_HEADERS }, (res) => {
+    const req = httpRequest({ hostname: "127.0.0.1", port: address.port, path: PATH, method: "POST", headers: JSON_HEADERS }, (res) => {
       res.on("data", () => firstData.resolve());
       res.on("error", () => {});
     });
@@ -437,9 +436,9 @@ test("route removes its listeners on completion, failure and cancellation", asyn
         if (end === "cancel-handoff") controller.abort();
         return chunks;
       },
-    }, { auth: testAuth, conversations: new ConversationRepository(testAuth.database) }));
+    }));
     app.onError(handleError);
-    const res = await bounded(app.request("/chat", { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }), signal: controller.signal }));
+    const res = await bounded(app.request("/chat", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }), signal: controller.signal }));
     assert.equal(res.status, end === "cancel-handoff" ? 400 : end === "fail-before" ? 500 : 200);
     if (res.status === 200) {
       const reader = res.body!.getReader();
@@ -471,7 +470,7 @@ test("invalid history and unsupported system roles are rejected before the model
     { messages: [] },
     { ...s.body, messages: [{ role: "system", content: "synthetic" }] },
   ]) {
-    const res = await s.app.request(PATH, { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify(body) });
+    const res = await s.app.request(PATH, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error.code, "INVALID_REQUEST");
   }

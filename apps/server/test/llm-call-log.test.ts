@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { APICallError, generateText, streamText, wrapLanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { Hono } from "hono";
-import { createAuthenticatedApp as createApp, AUTH_HEADERS } from "./authenticated-app";
-import { handleError } from "../src/http/errors";
+import { createApp, JSON_HEADERS } from "./test-app";
 import { callLabel, callLogMiddleware, CALL_LOG_RETENTION_DAYS, createCallLog, type CallLogEntry } from "../src/infra/llm/call-log";
-import { adminRoutes, authRoutes } from "../src/modules/auth/auth.routes";
-import { createAuthService } from "../src/modules/auth/auth.service";
-import { llmAdminRoutes } from "../src/modules/llm-admin/llm-admin.routes";
 
 const usage = (input: number, output: number) => ({
   inputTokens: { total: input, noCache: input, cacheRead: undefined, cacheWrite: undefined },
@@ -179,32 +171,23 @@ test("tutoring chat through the app is labelled as chat", async () => {
     [5, { type: "text-start", id: "t" }], [5, { type: "text-delta", id: "t", delta: "答" }], [5, { type: "finish", finishReason, usage: usage(3, 1) }],
   ]) }) });
   const app = createApp({ model: f.instrument(model) });
-  const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: AUTH_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: SECRET }] }) });
+  const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: SECRET }] }) });
   assert.equal(await response.text(), "答");
   assert.deepEqual(f.rows().map((row) => [row.operation, row.status, row.first_output_ms]), [["chat", "ok", 10]]);
   assert.doesNotMatch(JSON.stringify(f.rows()), /secret-canary/);
 });
 
-test("usage endpoint requires an administrator and validates the time range", async () => {
+test("private usage endpoint validates the time range and rejects browser requests", async () => {
   const f = fixture();
-  const dir = mkdtempSync(join(tmpdir(), "ai-tutor-llm-admin-"));
-  const PASSWORD = "Initial-Password42!";
-  const auth = createAuthService({ databasePath: join(dir, "auth.sqlite"), jwtSecret: "test-secret-which-is-at-least-32-characters", adminUsername: "admin", adminPassword: PASSWORD });
   try {
-    const app = new Hono().onError(handleError);
-    app.route("/auth", authRoutes(auth, { cookieSecure: false }));
-    app.route("/admin", adminRoutes(auth, { routes: { "/llm": llmAdminRoutes({ log: f.log, dailyCallLimit: 1000 }) } }));
-    const request = (path: string, method = "GET", body?: unknown, cookie?: string) => app.request(path, { method, headers: { ...AUTH_HEADERS, "X-Requested-With": "ai-tutor", ...(cookie ? { Cookie: cookie } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    const login = async (username: string) => (await request("/auth/login", "POST", { username, password: PASSWORD })).headers.get("set-cookie")!.split(";")[0]!;
-    assert.equal((await request("/admin/llm/usage")).status, 401);
-    await request("/auth/register", "POST", { username: "learner", displayName: "Learner", password: PASSWORD });
-    assert.equal((await request("/admin/llm/usage", "GET", undefined, await login("learner"))).status, 403);
-    const admin = await login("admin");
+    const app = createApp({ model: new MockLanguageModelV4(), llmAdmin: { log: f.log, dailyCallLimit: 1000 } });
+    const request = (path: string) => app.request(`/api/v1/llm${path}`);
+    assert.equal((await app.request("/api/v1/llm/usage", { headers: { Origin: "https://example.test" } })).status, 403);
     f.log.record({ at: Date.now(), operation: "chat", modelId: "qwen", model: "m", mode: "stream", status: "ok", error: "", attempt: 1, firstOutputMs: 3, durationMs: 9, inputTokens: 1, outputTokens: 2 });
-    const ok = await request("/admin/llm/usage?hours=168", "GET", undefined, admin);
+    const ok = await request("/usage?hours=168");
     assert.equal(ok.status, 200); assert.equal(ok.headers.get("cache-control"), "no-store");
     const body = await ok.json();
     assert.equal(body.hours, 168); assert.equal(body.models[0].calls, 1);
-    for (const hours of ["0", "721", "abc"]) assert.equal((await request(`/admin/llm/usage?hours=${hours}`, "GET", undefined, admin)).status, 400);
-  } finally { auth.close(); rmSync(dir, { recursive: true, force: true }); }
+    for (const hours of ["0", "721", "abc"]) assert.equal((await request(`/usage?hours=${hours}`)).status, 400);
+  } finally { f.db.close(); }
 });

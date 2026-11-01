@@ -4,15 +4,10 @@ import {
 } from "@ai-tutor/shared/schemas";
 import { Hono } from "hono";
 import { parseJsonBody } from "../../http/errors";
-import { authenticatedRouter } from "../auth/auth.routes";
-import type { AuthService } from "../auth/auth.service";
 import type { ProblemService } from "./problem.service";
 
-export function problemRoutes(
-  problems: ProblemService,
-  auth?: AuthService,
-): Hono {
-  return authenticatedRouter(auth)
+export function problemRoutes(problems: ProblemService): Hono {
+  return new Hono()
     .post("/recognize", async (c) => {
       const { image, text, model } = await parseJsonBody(
         c,

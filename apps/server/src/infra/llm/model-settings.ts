@@ -9,7 +9,7 @@ import { AppError } from "../../http/errors";
 
 export const DEFAULT_FALLBACK_AFTER_SECONDS = 60;
 // 要给备用模型留出出字时间：调用方的首字等待常见为 110 秒（如 Ruoyu.study），
-// Next 代理为 180 秒
+// Keep the first-output wait below the caller's 110-second default budget.
 export const MAX_FALLBACK_AFTER_SECONDS = 90;
 
 export interface ModelSettingsStore {

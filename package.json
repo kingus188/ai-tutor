@@ -9,9 +9,9 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "npm run dev -w @ai-tutor/server & npm run dev -w @ai-tutor/web & wait",
+    "dev": "npm run dev -w @ai-tutor/server",
     "build": "npm run build --workspaces --if-present",
-    "test": "node --test examples/tutoring-client.test.mjs && npm test --workspaces --if-present",
+    "test": "npm test --workspaces --if-present",
     "format:server": "prettier --write apps/server/src",
     "format:check": "prettier --check apps/server/src",
     "verify:public-api": "tsx scripts/verify-public-api.mts",

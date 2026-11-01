@@ -3,9 +3,9 @@ import { DEFAULT_NDJSON_FLUSH_MS } from "./infra/llm/ai-sdk";
 
 const configSchema = z
   .object({
-    PORT: z.coerce.number().int().positive().default(8787),
-    // 默认只监听本机：浏览器经 Next 或 Nginx 转发访问后端，不直接暴露到外网
-    HOST: z.string().default("127.0.0.1"),
+    PORT: z.coerce.number().int().positive().max(65535).default(8787),
+    // No account login: all listeners must stay behind a trusted backend.
+    HOST: z.enum(["127.0.0.1", "::1", "localhost"]).default("127.0.0.1"),
     // 只配一个模型时必填；配置 LLM_MODELS 后由各模型的 apiKeyEnv 指定
     LLM_API_KEY: z.preprocess(
       (value) => (value === "" ? undefined : value),
@@ -51,25 +51,8 @@ const configSchema = z
       .transform((value) => value === "true"),
     // 兼容现有 Ruoyu BFF：独立的本机监听端口，0 表示关闭。
     RUOYU_COMPAT_PORT: z.coerce.number().int().min(0).max(65535).default(0),
-    AUTH_JWT_SECRET: z.string().min(32, "AUTH_JWT_SECRET 至少需要 32 个字符"),
-    AUTH_DATABASE_PATH: z.string().min(1).default("data/auth.sqlite"),
-    LEARNING_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
-    LEXARBOR_BASE_URL: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.url().optional(),
-    ),
-    AUTH_ADMIN_USERNAME: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().trim().min(1).optional(),
-    ),
-    AUTH_ADMIN_PASSWORD: z.preprocess(
-      (value) => (value === "" ? undefined : value),
-      z.string().min(1).optional(),
-    ),
-    AUTH_COOKIE_SECURE: z
-      .enum(["true", "false"])
-      .default("false")
-      .transform((value) => value === "true"),
+    // Keep the former file location so existing quotas and model order survive.
+    AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })
   .superRefine((config, ctx) => {
     if (
@@ -80,16 +63,6 @@ const configSchema = z
         code: "custom",
         path: ["RUOYU_COMPAT_PORT"],
         message: "兼容端口不能与 PORT 相同",
-      });
-    }
-    if (
-      Boolean(config.AUTH_ADMIN_USERNAME) !==
-      Boolean(config.AUTH_ADMIN_PASSWORD)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["AUTH_ADMIN_USERNAME"],
-        message: "AUTH_ADMIN_USERNAME 和 AUTH_ADMIN_PASSWORD 必须同时配置",
       });
     }
   });
@@ -192,7 +165,11 @@ function modelProfiles(
 
 // 启动时校验，配置缺失直接退出，而不是等到第一次请求才报错
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const result = configSchema.safeParse(env);
+  const result = configSchema.safeParse({
+    ...env,
+    // Preserve deployed model state when upgrading from the learning app.
+    AGENT_DATABASE_PATH: env.AGENT_DATABASE_PATH ?? env.LEARNING_DATABASE_PATH,
+  });
   if (!result.success) {
     const details = result.error.issues
       .map((i) => `${i.path.join(".")}: ${i.message}`)
