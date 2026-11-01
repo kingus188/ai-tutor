@@ -7,6 +7,7 @@ import { loadConfig } from "./config";
 import { openAgentDatabase } from "./infra/db/agent.database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
+import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createAllowedClients } from "./modules/integration/allowed-clients";
 
 const envFile = [
@@ -26,6 +27,7 @@ const models = createModels({
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
 });
 const dependencies = {
+  conversations: new ConversationRepository(db),
   model: models.model,
   modelCatalog: models.catalog,
   rateLimit: {
@@ -47,7 +49,7 @@ const listeners: { app: typeof app; port: number; hostname: string }[] = [
 ];
 if (config.RUOYU_COMPAT_PORT)
   listeners.push({
-    // Remote BFFs get only inference routes, never model-management endpoints.
+    // Remote BFFs get Agent routes, never model-management endpoints.
     app: createApp({
       ...dependencies,
       allowedClients: createAllowedClients(config.RUOYU_COMPAT_ALLOWED_IPS),

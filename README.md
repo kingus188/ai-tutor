@@ -1,8 +1,8 @@
 # AI Tutor Agent API
 
-专注 Agent 执行的私有后端：接收文字、图片和完整对话，使用 Pi Harness 调用模型并流式返回答案。Ruoyu.Study 或其他受信任调用方负责用户认证、界面、业务数据与历史记录。
+专注 Agent 执行的私有后端：接收文字、图片和对话，使用 Pi Harness 调用模型并流式返回答案，支持会话保存和恢复。Ruoyu.Study 或其他受信任调用方负责用户认证、界面和业务数据。
 
-保留聊天、题目识别、结构化解题、多模型选择与自动切换、调用限额、运行统计、取消与资源释放。不再提供独立网页、账号体系、学习业务或服务端历史对话。
+保留聊天、会话历史与执行检查点、题目识别、结构化解题、多模型选择与自动切换、调用限额、运行统计、取消与资源释放。不再提供独立网页、账号体系或学习业务。
 
 ## 本地运行
 
@@ -19,13 +19,19 @@ npm run dev
 
 ## Ruoyu 接入
 
-Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` / `AI_TUTOR_URL` 指向本服务的受限地址，不追加 `/api/v1`。`RUOYU_COMPAT_PORT` 可配置额外的 BFF 入口：`RUOYU_COMPAT_HOST` 默认 0.0.0.0，启用非回环监听时必须用 `RUOYU_COMPAT_ALLOWED_IPS` 指定调用方 IP 或 CIDR；本机调用可设 `RUOYU_COMPAT_HOST=127.0.0.1`。白名单按实际 TCP 来源校验，不信任转发头。此入口仅提供推理、模型列表和健康检查，不提供模型管理接口。
+Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` / `AI_TUTOR_URL` 指向本服务的受限地址，不追加 `/api/v1`。`RUOYU_COMPAT_PORT` 可配置额外的 BFF 入口：`RUOYU_COMPAT_HOST` 默认 0.0.0.0，启用非回环监听时必须用 `RUOYU_COMPAT_ALLOWED_IPS` 指定调用方 IP 或 CIDR；本机调用可设 `RUOYU_COMPAT_HOST=127.0.0.1`。白名单按实际 TCP 来源校验，不信任转发头。此入口提供推理、归属隔离的会话、模型列表和健康检查，不提供模型管理接口。
 
-每次聊天提交完整 `messages`（含历史原图），不使用 `conversationId`。不保存题目、图片、答案或推理内容。Pi Harness 仅维护当前请求的内存执行状态；服务重启不恢复已中断的请求。
+未携带会话归属标识的旧请求仍提交完整 `messages`（含历史原图），保持无状态。现有 Ruoyu BFF 无需修改即可继续调用。
+
+## 会话保存
+
+受信任后端通过 `X-Agent-Owner` 传入会话归属标识（去首尾空白后 1–128 字符），服务不自行管理账号。首轮调用原聊天接口时携带该头，响应返回 `X-Conversation-Id`；完成后题目、原图和答案保存到 SQLite。续聊携带相同归属头、`conversationId` 和本轮用户消息，由服务读取历史。`GET /api/v1/tutoring/conversations` 列出该归属的完整会话，`GET /api/v1/tutoring/conversations/:id` 读取详情；跨归属访问返回 404。
+
+归属标识应由后端根据已认证的用户或租户生成，不能直接信任浏览器传入的值。取消、模型失败和保存失败的回合不会进入完整历史；推理过程只转发，不持久化。Pi 检查点保存在同一数据库，重启后可读取历史；崩溃中断的执行可用原会话 ID 和原输入重试恢复，具体边界见 [API](docs/api.md#saved-sessions)。
 
 ## 运行状态与升级
 
-`AGENT_DATABASE_PATH` 只用于模型顺序、额度和调用元数据。默认沿用 `data/learning.sqlite`，并接受旧 `LEARNING_DATABASE_PATH` 作为升级回退，以保留既有模型设置和每日额度。旧账号、学习和对话数据不迁移、不删除，也不再提供访问接口。更换数据库路径会使用新的运行状态。
+`AGENT_DATABASE_PATH` 用于模型运行状态和新 Agent 会话。默认沿用 `data/learning.sqlite`，并接受旧 `LEARNING_DATABASE_PATH` 作为升级回退，以保留既有模型设置和每日额度。新会话使用独立 `agent_*` 表，不依赖账号表。旧账号、学习数据和旧账号库内的对话不自动迁移、不删除；旧用户与新归属标识之间的映射需要另行确认。更换数据库路径会使用新的运行状态和会话库。
 
 这是后端服务化变更：旧网页和账号/学习接口已移除。升级时停止旧 Web 服务及公网代理，配置私有连通性，保留原持久卷。代码修改不代表服务器已升级。
 

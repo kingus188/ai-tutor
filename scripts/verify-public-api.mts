@@ -64,7 +64,7 @@ try {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
-      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: "4", LLM_REQUESTS_PER_MINUTE: "1000" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: "6", LLM_REQUESTS_PER_MINUTE: "1000" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.on("error", (error) => { diagnostics = error.message; });
@@ -86,8 +86,8 @@ try {
     child.kill("SIGTERM");
     try { await exited; } finally { clearTimeout(timer); }
   };
-  const post = (route: string, body: unknown, endpoint = base) => fetch(`${endpoint}/api/v1/${route}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
+  const post = (route: string, body: unknown, endpoint = base, owner?: string) => fetch(`${endpoint}/api/v1/${route}`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...(owner ? { "X-Agent-Owner": owner } : {}) }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
   try {
     await start();
@@ -113,6 +113,15 @@ try {
     }
     text += decoder.decode();
     assert.equal(text.trim().split("\n").map((line) => JSON.parse(line).text).join(""), "答案：x=2😀，两边减1。");
+    const saved = await post("tutoring/chat", { messages: [{ role: "user", content: "saved-question", image: "data:image/png;base64,QUJD" }] }, compatBase, "saved-owner");
+    assert.equal(saved.status, 200);
+    const conversationId = saved.headers.get("X-Conversation-Id");
+    assert.ok(conversationId);
+    await saved.text();
+    const followed = await post("tutoring/chat", { conversationId, messages: [{ role: "user", content: "saved-followup" }] }, compatBase, "saved-owner");
+    assert.equal(followed.status, 200);
+    await followed.text();
+    assert.equal((await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "other-owner" } })).status, 404);
     const cancelled = await post("tutoring/chat", { messages: [{ role: "user", content: "cancel-this-request" }] }, compatBase);
     const cancelledReader = cancelled.body!.getReader();
     await cancelledReader.read();
@@ -120,17 +129,21 @@ try {
     for (let attempt = 0; attempt < 100 && !cancellations; attempt++) await delay(20);
     assert.equal(cancellations, 1);
     assert.equal((await post("problems/recognize", { text: "quota" })).status, 429);
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
     await stop();
     await start(true);
     assert.equal((await post("problems/recognize", { text: "still-exhausted" })).status, 429);
-    assert.equal(calls, 4);
+    assert.equal(calls, 6);
+    const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
+    assert.equal(restored.messages.length, 4);
+    assert.equal(restored.messages[0].image, "data:image/png;base64,QUJD");
     const db = new DatabaseSync(database);
     try {
       const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => String(row.name));
-      assert.ok(names.every((name) => name.startsWith("llm_") || name.startsWith("sqlite_")));
+      assert.ok(names.every((name) => name.startsWith("llm_") || name.startsWith("agent_") || name.startsWith("sqlite_")));
+      assert.equal(db.prepare("SELECT count(*) AS n FROM agent_conversations").get()!.n, 1);
     } finally { db.close(); }
-    console.log("PASS: built Agent API, Ruoyu port, JSON/NDJSON, incremental Unicode output, cancellation, persistent quotas and model-only storage");
+    console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, persistent quotas, saved sessions/images after restart and owner isolation");
   } finally { await stop(); }
 } finally {
   continueReply();

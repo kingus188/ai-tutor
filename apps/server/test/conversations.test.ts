@@ -1,0 +1,233 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { MockLanguageModelV4 } from "ai/test";
+import type { TutoringChatRequest } from "@ai-tutor/shared";
+import { createApp } from "../src/app";
+import { openAgentDatabase } from "../src/infra/db/agent.database";
+import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
+
+const PATH = "/api/v1/tutoring";
+const IMAGE = "data:image/png;base64,QUJD";
+const USER = { role: "user", content: "原题", image: IMAGE } as const;
+const THINKING = "private-reasoning-must-not-persist";
+const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
+
+function fixture(t: TestContext, path = ":memory:") {
+  const db = openAgentDatabase(path);
+  const repository = new ConversationRepository(db);
+  let mode: "ok" | "fail" | "empty" | "wait" = "ok";
+  const model = new MockLanguageModelV4({ doStream: async ({ abortSignal }) => {
+    if (mode === "fail") throw new Error("synthetic provider failure");
+    const current = mode;
+    return { stream: new ReadableStream({ start(controller) {
+      const abort = () => controller.error(abortSignal!.reason);
+      if (current === "wait") abortSignal!.addEventListener("abort", abort, { once: true });
+      controller.enqueue({ type: "reasoning-start", id: "r" });
+      controller.enqueue({ type: "reasoning-delta", id: "r", delta: THINKING });
+      controller.enqueue({ type: "reasoning-end", id: "r" });
+      if (current !== "empty") {
+        controller.enqueue({ type: "text-start", id: "t" });
+        controller.enqueue({ type: "text-delta", id: "t", delta: current === "wait" ? "partial" : "答案=2" });
+        if (current === "wait") return;
+        controller.enqueue({ type: "text-end", id: "t" });
+      }
+      controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: undefined }, usage: USAGE });
+      controller.close();
+    } }) };
+  } });
+  const app = createApp({ model, conversations: repository, ndjsonFlushMs: 0 });
+  const headers = (owner?: string) => ({ "Content-Type": "application/json", ...(owner === undefined ? {} : { "X-Agent-Owner": owner }) });
+  let closed = false;
+  const close = () => { if (!closed) { closed = true; db.close(); } };
+  t.after(close);
+  return {
+    db, repository, app, model, close,
+    mode: (value: typeof mode) => { mode = value; },
+    chat: (messages: unknown[] = [USER], id?: string, owner: string | undefined = "owner-a", reasoning = false) => app.request(`${PATH}/chat`, { method: "POST", headers: headers(owner), body: JSON.stringify({ messages, ...(id ? { conversationId: id } : {}), reasoning }) }),
+    list: (owner = "owner-a") => app.request(`${PATH}/conversations`, { headers: headers(owner) }),
+    detail: (id: string, owner = "owner-a") => app.request(`${PATH}/conversations/${id}`, { headers: headers(owner) }),
+  };
+}
+
+test("sessions save text/images, survive reopen and continue with only the new user message", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "agent-sessions-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent.sqlite");
+  const first = fixture(t, path);
+  const response = await first.chat();
+  const id = response.headers.get("X-Conversation-Id")!;
+  assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.equal(await response.text(), "答案=2");
+  const before = await (await first.detail(id)).json();
+  assert.deepEqual(before.messages, [USER, { role: "assistant", content: "答案=2" }]);
+  assert.equal((await (await first.list()).json())[0].id, id);
+  first.close();
+  const second = fixture(t, path);
+  assert.deepEqual(await (await second.detail(id)).json(), before);
+  const followup = await second.chat([{ role: "user", content: "为什么" }], id);
+  assert.equal(await followup.text(), "答案=2");
+  assert.match(JSON.stringify(second.model.doStreamCalls[0].prompt), /image\/png/);
+  assert.match(JSON.stringify(second.model.doStreamCalls[0].prompt), /原题.*答案=2.*为什么/s);
+  assert.equal((await (await second.detail(id)).json()).messages.length, 4);
+});
+
+test("owners isolate lists, reads and continuation before any model call", async (t) => {
+  const f = fixture(t);
+  const response = await f.chat();
+  const id = response.headers.get("X-Conversation-Id")!;
+  await response.text();
+  const calls = f.model.doStreamCalls.length;
+  assert.deepEqual(await (await f.list("owner-b")).json(), []);
+  assert.equal((await f.detail(id, "owner-b")).status, 404);
+  assert.equal((await f.chat([{ role: "user", content: "x" }], id, "owner-b")).status, 404);
+  assert.equal((await f.app.request(`${PATH}/conversations`)).status, 400);
+  assert.equal((await f.app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [USER], conversationId: id }) })).status, 400);
+  assert.equal((await f.app.request(`${PATH}/conversations`, { headers: { "X-Agent-Owner": "x".repeat(129) } })).status, 400);
+  assert.equal(f.model.doStreamCalls.length, calls);
+});
+
+test("unchanged stateless calls create neither saved conversations nor durable journals", async (t) => {
+  const f = fixture(t);
+  const response = await f.app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: [USER] }) });
+  assert.equal(response.headers.get("X-Conversation-Id"), null);
+  assert.equal(await response.text(), "答案=2");
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM agent_conversations").get()!.n, 0);
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='agent_durable_commits'").get()!.n, 0);
+});
+
+test("reasoning is streamed but absent from saved messages and the durable journal", async (t) => {
+  const f = fixture(t);
+  const response = await f.chat([USER], undefined, "owner-a", true);
+  const id = response.headers.get("X-Conversation-Id")!;
+  assert.match(await response.text(), new RegExp(THINKING));
+  assert.doesNotMatch(JSON.stringify(await (await f.detail(id)).json()), new RegExp(THINKING));
+  assert.doesNotMatch(JSON.stringify(f.db.prepare("SELECT writes FROM agent_durable_commits").all()), new RegExp(THINKING));
+});
+
+test("saved history accepts an exact prefix and rejects attempts to rewrite it", async (t) => {
+  const f = fixture(t);
+  const initial = await f.chat();
+  const id = initial.headers.get("X-Conversation-Id")!;
+  await initial.text();
+  const messages = (await (await f.detail(id)).json()).messages;
+  const exact = await f.chat([...messages, { role: "user", content: "再讲一次" }], id);
+  assert.equal(await exact.text(), "答案=2");
+  const calls = f.model.doStreamCalls.length;
+  assert.equal((await f.chat([{ ...USER, content: "伪造原题" }, { role: "user", content: "再讲一次" }], id)).status, 409);
+  assert.equal(f.model.doStreamCalls.length, calls);
+});
+
+test("failed and empty answers never enter completed history or leak the active lock", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const mode of ["fail", "empty"] as const) {
+    const f = fixture(t);
+    f.mode(mode);
+    const response = await f.chat();
+    assert.equal(response.status, 502);
+    const id = response.headers.get("X-Conversation-Id")!;
+    assert.deepEqual(await (await f.list()).json(), []);
+    assert.deepEqual((await (await f.detail(id)).json()).messages, []);
+    f.mode("ok");
+    const retry = await f.chat([{ role: "user", content: "换一个问法" }], id);
+    assert.equal(await retry.text(), "答案=2");
+  }
+});
+
+test("an assistant insert failure rolls back the whole turn and retries its durable receipt", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const f = fixture(t);
+  f.db.exec("CREATE TRIGGER reject_answer BEFORE INSERT ON agent_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'synthetic save failure'); END;");
+  const response = await f.chat([USER], undefined, "owner-a", true);
+  const id = response.headers.get("X-Conversation-Id")!;
+  assert.match(await response.text(), /CONVERSATION_SAVE_FAILED/);
+  assert.deepEqual((await (await f.detail(id)).json()).messages, []);
+  assert.equal(f.db.prepare("SELECT revision FROM agent_conversations WHERE id=?").get(id)!.revision, 0);
+  f.db.exec("DROP TRIGGER reject_answer");
+  const calls = f.model.doStreamCalls.length;
+  const retry = await f.chat([USER], id);
+  assert.equal(await retry.text(), "答案=2");
+  assert.equal(f.model.doStreamCalls.length, calls, "projection recovery must not invoke the model twice");
+  assert.equal((await (await f.detail(id)).json()).messages.length, 2);
+});
+
+test("concurrent turns and stale writers cannot overwrite saved history", async (t) => {
+  const f = fixture(t);
+  const initial = await f.chat();
+  const id = initial.headers.get("X-Conversation-Id")!;
+  await initial.text();
+  const request = { conversationId: id, messages: [{ role: "user" as const, content: "next" }] };
+  const first = f.repository.begin("owner-a", request);
+  assert.throws(() => f.repository.begin("owner-a", request), /正在回答/);
+  const other = new ConversationRepository(f.db).begin("owner-a", request);
+  try {
+    first.complete("winner");
+    assert.throws(() => other.complete("stale"), /对话已更新/);
+    assert.equal(f.repository.detail("owner-a", id).messages.at(-1)!.content, "winner");
+  } finally { first.release(); other.release(); }
+});
+
+test("cancelling a saved follow-up retains completed history and releases the session", { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const initial = await f.chat();
+  const id = initial.headers.get("X-Conversation-Id")!;
+  await initial.text();
+  const before = await (await f.detail(id)).json();
+  let onReleased!: () => void;
+  const released = new Promise<void>((resolve) => { onReleased = resolve; });
+  const begin = f.repository.begin.bind(f.repository);
+  t.mock.method(f.repository, "begin", (owner: string, request: TutoringChatRequest) => {
+    const turn = begin(owner, request);
+    const release = turn.release;
+    turn.release = () => { release(); onReleased(); };
+    return turn;
+  });
+  f.mode("wait");
+  const response = await f.chat([{ role: "user", content: "cancelled input" }], id);
+  const reader = response.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /partial/);
+  await reader.cancel();
+  await released;
+  assert.deepEqual(await (await f.detail(id)).json(), before);
+  f.mode("ok");
+  const next = await f.chat([{ role: "user", content: "cancelled input" }], id);
+  assert.equal(await next.text(), "答案=2");
+  const prompt = JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt);
+  assert.doesNotMatch(prompt, /partial/);
+  assert.equal(prompt.match(/cancelled input/g)?.length, 1);
+});
+
+test("saving fails explicitly without storage and validates accumulated history before dispatch", async (t) => {
+  const model = new MockLanguageModelV4();
+  const unconfigured = createApp({ model });
+  const response = await unconfigured.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "owner-a" }, body: JSON.stringify({ messages: [USER] }) });
+  assert.equal(response.status, 503);
+  assert.equal(model.doStreamCalls.length, 0);
+  const f = fixture(t);
+  const turn = f.repository.begin("owner-a", { messages: Array.from({ length: 79 }, () => ({ role: "user" as const, content: "x" })) });
+  turn.complete("answer"); turn.release();
+  assert.throws(() => f.repository.begin("owner-a", { conversationId: turn.id, messages: [{ role: "user", content: "one too many" }] }), /历史超出限制/);
+});
+
+test("accumulated images are bounded without silently dropping saved history", async (t) => {
+  const f = fixture(t);
+  const image = "data:image/png;base64," + "A".repeat(5_000_000);
+  const turn = f.repository.begin("owner-a", { messages: [{ role: "user", content: "one", image }] });
+  turn.complete("answer"); turn.release();
+  const before = f.repository.detail("owner-a", turn.id);
+  assert.throws(() => f.repository.begin("owner-a", { conversationId: turn.id, messages: [{ role: "user", content: "two", image }] }), /对话历史太大/);
+  assert.deepEqual(f.repository.detail("owner-a", turn.id), before);
+  assert.equal(f.model.doStreamCalls.length, 0);
+});
+
+test("storage errors before dispatch return a safe failure without a model call", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const f = fixture(t);
+  f.close();
+  const response = await f.chat();
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).error.code, "CONVERSATION_SAVE_FAILED");
+  assert.equal(f.model.doStreamCalls.length, 0);
+});

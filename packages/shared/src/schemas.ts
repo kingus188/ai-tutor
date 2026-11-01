@@ -58,8 +58,8 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export const tutoringChatRequestSchema = z.object({
-  // Callers own the full history; never silently accept a saved-conversation id.
-  conversationId: z.never().optional(),
+  // Saved sessions require the trusted caller's owner header as well as this id.
+  conversationId: z.string().uuid("对话 ID 格式不正确").optional(),
   messages: z
     .array(chatMessageSchema)
     .min(1, "消息不能为空")

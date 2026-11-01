@@ -1,3 +1,16 @@
+import type { ChatMessage } from "./schemas";
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: ChatMessage[];
+}
+
 // 可选的题目识别接口；普通聊天可以直接提交文字或图片。
 export interface RecognizeProblemResponse {
   subject: string;

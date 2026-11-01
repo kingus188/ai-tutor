@@ -24,6 +24,6 @@ npm run package
 
 这是移除产品层的版本，不兼容旧网页和账号/学习客户端。停止旧 Web/systemd 服务以及公网 Next/Nginx/cpolar 转发，仅启动 Agent 后端。代码交付不会自行停止或更改线上服务。
 
-保留原数据库及持久卷，不运行删除表或数据清理。Agent 默认继续使用原 `data/learning.sqlite`；若旧环境设置了 `LEARNING_DATABASE_PATH`，它作为 `AGENT_DATABASE_PATH` 的回退继续生效。AUTH_DATABASE_PATH 不再读取，其账号和历史对话数据库保留原处。显式设置新的 AGENT_DATABASE_PATH 会产生新的额度和模型设置，应在升级时选用旧运行状态文件。
+保留原数据库及持久卷，不运行删除表或数据清理。Agent 默认继续使用原 `data/learning.sqlite`；旧 LEARNING_DATABASE_PATH 仍作为 AGENT_DATABASE_PATH 的回退。会话保存自动创建独立的 agent_* 表，和模型状态一起备份。不需要额外数据库或账号配置。AUTH_DATABASE_PATH 不再读取，其旧账号和对话历史保留原处，不能在未确认归属映射时自动导入。显式改用新 AGENT_DATABASE_PATH 会切换模型状态和会话库。
 
 回滚使用保存的旧版本和其原有配置/数据库。代码不迁移或删除旧业务表。验证新服务健康、完整历史追问、流式输出和取消后，再移除旧运行进程；不要仅凭构建通过判断线上可用。

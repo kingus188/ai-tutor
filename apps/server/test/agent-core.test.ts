@@ -25,7 +25,7 @@ test("Agent startup needs model credentials only and rejects public binds", () =
   assert.equal(loadConfig({ ...env, LEARNING_DATABASE_PATH: "previous.sqlite", AGENT_DATABASE_PATH: "agent.sqlite" }).AGENT_DATABASE_PATH, "agent.sqlite");
 });
 
-test("fresh Agent storage initializes no account, learning or conversation tables", () => {
+test("model-only initialization creates no account or learning tables", () => {
   const db = openAgentDatabase(":memory:");
   try {
     const log = createCallLog({ db });
@@ -55,10 +55,10 @@ test("opening an existing database preserves retired data and model usage", () =
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("retired pages and account/learning/history endpoints are absent", async () => {
+test("retired pages and account/learning endpoints are absent", async () => {
   const model = new MockLanguageModelV4();
   const app = createApp({ model });
-  for (const path of ["/", "/account", "/admin", "/learning", "/api/v1/auth/me", "/api/v1/admin/users", "/api/v1/learning/students", "/api/v1/uploads", "/api/v1/mistakes", "/api/v1/homework", "/api/v1/vocabulary", "/api/v1/textbook-audio", "/api/v1/tutoring/conversations"])
+  for (const path of ["/", "/account", "/admin", "/learning", "/api/v1/auth/me", "/api/v1/admin/users", "/api/v1/learning/students", "/api/v1/uploads", "/api/v1/mistakes", "/api/v1/homework", "/api/v1/vocabulary", "/api/v1/textbook-audio"])
     assert.equal((await app.request(path)).status, 404, path);
   assert.deepEqual(await (await app.request("/health")).json(), { ok: true });
   assert.equal(model.doGenerateCalls.length + model.doStreamCalls.length, 0);

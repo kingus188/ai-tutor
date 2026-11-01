@@ -1,6 +1,6 @@
 # Private Agent container
 
-镜像只运行一个 Node Agent 后端，无 Next.js、Web 入口或账号数据库。Node 基础镜像需 >= 22.19。
+镜像只运行一个 Node Agent 后端，模型状态和 Agent 会话共用持久卷，无 Next.js、Web 入口或账号模块。Node 基础镜像需 >= 22.19。
 
 ```sh
 docker build -t ai-tutor:agent .

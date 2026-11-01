@@ -1,4 +1,4 @@
-import { API_PREFIX } from "@ai-tutor/shared";
+import { API_PREFIX, REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import type { LanguageModel } from "ai";
 import type { BlockList } from "node:net";
 import { Hono } from "hono";
@@ -10,6 +10,7 @@ import { allowedClientsOnly } from "./modules/integration/allowed-clients";
 import { problemRoutes } from "./modules/problem/problem.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
+import type { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
 import type { CallLog } from "./infra/llm/call-log";
 import {
@@ -19,6 +20,7 @@ import {
 
 export interface AppDeps {
   model: LanguageModel;
+  conversations?: ConversationRepository;
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   ndjsonFlushMs?: number;
@@ -30,7 +32,7 @@ export interface AppDeps {
   };
 }
 
-// Loopback or a source-restricted BFF listener; callers own auth and history.
+// Loopback or a source-restricted BFF listener; callers own authentication.
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   app.use(logger());
@@ -49,7 +51,7 @@ export function createApp(deps: AppDeps): Hono {
   app.use(
     `${API_PREFIX}/*`,
     bodyLimit({
-      maxSize: 8 * 1024 * 1024,
+      maxSize: REQUEST_MAX_BYTES,
       onError: (c) =>
         c.json(errorBody("PAYLOAD_TOO_LARGE", "图片太大了，请重新拍一张"), 413),
     }),
@@ -73,6 +75,7 @@ export function createApp(deps: AppDeps): Hono {
   app.route(
     `${API_PREFIX}/tutoring`,
     tutoringRoutes(createTutoringService({ model: deps.model }), {
+      conversations: deps.conversations,
       ndjsonFlushMs: deps.ndjsonFlushMs,
     }),
   );
