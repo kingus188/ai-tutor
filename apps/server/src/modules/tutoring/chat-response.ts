@@ -9,6 +9,8 @@ import {
   type StreamPiece,
 } from "../../infra/llm/ai-sdk";
 import type { TutoringService } from "./tutoring.service";
+import type { TutorMemory } from "./memory.schema";
+import type { MemoryStatus } from "./memory.service";
 
 const PLAIN = {
   contentType: "text/plain; charset=utf-8",
@@ -23,6 +25,17 @@ const NDJSON = {
   error: (code: string, message: string) =>
     `${JSON.stringify({ type: "error", code, message })}\n`,
 };
+const sse = (event: string, data: unknown) =>
+  `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+const SSE = {
+  contentType: "text/event-stream; charset=utf-8",
+  piece: (piece: StreamPiece) => sse(piece.type, { text: piece.text }),
+  interrupted: sse("error", {
+    code: "STREAM_INTERRUPTED",
+    message: "连接中断了，请明确恢复或重试",
+  }),
+  error: (code: string, message: string) => sse("error", { code, message }),
+};
 
 // Every request owns its stream and cancellation lifecycle.
 export async function streamTutoringResponse(
@@ -33,27 +46,58 @@ export async function streamTutoringResponse(
     storage?: Storage;
     complete?: (answer: string) => void;
     release?: () => void;
+    executionId?: string;
+    conversationId?: string;
+    progress?: (text: string) => void;
+    failed?: (code: string) => void;
+    registerAbort?: (abort: () => void) => void;
     ndjsonFlushMs?: number;
+    selectMemories?: (signal: AbortSignal) => Promise<TutorMemory[]>;
+    learnMemories?: (signal: AbortSignal) => Promise<MemoryStatus>;
   } = {},
 ): Promise<Response> {
   const operation = new AbortController();
+  options.registerAbort?.(() => operation.abort());
   const requestSignal = c.req.raw.signal;
   const abortRequest = () => operation.abort(requestSignal.reason);
   requestSignal.addEventListener("abort", abortRequest, { once: true });
   if (requestSignal.aborted) abortRequest();
 
-  const format = request.reasoning ? NDJSON : PLAIN;
+  const acceptsSse =
+    c.req
+      .header("Accept")
+      ?.split(",")
+      .some((value) => value.trim().split(";")[0] === "text/event-stream") ??
+    false;
+  const format = acceptsSse ? SSE : request.reasoning ? NDJSON : PLAIN;
   let chunks: AsyncIterable<StreamPiece> | undefined;
+  let memoryStatus: MemoryStatus | undefined;
   try {
-    // Wait for first output so upstream failures can still return a JSON error.
-    chunks = await tutoring.chat(request, operation.signal, options.storage);
+    let memories: TutorMemory[] = [];
+    try {
+      memories = (await options.selectMemories?.(operation.signal)) ?? [];
+    } catch {
+      memoryStatus = "unavailable";
+    }
     if (operation.signal.aborted)
       throw new AppError(400, "REQUEST_CANCELLED", "已取消");
-    if (format === NDJSON)
+    // Wait for first output so upstream failures can still return a JSON error.
+    chunks = await tutoring.chat(
+      request,
+      operation.signal,
+      options.storage,
+      memories,
+    );
+    if (operation.signal.aborted)
+      throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+    if (format !== PLAIN)
       chunks = coalescePieces(chunks, {
         flushMs: options.ndjsonFlushMs ?? DEFAULT_NDJSON_FLUSH_MS,
       });
   } catch (err) {
+    options.failed?.(
+      operation.signal.aborted ? "EXECUTION_INTERRUPTED" : "GENERATION_FAILED",
+    );
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
     } finally {
@@ -86,7 +130,10 @@ export async function streamTutoringResponse(
     try {
       for await (const piece of chunks) {
         if (operation.signal.aborted) break;
-        if (piece.type === "text") answer += piece.text;
+        if (piece.type === "text") {
+          answer += piece.text;
+          options.progress?.(answer);
+        }
         await write(format.piece(piece));
       }
       if (operation.signal.aborted) return;
@@ -94,7 +141,30 @@ export async function streamTutoringResponse(
       saving = true;
       // The final cancellation check and history transaction are synchronous.
       options.complete?.(answer);
+      if (options.learnMemories) {
+        try {
+          const status = await options.learnMemories(operation.signal);
+          if (memoryStatus !== "unavailable") memoryStatus = status;
+        } catch {
+          memoryStatus = "unavailable";
+        }
+      }
+      if (format === SSE && !operation.signal.aborted)
+        await write(
+          sse("done", {
+            conversationId: options.conversationId,
+            executionId: options.executionId,
+            memoryStatus,
+          }),
+        );
     } catch (err) {
+      options.failed?.(
+        operation.signal.aborted
+          ? "EXECUTION_INTERRUPTED"
+          : saving
+            ? "CONVERSATION_SAVE_FAILED"
+            : "GENERATION_FAILED",
+      );
       if (!operation.signal.aborted) {
         console.error("tutoring chat: stream or persistence failed", err);
         if (saving) {
@@ -108,6 +178,7 @@ export async function streamTutoringResponse(
         } else await write(format.interrupted);
       }
     } finally {
+      if (operation.signal.aborted) options.failed?.("EXECUTION_INTERRUPTED");
       options.release?.();
       requestSignal.removeEventListener("abort", abortRequest);
       if (operation.signal.aborted) out.abort();

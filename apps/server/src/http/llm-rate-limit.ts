@@ -18,6 +18,9 @@ const MODEL_PATHS = new Set([
   `${API_PREFIX}/tutoring/chat`,
 ]);
 const MODEL_TEST_PATH = new RegExp(`^${API_PREFIX}/llm/models/[^/]+/test$`);
+const RESUME_PATH = new RegExp(
+  `^${API_PREFIX}/tutoring/executions/[^/]+/resume$`,
+);
 
 export function llmRateLimit(
   options: RateLimitOptions = {},
@@ -30,7 +33,10 @@ export function llmRateLimit(
 
   return async (c, next) => {
     const path = c.req.path.replace(/\/+$/, "");
-    const usesModel = MODEL_PATHS.has(path) || MODEL_TEST_PATH.test(path);
+    const usesModel =
+      MODEL_PATHS.has(path) ||
+      MODEL_TEST_PATH.test(path) ||
+      RESUME_PATH.test(path);
     if (c.req.method !== "POST" || !usesModel) return next();
 
     const time = now();

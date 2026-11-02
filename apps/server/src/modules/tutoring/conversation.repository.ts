@@ -11,6 +11,8 @@ import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
 import type { Storage } from "@earendil-works/pi-durable";
 import { AppError } from "../../http/errors";
 import { TutoringStorage } from "./durable-storage";
+import { assertAnswerSize, ExecutionRepository } from "./execution.repository";
+import { MemoryRepository } from "./memory.repository";
 
 interface ConversationRow {
   id: string;
@@ -22,9 +24,10 @@ interface ConversationRow {
 
 export interface ConversationTurn {
   id: string;
+  revision: number;
   messages: ChatMessage[];
   storage: Storage;
-  complete(answer: string): void;
+  complete(answer: string, receipt?: () => void): void;
   release(): void;
 }
 
@@ -40,6 +43,8 @@ function summary(row: ConversationRow): ConversationSummary {
 // Owners come from trusted backends; this store has no account-system dependency.
 export class ConversationRepository {
   private readonly active = new Set<string>();
+  readonly executions: ExecutionRepository;
+  readonly memories: MemoryRepository;
 
   constructor(private readonly db: DatabaseSync) {
     db.exec(`
@@ -55,6 +60,8 @@ export class ConversationRepository {
         content TEXT NOT NULL, image TEXT, PRIMARY KEY(conversation_id,position)
       );
     `);
+    this.executions = new ExecutionRepository(db);
+    this.memories = new MemoryRepository(db);
   }
 
   private row(owner: string, id: string): ConversationRow {
@@ -65,12 +72,12 @@ export class ConversationRepository {
     return row;
   }
 
-  list(owner: string): ConversationSummary[] {
+  list(owner: string, includeIncomplete = false): ConversationSummary[] {
     const rows = this.db
       .prepare(
-        "SELECT * FROM agent_conversations WHERE owner_id=? AND revision>0 ORDER BY updated_at DESC,id DESC",
+        "SELECT * FROM agent_conversations WHERE owner_id=? AND (revision>0 OR (? AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
       )
-      .all(owner) as unknown as ConversationRow[];
+      .all(owner, includeIncomplete ? 1 : 0) as unknown as ConversationRow[];
     return rows.map(summary);
   }
 
@@ -161,10 +168,12 @@ export class ConversationRepository {
     let released = false;
     return {
       id,
+      revision: row.revision,
       messages,
       storage,
-      complete: (answer) => {
+      complete: (answer, receipt) => {
         if (released) throw new Error("Conversation turn has already ended");
+        assertAnswerSize(answer);
         this.db.exec("BEGIN IMMEDIATE");
         try {
           const changed = this.db
@@ -198,6 +207,7 @@ export class ConversationRepository {
               message.content,
               message.image ?? null,
             );
+          receipt?.();
           this.db.exec("COMMIT");
         } catch (error) {
           this.db.exec("ROLLBACK");

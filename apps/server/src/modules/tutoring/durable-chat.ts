@@ -21,6 +21,7 @@ import {
   userInput,
 } from "./durable-transcript";
 import { tutorPrompt } from "./tutor.prompt";
+import type { TutorMemory } from "./memory.schema";
 
 /** Observe provider deltas without persisting private reasoning in the transcript. */
 function observeModel(
@@ -68,6 +69,7 @@ export async function durableChat(
   request: TutoringChatRequest,
   signal?: AbortSignal,
   storage: Storage = new MemoryStorage(),
+  memories: TutorMemory[] = [],
 ): Promise<AsyncIterableIterator<StreamPiece>> {
   signal?.throwIfAborted();
   const queue: StreamPiece[] = [];
@@ -132,7 +134,10 @@ export async function durableChat(
         BACKGROUND_CONTEXT,
       );
       root = await harness.root(BACKGROUND_CONTEXT, {
-        agent: { model: MODEL_REF, instructions: tutorPrompt() },
+        agent: {
+          model: MODEL_REF,
+          instructions: tutorPrompt(request.studentContext, memories),
+        },
         init: (tx, id) => importTranscript(tx, id, history),
       });
       const conversationId = root.id;
@@ -144,6 +149,7 @@ export async function durableChat(
           JSON.stringify({
             messages: request.messages,
             model: request.model ?? null,
+            studentContext: request.studentContext,
           }),
         )
         .digest("hex")}:`;
@@ -173,7 +179,10 @@ export async function durableChat(
         }
       }
       await root.configure(
-        { model: MODEL_REF, instructions: tutorPrompt() },
+        {
+          model: MODEL_REF,
+          instructions: tutorPrompt(request.studentContext, memories),
+        },
         BACKGROUND_CONTEXT,
       );
       signal?.throwIfAborted();

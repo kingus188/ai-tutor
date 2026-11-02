@@ -9,6 +9,14 @@ export interface ConversationSummary {
 
 export interface ConversationDetail extends ConversationSummary {
   messages: ChatMessage[];
+  execution?: {
+    id: string;
+    conversationId: string;
+    status: string;
+    answer: string;
+    errorCode: string | null;
+    updatedAt: string;
+  };
 }
 
 // 可选的题目识别接口；普通聊天可以直接提交文字或图片。

@@ -12,6 +12,7 @@ import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import type { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
+import { MemoryService } from "./modules/tutoring/memory.service";
 import type { CallLog } from "./infra/llm/call-log";
 import {
   type LlmAdminModels,
@@ -76,6 +77,9 @@ export function createApp(deps: AppDeps): Hono {
     `${API_PREFIX}/tutoring`,
     tutoringRoutes(createTutoringService({ model: deps.model }), {
       conversations: deps.conversations,
+      memory: deps.conversations
+        ? new MemoryService(deps.model, deps.conversations.memories)
+        : undefined,
       ndjsonFlushMs: deps.ndjsonFlushMs,
     }),
   );

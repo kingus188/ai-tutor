@@ -1,4 +1,9 @@
-import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
+import {
+  studentContextSchema,
+  tutoringChatRequestSchema,
+} from "@ai-tutor/shared/schemas";
+import type { TutoringChatRequest } from "@ai-tutor/shared";
+import { z } from "zod";
 import { Hono, type Context } from "hono";
 import { AppError, parseJsonBody } from "../../http/errors";
 import { streamTutoringResponse } from "./chat-response";
@@ -7,25 +12,17 @@ import type {
   ConversationRepository,
   ConversationTurn,
 } from "./conversation.repository";
-
-function owner(c: Context, required = false): string | undefined {
-  const raw = c.req.header("X-Agent-Owner");
-  if (raw === undefined && !required) return;
-  const value = raw?.trim();
-  if (!value || value.length > 128 || /[\x00-\x1f\x7f]/.test(value))
-    throw new AppError(
-      400,
-      "CONVERSATION_OWNER_REQUIRED",
-      "会话保存需要有效的归属标识",
-    );
-  return value;
-}
+import { agentOwner as owner } from "./agent-owner";
+import { memoryRoutes } from "./memory.routes";
+import type { MemoryService } from "./memory.service";
+import type { MemorySnapshot } from "./memory.repository";
 
 export function tutoringRoutes(
   tutoring: TutoringService,
   options: {
     conversations?: ConversationRepository;
     ndjsonFlushMs?: number;
+    memory?: MemoryService;
   } = {},
 ): Hono {
   const repository = () => {
@@ -38,14 +35,31 @@ export function tutoringRoutes(
     return options.conversations;
   };
   const router = new Hono();
+  if (options.conversations)
+    router.route("/memories", memoryRoutes(options.conversations.memories));
   router.get("/conversations", (c) =>
-    c.json(repository().list(owner(c, true)!)),
+    c.json(
+      repository().list(
+        owner(c, true)!,
+        c.req.query("includeIncomplete") === "true",
+      ),
+    ),
   );
-  router.get("/conversations/:id", (c) =>
-    c.json(repository().detail(owner(c, true)!, c.req.param("id"))),
-  );
-  return router.post("/chat", async (c) => {
-    const request = await parseJsonBody(c, tutoringChatRequestSchema);
+  router.get("/conversations/:id", (c) => {
+    const scope = owner(c, true)!,
+      id = c.req.param("id");
+    const detail = repository().detail(scope, id);
+    return c.json(
+      c.req.query("execution") === "true"
+        ? { ...detail, execution: repository().executions.latest(scope, id) }
+        : detail,
+    );
+  });
+  const chat = async (
+    c: Context,
+    request: TutoringChatRequest,
+    resumeId?: string,
+  ) => {
     const scope = owner(c, request.conversationId !== undefined);
     if (!scope) return streamTutoringResponse(c, tutoring, request, options);
     let turn: ConversationTurn;
@@ -61,6 +75,29 @@ export function tutoringRoutes(
       );
     }
     c.header("X-Conversation-Id", turn.id);
+    const executions = repository().executions;
+    let executionId: string;
+    try {
+      executionId = executions.start(
+        scope,
+        turn.id,
+        request,
+        turn.revision,
+        resumeId,
+      );
+    } catch (error) {
+      turn.release();
+      throw error;
+    }
+    c.header("X-Execution-Id", executionId);
+    const memory = c.req
+      .header("Accept")
+      ?.split(",")
+      .some((value) => value.trim().split(";")[0] === "text/event-stream")
+      ? options.memory
+      : undefined;
+    const sourcePosition = turn.messages.length - 1;
+    let memorySnapshot: MemorySnapshot | undefined;
     return streamTutoringResponse(
       c,
       tutoring,
@@ -68,9 +105,86 @@ export function tutoringRoutes(
       {
         ndjsonFlushMs: options.ndjsonFlushMs,
         storage: turn.storage,
-        complete: (answer) => turn.complete(answer),
-        release: () => turn.release(),
+        conversationId: turn.id,
+        executionId,
+        selectMemories:
+          memory &&
+          ((signal) => {
+            memorySnapshot = repository().memories.snapshot(scope);
+            return memory.select(
+              scope,
+              request.messages.at(-1)!.content,
+              signal,
+            );
+          }),
+        learnMemories:
+          memory &&
+          ((signal) => {
+            if (!memorySnapshot)
+              throw new AppError(503, "MEMORY_UNAVAILABLE", "辅导记忆暂不可用");
+            return memory.learn(
+              scope,
+              turn.id,
+              sourcePosition,
+              signal,
+              memorySnapshot,
+            );
+          }),
+        registerAbort: (abort) =>
+          executions.register(scope, executionId, abort),
+        progress: (answer) => executions.progress(scope, executionId, answer),
+        failed: (code) => executions.fail(scope, executionId, code),
+        complete: (answer) =>
+          turn.complete(answer, () =>
+            executions.complete(scope, executionId, answer),
+          ),
+        release: () => {
+          executions.release(executionId);
+          turn.release();
+        },
       },
     );
+  };
+  router.get("/executions/:id", (c) =>
+    c.json(repository().executions.detail(owner(c, true)!, c.req.param("id"))),
+  );
+  router.post("/executions/:id/stop", (c) =>
+    c.json(repository().executions.cancel(owner(c, true)!, c.req.param("id"))),
+  );
+  router.post("/executions/:id/resume", async (c) => {
+    const scope = owner(c, true)!;
+    const previous = repository().executions.resume(scope, c.req.param("id"));
+    const input = await parseJsonBody(
+      c,
+      z.object({ studentContext: studentContextSchema.optional() }),
+    );
+    if (previous.status === "completed") {
+      c.header("X-Conversation-Id", previous.conversationId);
+      c.header("X-Execution-Id", previous.id);
+      return streamTutoringResponse(
+        c,
+        {
+          chat: async () =>
+            (async function* () {
+              yield { type: "text" as const, text: previous.answer };
+            })(),
+        },
+        previous.request,
+        { conversationId: previous.conversationId, executionId: previous.id },
+      );
+    }
+    return chat(
+      c,
+      {
+        ...previous.request,
+        ...(input.studentContext
+          ? { studentContext: input.studentContext }
+          : {}),
+      },
+      previous.id,
+    );
   });
+  return router.post("/chat", async (c) =>
+    chat(c, await parseJsonBody(c, tutoringChatRequestSchema)),
+  );
 }

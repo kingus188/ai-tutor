@@ -57,9 +57,17 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
 ]);
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
+export const studentContextSchema = z.object({
+  grade: z.number().int().min(0).max(12).optional(),
+  gradeName: z.string().max(40).optional(),
+  displayName: z.string().max(100).optional(),
+});
+export type StudentContext = z.infer<typeof studentContextSchema>;
+
 export const tutoringChatRequestSchema = z.object({
   // Saved sessions require the trusted caller's owner header as well as this id.
   conversationId: z.string().uuid("对话 ID 格式不正确").optional(),
+  studentContext: studentContextSchema.optional(),
   messages: z
     .array(chatMessageSchema)
     .min(1, "消息不能为空")

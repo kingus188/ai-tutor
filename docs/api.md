@@ -11,6 +11,12 @@
 | POST | `/api/v1/tutoring/chat` | 完整历史的流式聊天 |
 | GET | `/api/v1/tutoring/conversations` | 按 X-Agent-Owner 列出已完成会话 |
 | GET | `/api/v1/tutoring/conversations/:id` | 按归属和 ID 读取历史（含原图） |
+| GET | `/api/v1/tutoring/executions/:id` | 按归属读取执行状态与未完成输入/部分回答 |
+| POST | `/api/v1/tutoring/executions/:id/stop` | 停止指定执行；已完成则返回真实状态 |
+| POST | `/api/v1/tutoring/executions/:id/resume` | 显式恢复原输入或复用已完成结果 |
+| GET | `/api/v1/tutoring/memories` | 按归属读取有效辅导记忆 |
+| PUT | `/api/v1/tutoring/memories/:id` | 版本化更正内容和事实/推断性质 |
+| DELETE | `/api/v1/tutoring/memories/:id` | 版本化删除，保留空内容墓碑及已处理来源标记 |
 | POST | `/api/v1/problems/recognize` | 返回 `{subject,question}` |
 | POST | `/api/v1/problems/solve` | 返回 `{answer,steps,points}` |
 | GET | `/api/v1/llm/usage?hours=24` | 调用元数据统计，hours 为 1–720 |
@@ -26,6 +32,10 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 
 默认响应是 UTF-8 `text/plain`。`reasoning:true` 使用 `application/x-ndjson`，每行一个 `{type:"reasoning"|"text",text:string}`；输出开始后失败返回 `type:"error",code:"STREAM_INTERRUPTED"` 事件。推理只转发可用内容，不保证所有供应商都支持。纯文本模式输出后失败追加中断提示。传输分块不等于事件或字符边界，调用方应使用流式 UTF-8 解码器。响应禁止缓存和变换。断连会取消对应执行并释放流；不会自动重放已输出的答案。
 
+请求 `Accept: text/event-stream` 时优先返回 SSE。`event` 为 `reasoning`、`text`、`done` 或 `error`；文字事件 `data` 是 `{text}`，完成事件是 `{conversationId,executionId}`，错误是安全的 `{code,message}`。`reasoning:true` 仍决定是否转发思路。拥有归属的流只有在历史与执行完成状态的事务提交后发送 `done`；无状态兼容流的完成事件只表示生成结束。EOF 不能替代 `done`，完成事件不证明答案正确。
+
+受信任后端可以提交 `studentContext:{grade?,gradeName?,displayName?}`：年级为 0–12 整数，名称分别最多 40 / 100 码点。它只提供辅导背景，不用于归属判断或知识水平证明。身份归属不进入模型提示词；背景可能进入持久执行指令。
+
 ## Saved sessions
 
 会话保存由受信任后端显式携带 `X-Agent-Owner` 开启，标识去首尾空白后为 1–128 字符。它是后端提供的归属上下文，不是面向浏览器的身份认证。调用方必须验证用户并生成或映射稳定的归属标识，不能直接转发浏览器任意指定的值。回环与来源白名单边界仍适用。
@@ -37,6 +47,32 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 流中保存失败通过 NDJSON `error` 事件返回 CONVERSATION_SAVE_FAILED 或版本冲突码；纯文本追加保存失败提示。此时不能把 HTTP 200 当作保存成功。SDK 已完成但历史投影失败时，用原 ID、同一输入重试可复用已完成结果；中断或取消的输入也不会污染下一轮历史。进程崩溃后需由调用方用原 ID 和原输入重试可恢复执行，不承诺后台自动续跑或上游模型调用严格只发生一次。
 
 缺失/无效归属头为 400，未配置存储为 503，保存前数据库故障为安全的 500；同会话并行写入或历史不匹配为 409。新实现不读取或自动导入旧 auth.sqlite 中的账号历史，避免猜测旧用户与新归属标识的映射。
+
+## Execution control
+
+归属会话会同时返回 UUID `X-Execution-Id`，包括已受理后在首次输出前失败的响应。`GET executions/:id`、`POST executions/:id/stop` 与 `POST executions/:id/resume` 均要求原归属；跨归属返回 404。执行包含 `id`、`conversationId`、`status`、`answer`、可选 `input`、`errorCode` 与 `updatedAt`。状态为 running、completed、interrupted、cancelled 或 failed。完成后答案和原图已在历史中，状态不重复返回 input，answer 为空；服务端内部仍保留完成结果供恢复请求复用。
+
+列表可用 `includeIncomplete=true` 包含已有执行的未完成首轮；详情可用 `execution=true` 读取最近一次启动/恢复的执行。旧列表和详情保持原响应。最近执行按单调启动次序选择，停止旧执行不改变当前执行选择。
+
+停止会取消尚在运行的执行，保留合法部分内容但不提交完整历史。提交已先完成时返回 completed，调用方应重新读取历史，不应宣布该回合已被丢弃。停止和响应交付可以竞争，不能用客户端连接状态推断保存结果。
+
+恢复体为 `{}` 或带当前可信 `studentContext`，不允许用它替换原消息。服务端复用已保存的输入、会话及基线版本；版本已推进或仍在运行返回 409。已完成结果可直接重放，不再调用模型；尚未完成则由现有 Pi 检查点执行。恢复入口纳入现有模型请求限流，不自动触发或无限重试。
+
+执行和完成历史在同一事务提交，生成与存储失败不返回 done。原请求及合并输入仍限制 8 MiB；部分和完整答案序列化后各最多 8 MiB，超限拒绝替换最近合法部分或提交历史。调用方读取状态和完整历史时应允许 16 MiB + 64 KiB，以覆盖输入、答案及元数据；不得用生成请求预算截断原图或已保存答案。
+
+当前两个监听器共享单进程执行仓库；重启将上一进程的 running 记录标为 interrupted，显式恢复仍需调用方发起。该实现不支持多个独立 Node 写入进程共用执行库，也不保证供应商严格只执行一次。
+
+## Tutoring memory
+
+只在带归属的 SSE 调用自动启用；旧无状态/文本/NDJSON 请求不提炼，完成执行重放不再次调用记忆模型。模型从已保存的准确完成回合提炼，不使用失败/部分回答或思路摘要。额外模型调用只提交问题/回答文字和已有记忆，不附加图片、背景资料、归属标识或登录凭据。调用方必须取得这些文字发送给现有配置服务商所需的授权；文字本身可能包含个人信息。
+
+GET 返回最多 50 条 `{id,content,kind,provenance,sourceConversationId,sourcePosition,sourceQuote,version,updatedAt}`。`kind` 为 `fact`（学生自述）或 `inference`（可修订判断），`provenance` 为 `conversation` 或 `user-correction`。内容最多 400 Unicode 码点、原文引用最多 200；时间为 ISO 字符串。当前来源只支持本服务完成对话，不接入外部学习记录。模型计划最多 3 个添加/更新/失效操作，必须有学生问题文字的精确非空原文证据；提问、年级和教师答案本身都不证明掌握程度。
+
+PUT JSON 为 `{content,kind,version}`，成功返回更正后的记忆；更正清空自动来源字段，后续自动提炼不能覆盖。DELETE 使用 JSON `{version}`，成功返回 `{ok:true}`；删除清空记忆内容及来源引用，保留必要的空内容墓碑和已处理回合标记，防止同一旧回合再次生成，不删除原始历史。两个操作都要求 `X-Agent-Owner`，跨归属/不存在返回 404 `MEMORY_NOT_FOUND`，过期版本返回 409 `MEMORY_CHANGED`。读取和人工修改不调用模型。来源原文失效时自动记忆不再加载；选择/提炼结束时重新校验版本，迟到结果不能恢复或覆盖期间更正/删除的内容。
+
+答疑前由模型从该归属候选中选择最多 5 条相关记忆，无候选则不调用选择模型。主回答前固定活跃记忆快照和单调人工维护版本，提炼模型前及自动写入前均验证；即使其他会话期间新增后被人工删除、活跃集合回到空集合，也不能让旧回合恢复旧内容。选择结束后再检查当前条目版本。完成回合文字 JSON 上限 64 KiB（超限 `skipped`，不截断），候选与分析输入合计上限 256 KiB。选择/提炼分别设 15/20 秒截止，输出最多 2,048 tokens，服务层不重试；模型路由按现有默认/备用顺序选择，不新增供应商或浏览器配置项。操作元数据标记 `memory`，沿用现有日配额、供应商兜底和取消；有候选时多一次选择调用，完成后可多一次提炼调用，实际兜底可能增加调用次数。
+
+SSE `done` 可增加 `memoryStatus:updated|unchanged|skipped|unavailable`。选择失败可继续回答；提炼失败不回滚已保存历史或执行完成状态，不把回答标成失败。断流后的保存状态应查询执行/历史，不能用 EOF 猜测。没有独立旧回合重提炼接口，也不后台自动重试；保留期限、账号历史迁移和跨系统学生删除不在本次实现范围。
 
 ## Optional JSON operations
 
