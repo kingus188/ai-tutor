@@ -35,6 +35,7 @@ const dependencies = {
     trustProxy: config.LLM_TRUST_PROXY,
   },
   ndjsonFlushMs: config.NDJSON_FLUSH_MS,
+  learningUrl: config.RUOYU_LEARNING_URL,
 };
 const app = createApp({
   ...dependencies,

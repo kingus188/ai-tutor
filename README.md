@@ -25,6 +25,8 @@ Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` /
 
 新学生端接入使用 `X-Agent-Owner` 与可选 `studentContext`（年级、年级名称、称呼），通过 `Accept: text/event-stream` 请求 SSE。响应提供会话和执行 UUID；`done` 只在答案及历史事务成功后发送。按归属查询执行、停止、显式恢复和读取未完成会话的接口见 [API](docs/api.md#execution-control)。这些能力需要配套更新的 Ruoyu BFF；不自动降级旧协议。
 
+For student-requested mistake review, set `RUOYU_LEARNING_URL` to the trusted User Portal `/api/ai-tutor/learning/` callback base. With a fresh BFF-issued operation capability, the model can find confirmed mistakes, read existing analysis and inspect selected question images, then guide practice and cite local source controls. The BFF rechecks student access on every read; the tools make no business writes. Without callback configuration ordinary tutoring remains available. See [Read-only mistake tools](docs/api.md#read-only-mistake-tools) for budgets, capability lifecycle and deployment affinity.
+
 ## 会话保存
 
 受信任后端通过 `X-Agent-Owner` 传入会话归属标识（去首尾空白后 1–128 字符），服务不自行管理账号。首轮调用原聊天接口时携带该头，响应返回 `X-Conversation-Id`；完成后题目、原图和答案保存到 SQLite。续聊携带相同归属头、`conversationId` 和本轮用户消息，由服务读取历史。`GET /api/v1/tutoring/conversations` 列出该归属的完整会话，`GET /api/v1/tutoring/conversations/:id` 读取详情；跨归属访问返回 404。

@@ -1,4 +1,5 @@
 import type { TutoringChatRequest } from "@ai-tutor/shared";
+import type { ToolSet } from "ai";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { Context } from "hono";
 import { stream } from "hono/streaming";
@@ -44,6 +45,7 @@ export async function streamTutoringResponse(
   request: TutoringChatRequest,
   options: {
     storage?: Storage;
+    tools?: ToolSet;
     complete?: (answer: string) => void;
     release?: () => void;
     executionId?: string;
@@ -87,6 +89,7 @@ export async function streamTutoringResponse(
       operation.signal,
       options.storage,
       memories,
+      options.tools,
     );
     if (operation.signal.aborted)
       throw new AppError(400, "REQUEST_CANCELLED", "已取消");

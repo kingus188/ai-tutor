@@ -5,6 +5,7 @@ import {
   isLoopbackAddress,
 } from "./modules/integration/allowed-clients";
 import { DEFAULT_NDJSON_FLUSH_MS } from "./infra/llm/ai-sdk";
+import { learningBaseUrl } from "./modules/tutoring/learning-tools";
 
 const configSchema = z
   .object({
@@ -78,6 +79,23 @@ const configSchema = z
               message: `${entry} 不是合法的 IP 或 CIDR`,
             });
       }),
+    RUOYU_LEARNING_URL: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z
+        .string()
+        .transform((value, ctx) => {
+          try {
+            return learningBaseUrl(value);
+          } catch {
+            ctx.addIssue({
+              code: "custom",
+              message: "Invalid RUOYU_LEARNING_URL",
+            });
+            return z.NEVER;
+          }
+        })
+        .optional(),
+    ),
     // Keep the former file location so existing quotas and model order survive.
     AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })

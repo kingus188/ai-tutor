@@ -16,6 +16,7 @@ import { agentOwner as owner } from "./agent-owner";
 import { memoryRoutes } from "./memory.routes";
 import type { MemoryService } from "./memory.service";
 import type { MemorySnapshot } from "./memory.repository";
+import { LEARNING_TOKEN_HEADER, learningTools } from "./learning-tools";
 
 export function tutoringRoutes(
   tutoring: TutoringService,
@@ -23,6 +24,7 @@ export function tutoringRoutes(
     conversations?: ConversationRepository;
     ndjsonFlushMs?: number;
     memory?: MemoryService;
+    learningUrl?: string;
   } = {},
 ): Hono {
   const repository = () => {
@@ -105,6 +107,15 @@ export function tutoringRoutes(
       {
         ndjsonFlushMs: options.ndjsonFlushMs,
         storage: turn.storage,
+        // A fresh operation capability is never copied into saved request/checkpoint data.
+        tools:
+          options.learningUrl &&
+          /^[a-f0-9]{64}$/.test(c.req.header(LEARNING_TOKEN_HEADER) ?? "")
+            ? learningTools(
+                options.learningUrl,
+                c.req.header(LEARNING_TOKEN_HEADER)!,
+              )
+            : undefined,
         conversationId: turn.id,
         executionId,
         selectMemories:

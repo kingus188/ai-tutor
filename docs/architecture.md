@@ -21,6 +21,8 @@ MemoryRepository 在独立 `agent_memories` 表存储有来源的事实/推断�
 
 归属来自受信任后端而非账号模块。SQLite 以归属过滤所有列表、读取和续聊查询；完整回合使用事务与版本比较提交，并通过日志序列比较拒绝过期写者。SDK 已完成而投影失败时可重试投影，不重复生成答案。modules/problem 提供独立可选的识题和结构化解题。
 
+Optional read-only mistake tools use an operator-configured `RUOYU_LEARNING_URL` callback to Ruoyu, plus a per-operation opaque capability supplied by the BFF. The BFF retains authorization and business data ownership; it validates student association on every list/detail/image read. `learning-tools.ts` constrains callback paths, response projections, cancellation and budgets. The AI SDK tool loop runs within the Pi model adapter (at most eight model steps); final answer text and source references use the existing durable completion transaction, while tool results and capability remain transient. Explicit resume obtains a new capability and can repeat safe reads. No business mutation or new data owner is introduced. Full contract: [Read-only mistake tools](api.md#read-only-mistake-tools).
+
 `infra/llm` 负责供应商协议、模型路由、出字前自动切换、输出限制、持久化额度与无正文的调用记录。`modules/llm-admin` 是私有模型运行接口，没有账号或权限业务。`infra/db/agent.database.ts` 打开启用外键的 SQLite 连接；模型使用 llm_* 表，会话使用独立 agent_* 表，均不依赖旧账号或学习表。
 
 `packages/shared` 保留 Agent 请求校验、会话/响应类型和模型运行类型。不存在独立前端、学生、教职、错题、作业、词汇、上传或账号模块。学习业务仍由调用方拥有，会话保存是 Agent 自身能力。

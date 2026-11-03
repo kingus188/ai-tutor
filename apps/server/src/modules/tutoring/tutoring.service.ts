@@ -1,5 +1,5 @@
 import type { TutoringChatRequest } from "@ai-tutor/shared";
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ToolSet } from "ai";
 import type { Storage } from "@earendil-works/pi-durable";
 import { AppError } from "../../http/errors";
 import { rethrowModelAppError, type StreamPiece } from "../../infra/llm/ai-sdk";
@@ -17,6 +17,7 @@ export interface TutoringService {
     signal?: AbortSignal,
     storage?: Storage,
     memories?: TutorMemory[],
+    tools?: ToolSet,
   ): Promise<AsyncIterable<StreamPiece>>;
 }
 
@@ -24,9 +25,16 @@ export function createTutoringService({
   model,
 }: TutoringServiceDeps): TutoringService {
   return {
-    async chat(request, signal, storage, memories) {
+    async chat(request, signal, storage, memories, tools) {
       try {
-        return await durableChat(model, request, signal, storage, memories);
+        return await durableChat(
+          model,
+          request,
+          signal,
+          storage,
+          memories,
+          tools,
+        );
       } catch (err) {
         if (signal?.aborted)
           throw new AppError(400, "REQUEST_CANCELLED", "已取消");
