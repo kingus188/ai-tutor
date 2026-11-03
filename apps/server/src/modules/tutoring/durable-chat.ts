@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TutoringChatRequest } from "@ai-tutor/shared";
-import type { LanguageModel } from "ai";
+import type { LanguageModel, ToolSet } from "ai";
 import type { AssistantMessage, Models } from "@earendil-works/pi-ai";
 import {
   createRegistry,
@@ -70,6 +70,7 @@ export async function durableChat(
   signal?: AbortSignal,
   storage: Storage = new MemoryStorage(),
   memories: TutorMemory[] = [],
+  tools?: ToolSet,
 ): Promise<AsyncIterableIterator<StreamPiece>> {
   signal?.throwIfAborted();
   const queue: StreamPiece[] = [];
@@ -84,7 +85,7 @@ export async function durableChat(
   const history = (
     continuation ? request.messages : request.messages.slice(0, -1)
   ).map(toDurableMessage);
-  const models = createTutoringModels(model, request.model);
+  const models = createTutoringModels(model, request.model, tools);
   observeModel(
     models,
     controller.signal,
@@ -136,7 +137,7 @@ export async function durableChat(
       root = await harness.root(BACKGROUND_CONTEXT, {
         agent: {
           model: MODEL_REF,
-          instructions: tutorPrompt(request.studentContext, memories),
+          instructions: tutorPrompt(request.studentContext, memories, !!tools),
         },
         init: (tx, id) => importTranscript(tx, id, history),
       });
@@ -181,7 +182,7 @@ export async function durableChat(
       await root.configure(
         {
           model: MODEL_REF,
-          instructions: tutorPrompt(request.studentContext, memories),
+          instructions: tutorPrompt(request.studentContext, memories, !!tools),
         },
         BACKGROUND_CONTEXT,
       );

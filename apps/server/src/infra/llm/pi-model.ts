@@ -16,6 +16,8 @@ import {
 } from "@earendil-works/pi-ai";
 import {
   streamText,
+  stepCountIs,
+  type ToolSet,
   type LanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
@@ -202,6 +204,7 @@ function streamModel(
   ref: Model<Api>,
   context: TranscriptContext,
   options?: StreamOptions,
+  tools?: ToolSet,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const message = initialMessage(ref);
@@ -245,6 +248,14 @@ function streamModel(
       const result = streamText({
         model,
         messages,
+        ...(tools
+          ? {
+              tools,
+              stopWhen: stepCountIs(8),
+              prepareStep: ({ stepNumber }: { stepNumber: number }) =>
+                stepNumber >= 7 ? { toolChoice: "none" as const } : {},
+            }
+          : {}),
         allowSystemInMessages: true,
         abortSignal: controller.signal,
         providerOptions: callLabel("chat", requestedModel),
@@ -314,7 +325,9 @@ function streamModel(
           case "tool-call":
           case "tool-result":
           case "tool-error":
-            throw new Error("Tutoring tool calls are not supported");
+            if (!tools)
+              throw new Error("Tutoring tool calls are not supported");
+            break;
           case "error":
             throw part.error;
           case "abort":
@@ -355,12 +368,13 @@ function streamModel(
 export function createTutoringModels(
   model: LanguageModel,
   requestedModel?: string,
+  tools?: ToolSet,
 ): Models {
   const api: ProviderStreams = {
     stream: (ref, context, options) =>
-      streamModel(model, requestedModel, ref, context, options),
+      streamModel(model, requestedModel, ref, context, options, tools),
     streamSimple: (ref, context, options) =>
-      streamModel(model, requestedModel, ref, context, options),
+      streamModel(model, requestedModel, ref, context, options, tools),
   };
   const models = createModels();
   models.setProvider(

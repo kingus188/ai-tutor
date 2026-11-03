@@ -25,6 +25,7 @@ export interface AppDeps {
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   ndjsonFlushMs?: number;
+  learningUrl?: string;
   modelCatalog?: () => { id: string; label: string }[];
   llmAdmin?: {
     log: CallLog;
@@ -81,6 +82,7 @@ export function createApp(deps: AppDeps): Hono {
         ? new MemoryService(deps.model, deps.conversations.memories)
         : undefined,
       ndjsonFlushMs: deps.ndjsonFlushMs,
+      learningUrl: deps.learningUrl,
     }),
   );
   if (deps.llmAdmin)

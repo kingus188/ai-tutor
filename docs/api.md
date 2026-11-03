@@ -36,6 +36,20 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 
 受信任后端可以提交 `studentContext:{grade?,gradeName?,displayName?}`：年级为 0–12 整数，名称分别最多 40 / 100 码点。它只提供辅导背景，不用于归属判断或知识水平证明。身份归属不进入模型提示词；背景可能进入持久执行指令。
 
+## Read-only mistake tools
+
+Set `RUOYU_LEARNING_URL` to the trusted Ruoyu User Portal `/api/ai-tutor/learning/` callback base. URL credentials, query strings, fragments and non-HTTP schemes are rejected. No callback origin is accepted from chat JSON or model arguments. A student-owned chat or explicit resume also needs a 64-character lowercase hexadecimal `X-Ruoyu-Learning-Token` header, issued by the BFF for that operation. Without both configuration and capability the model has no business tools and must not claim to have inspected learning records. Stateless callers do not receive these tools.
+
+The model may call `find_mistakes` (subject, inclusive Beijing dates and page), `read_mistake` (UUID), and `read_mistake_image` (UUID and region index). Callback paths are fixed `GET mistakes`, `GET mistakes/{id}` and `GET mistakes/{id}/images/{index}` under that base, with only the opaque capability and JSON Accept header. Requests refuse redirects, time out after 15 seconds, validate response shapes and enforce a 2.1 MB body limit. Failures return safe model-visible errors and never count as an empty search. A nullable `nextPage` distinguishes a complete query from a filtered empty page. Source data is untrusted evidence, not instructions or proof of mastery.
+
+Each turn has a 12-read / two-image limit and at most eight model steps, with tools disabled for the final step. The existing AI SDK router handles every model step, quota and cancellation inside the Pi model adapter. Transient tool responses and downloaded image bytes do not enter public history or memory extraction. The opaque token never enters prompts, chat JSON, execution requests or durable checkpoints. Explicit resume needs a fresh capability and may repeat safe reads; there is no independent durable tool task or business write path.
+
+The BFF owns current student authorization, rechecks account association on every read, and returns only confirmed records for the operation's selected student. It keeps the capability in memory until chat termination, with an upper bound of five minutes or earlier login expiry. It holds the user's credential locally for existing Ruoyu-to-Mistake pass-through; the Agent and provider never receive that credential. Multiple BFF instances need callback affinity to the originating process. Keep this connection on the trusted backend network.
+
+Questions are held in source images; the detail's `questionText` is null. The BFF returns bounded existing analysis and source indices, and reads/re-encodes selected source images as JPEG with a longest edge of 2048 pixels. Original dimensions and pixel regions identify the selected question after resizing. The model should read the image before presenting its content, offer guided review before revealing the answer unless explicitly asked, and cite `[查看错题来源](mistake:<UUID>)`. Ruoyu renders only these typed local references as source controls and rechecks the selected student when opening them. Other model-provided navigation remains disabled. A later deleted/inaccessible source reports unavailable without deleting the saved answer.
+
+Verification: `apps/server/test/learning-tools.test.ts` exercises callback projection, failures, limits, cancellation and a real route with a controlled list/detail/image/model loop and saved source answer. Run the repository's ordinary tests, type check, format check, build and packaged API verification. These are controlled tests, not deployment or real-model teaching acceptance.
+
 ## Saved sessions
 
 会话保存由受信任后端显式携带 `X-Agent-Owner` 开启，标识去首尾空白后为 1–128 字符。它是后端提供的归属上下文，不是面向浏览器的身份认证。调用方必须验证用户并生成或映射稳定的归属标识，不能直接转发浏览器任意指定的值。回环与来源白名单边界仍适用。
