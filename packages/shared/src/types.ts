@@ -1,4 +1,7 @@
 import type { ChatMessage } from "./schemas";
+import type { QuestionMeta } from "./question-meta";
+
+export type StoredChatMessage = ChatMessage & { position?: number; meta?: QuestionMeta };
 
 export interface ConversationSummary {
   id: string;
@@ -8,7 +11,8 @@ export interface ConversationSummary {
 }
 
 export interface ConversationDetail extends ConversationSummary {
-  messages: ChatMessage[];
+  questionOperationId?: string;
+  messages: StoredChatMessage[];
   execution?: {
     id: string;
     conversationId: string;

@@ -1,5 +1,7 @@
 // 管理后台的模型运行数据。只有调用元数据，不含题目、图片和回答。
 export type LlmOperation =
+  | "question"
+  | "analysis"
   | "chat"
   | "memory"
   | "recognize"

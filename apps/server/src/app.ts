@@ -13,6 +13,7 @@ import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import type { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
 import { MemoryService } from "./modules/tutoring/memory.service";
+import type { QuestionAnalysisService } from "./modules/tutoring/question-analysis";
 import type { CallLog } from "./infra/llm/call-log";
 import {
   type LlmAdminModels,
@@ -26,6 +27,9 @@ export interface AppDeps {
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   ndjsonFlushMs?: number;
   learningUrl?: string;
+  questionsEnabled?: boolean;
+  collectionToken?: string;
+  questionAnalysis?: QuestionAnalysisService;
   modelCatalog?: () => { id: string; label: string }[];
   llmAdmin?: {
     log: CallLog;
@@ -83,6 +87,9 @@ export function createApp(deps: AppDeps): Hono {
         : undefined,
       ndjsonFlushMs: deps.ndjsonFlushMs,
       learningUrl: deps.learningUrl,
+      questionsEnabled: deps.questionsEnabled,
+      collectionToken: deps.collectionToken,
+      questionAnalysis: deps.questionAnalysis,
     }),
   );
   if (deps.llmAdmin)

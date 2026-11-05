@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { turnIdentity } from "./turn-identity";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TutoringChatRequest } from "@ai-tutor/shared";
@@ -145,15 +145,7 @@ export async function durableChat(
       signal?.throwIfAborted();
       // Completed business turns are the public history. A failed/cancelled turn
       // stays in the journal for diagnosis, but never enters the next prompt.
-      const prefix = `${createHash("sha256")
-        .update(
-          JSON.stringify({
-            messages: request.messages,
-            model: request.model ?? null,
-            studentContext: request.studentContext,
-          }),
-        )
-        .digest("hex")}:`;
+      const prefix = `${turnIdentity(request)}:`;
       const previous = (
         await storage.scanSubmissions(
           { conversationId: root.id, order: "descending" },

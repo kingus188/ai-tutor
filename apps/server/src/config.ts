@@ -96,10 +96,35 @@ const configSchema = z
         })
         .optional(),
     ),
+    RUOYU_QUESTIONS_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
+    QUESTION_ANALYSIS_MODEL: z.string().min(1).optional(),
+    QUESTION_COLLECTION_KEY: z.string().min(32).max(256).optional(),
     // Keep the former file location so existing quotas and model order survive.
     AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })
   .superRefine((config, ctx) => {
+    if (config.RUOYU_QUESTIONS_ENABLED && !config.RUOYU_LEARNING_URL)
+      ctx.addIssue({
+        code: "custom",
+        path: ["RUOYU_LEARNING_URL"],
+        message: "Question preparation requires the trusted learning callback",
+      });
+    if (config.RUOYU_QUESTIONS_ENABLED && !config.QUESTION_ORGANIZER_MODEL)
+      ctx.addIssue({
+        code: "custom",
+        path: ["QUESTION_ORGANIZER_MODEL"],
+        message: "Select an existing ordinary model for question organization",
+      });
+    if (config.RUOYU_QUESTIONS_ENABLED && !config.QUESTION_COLLECTION_KEY)
+      ctx.addIssue({
+        code: "custom",
+        path: ["QUESTION_COLLECTION_KEY"],
+        message: "Question collection requires an independent machine key",
+      });
     if (
       config.RUOYU_COMPAT_PORT !== 0 &&
       !isLoopbackAddress(config.RUOYU_COMPAT_HOST) &&
@@ -234,6 +259,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return {
     ...result.data,
-    LLM_MODEL_PROFILES: modelProfiles(result.data, env),
+    LLM_MODEL_PROFILES: validatedProfiles(result.data, env),
   };
+}
+
+function validatedProfiles(
+  config: z.infer<typeof configSchema>,
+  env: NodeJS.ProcessEnv,
+) {
+  const profiles = modelProfiles(config, env);
+  for (const id of [
+    config.QUESTION_ORGANIZER_MODEL,
+    config.QUESTION_ANALYSIS_MODEL,
+  ])
+    if (id && !profiles.some((profile) => profile.id === id))
+      throw new Error("配置错误：题目处理模型不在现有模型配置中");
+  return profiles;
 }

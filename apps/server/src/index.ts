@@ -9,6 +9,8 @@ import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
 import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createAllowedClients } from "./modules/integration/allowed-clients";
+import { QuestionOrganizer } from "./modules/tutoring/question-organizer";
+import { QuestionAnalysisService } from "./modules/tutoring/question-analysis";
 
 const envFile = [
   path.resolve(".env"),
@@ -36,6 +38,15 @@ const dependencies = {
   },
   ndjsonFlushMs: config.NDJSON_FLUSH_MS,
   learningUrl: config.RUOYU_LEARNING_URL,
+  questionsEnabled: config.RUOYU_QUESTIONS_ENABLED,
+  collectionToken: config.QUESTION_COLLECTION_KEY,
+  questionAnalysis: config.RUOYU_QUESTIONS_ENABLED
+    ? new QuestionAnalysisService(
+        db,
+        models.model,
+        config.QUESTION_ANALYSIS_MODEL,
+      )
+    : undefined,
 };
 const app = createApp({
   ...dependencies,
@@ -45,6 +56,14 @@ const app = createApp({
     models: models.admin,
   },
 });
+const organizer = config.RUOYU_QUESTIONS_ENABLED
+  ? new QuestionOrganizer(
+      dependencies.conversations,
+      models.model,
+      config.QUESTION_ORGANIZER_MODEL!,
+    )
+  : undefined;
+organizer?.start();
 const listeners: { app: typeof app; port: number; hostname: string }[] = [
   { app, port: config.PORT, hostname: config.HOST },
 ];
@@ -74,7 +93,11 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     let remaining = servers.length;
     for (const server of servers) {
       server.close(() => {
-        if (--remaining === 0) db.close();
+        if (--remaining === 0)
+          void Promise.allSettled([
+            organizer?.stop(),
+            dependencies.questionAnalysis?.stop(),
+          ]).then(() => db.close());
       });
       if ("closeAllConnections" in server) server.closeAllConnections();
     }

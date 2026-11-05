@@ -6,6 +6,7 @@ import {
   type ConversationDetail,
   type ConversationSummary,
   type TutoringChatRequest,
+  type StoredChatMessage,
 } from "@ai-tutor/shared";
 import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
 import type { Storage } from "@earendil-works/pi-durable";
@@ -13,6 +14,12 @@ import { AppError } from "../../http/errors";
 import { TutoringStorage } from "./durable-storage";
 import { assertAnswerSize, ExecutionRepository } from "./execution.repository";
 import { MemoryRepository } from "./memory.repository";
+import { QuestionRepository } from "./question.repository";
+import {
+  questionMetaSchema,
+  type QuestionAsset,
+  type QuestionMeta,
+} from "@ai-tutor/shared/question-meta";
 
 interface ConversationRow {
   id: string;
@@ -25,9 +32,13 @@ interface ConversationRow {
 export interface ConversationTurn {
   id: string;
   revision: number;
-  messages: ChatMessage[];
+  messages: StoredChatMessage[];
   storage: Storage;
-  complete(answer: string, receipt?: () => void): void;
+  complete(
+    answer: string,
+    receipt?: () => void,
+    questions?: { meta: QuestionMeta; assets: QuestionAsset[] },
+  ): void;
   release(): void;
 }
 
@@ -45,6 +56,7 @@ export class ConversationRepository {
   private readonly active = new Set<string>();
   readonly executions: ExecutionRepository;
   readonly memories: MemoryRepository;
+  readonly questions: QuestionRepository;
 
   constructor(private readonly db: DatabaseSync) {
     db.exec(`
@@ -70,6 +82,7 @@ export class ConversationRepository {
       db.exec("ALTER TABLE agent_conversations ADD COLUMN deleted_at INTEGER");
     this.executions = new ExecutionRepository(db);
     this.memories = new MemoryRepository(db);
+    this.questions = new QuestionRepository(db);
   }
 
   private row(owner: string, id: string): ConversationRow {
@@ -130,15 +143,26 @@ export class ConversationRepository {
     const row = this.row(owner, id);
     const messages = this.db
       .prepare(
-        `SELECT m.role,m.content,m.image FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.owner_id=? ORDER BY m.position`,
+        `SELECT m.role,m.content,m.image,m.position,m.meta FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.owner_id=? ORDER BY m.position`,
       )
       .all(id, owner)
       .map((message) => ({
         role: message.role as ChatMessage["role"],
         content: String(message.content),
         ...(message.image === null ? {} : { image: String(message.image) }),
+        ...(message.meta === null
+          ? {}
+          : {
+              position: Number(message.position),
+              meta: questionMetaSchema.parse(JSON.parse(String(message.meta))),
+            }),
       }));
-    return { ...summary(row), messages };
+    const questionOperationId = this.questions.operation(owner, id);
+    return {
+      ...summary(row),
+      messages,
+      ...(questionOperationId ? { questionOperationId } : {}),
+    };
   }
 
   begin(owner: string, request: TutoringChatRequest): ConversationTurn {
@@ -216,7 +240,7 @@ export class ConversationRepository {
       revision: row.revision,
       messages,
       storage,
-      complete: (answer, receipt) => {
+      complete: (answer, receipt, questions) => {
         if (released) throw new Error("Conversation turn has already ended");
         assertAnswerSize(answer);
         this.db.exec("BEGIN IMMEDIATE");
@@ -251,6 +275,14 @@ export class ConversationRepository {
               message.role,
               message.content,
               message.image ?? null,
+            );
+          if (questions)
+            this.questions.commit(
+              owner,
+              id,
+              messages.map((message) => message.role).lastIndexOf("user"),
+              questions.meta,
+              questions.assets,
             );
           receipt?.();
           this.db.exec("COMMIT");
