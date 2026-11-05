@@ -37,6 +37,9 @@ export function tutoringRoutes(
     return options.conversations;
   };
   const router = new Hono();
+  router.delete("/conversations", (c) =>
+    c.json({ deletedCount: repository().clear(owner(c, true)!) }),
+  );
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
   router.get("/conversations", (c) =>
@@ -164,11 +167,11 @@ export function tutoringRoutes(
   );
   router.post("/executions/:id/resume", async (c) => {
     const scope = owner(c, true)!;
-    const previous = repository().executions.resume(scope, c.req.param("id"));
     const input = await parseJsonBody(
       c,
       z.object({ studentContext: studentContextSchema.optional() }),
     );
+    const previous = repository().executions.resume(scope, c.req.param("id"));
     if (previous.status === "completed") {
       c.header("X-Conversation-Id", previous.conversationId);
       c.header("X-Execution-Id", previous.id);

@@ -46,7 +46,9 @@ export class ExecutionRepository {
 
   private row(owner: string, id: string): ExecutionRow {
     const row = this.db
-      .prepare("SELECT * FROM agent_executions WHERE id=? AND owner_id=?")
+      .prepare(
+        "SELECT e.* FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE e.id=? AND e.owner_id=? AND c.deleted_at IS NULL",
+      )
       .get(id, owner) as unknown as ExecutionRow | undefined;
     if (!row) throw new AppError(404, "EXECUTION_NOT_FOUND", "执行不存在");
     return row;

@@ -52,6 +52,10 @@ Verification: `apps/server/test/learning-tools.test.ts` exercises callback proje
 
 ## Saved sessions
 
+`DELETE /api/v1/tutoring/conversations` requires the trusted `X-Agent-Owner` and returns `{ "deletedCount": n }`. It atomically soft-deletes all nondeleted conversations for that owner, including unfinished shells. Any active turn or running execution rejects the whole operation with `409 CONVERSATION_BUSY`; stop and wait for release before retrying explicitly. Repeated clears succeed with zero affected rows. Original messages/images, execution records and durable checkpoints remain stored. Lists omit deleted conversations; detail, continuation and execution read/stop/resume return 404. Automatic memories whose source was deleted become invalid and late extraction cannot recreate them; independent user corrections remain available. No model is invoked by clearing.
+
+On opening an existing database, the repository adds nullable `agent_conversations.deleted_at` if absent; existing rows remain visible until explicitly cleared. The column and records survive restarts. No physical cleanup, retention policy or restore endpoint is added. Rollback must preserve deletion filtering, since an older server would expose hidden records again. Deploy this provider before enabling the matching Portal UI/BFF.
+
 会话保存由受信任后端显式携带 `X-Agent-Owner` 开启，标识去首尾空白后为 1–128 字符。它是后端提供的归属上下文，不是面向浏览器的身份认证。调用方必须验证用户并生成或映射稳定的归属标识，不能直接转发浏览器任意指定的值。回环与来源白名单边界仍适用。
 
 首轮 POST chat 携带归属头和 messages，不传 conversationId。服务分配会话 ID，通过 `X-Conversation-Id` 响应头返回；历史只在正常完成后保存。续聊发送相同归属头、UUID conversationId 和一条新的 user 消息。也接受完整、逐字段一致的已保存前缀加新消息；不允许客户端替换或删除历史。整个合并历史仍受消息数、字段长度和 8 MiB 字节限制，超限明确失败，不截断。读取接口同样要求该归属头，返回 ISO 时间、标题和按顺序的消息；跨归属或不存在的 ID 均返回 404。

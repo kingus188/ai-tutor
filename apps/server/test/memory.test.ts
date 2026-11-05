@@ -106,6 +106,27 @@ const addition = {
   kind: "fact",
   sourceQuote: "喜欢分步讲解",
 };
+
+test("clearing history invalidates source memories and rejects late extraction while keeping manual corrections", (t) => {
+  const f = fixture(t);
+  const source = f.saved();
+  f.repo.apply(owner, source, [addition] as Parameters<typeof f.repo.apply>[2], f.repo.snapshot(owner));
+  const manualSource = f.saved("我喜欢分步讲解，也喜欢图示");
+  f.repo.apply(owner, manualSource, [{ ...addition, content: "喜欢图示", sourceQuote: "喜欢图示" }] as Parameters<typeof f.repo.apply>[2], f.repo.snapshot(owner));
+  const manual = f.repo.list(owner).find((item) => item.content === "喜欢图示")!;
+  f.repo.correct(owner, manual.id, { content: "用户确认的偏好", kind: "fact", version: manual.version });
+  const lateSource = f.saved("我喜欢分步讲解，需要慢一点");
+  const snapshot = f.repo.snapshot(owner);
+  const before = f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n;
+  assert.equal(f.conversations.clear(owner), 3);
+  const remaining = f.repo.list(owner);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].provenance, "user-correction");
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n, before);
+  assert.throws(() => f.repo.source(owner, source.conversationId, source.position), { code: "CONVERSATION_NOT_FOUND" });
+  assert.throws(() => f.repo.apply(owner, lateSource, [addition] as Parameters<typeof f.repo.apply>[2], snapshot));
+});
+
 function fixture(t: TestContext) {
   const db = openAgentDatabase(":memory:");
   t.after(() => db.close());

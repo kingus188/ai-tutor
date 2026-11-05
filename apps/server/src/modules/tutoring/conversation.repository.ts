@@ -60,13 +60,23 @@ export class ConversationRepository {
         content TEXT NOT NULL, image TEXT, PRIMARY KEY(conversation_id,position)
       );
     `);
+    // Existing databases keep their history; the additive column defaults to visible.
+    if (
+      !db
+        .prepare("PRAGMA table_info(agent_conversations)")
+        .all()
+        .some((column) => column.name === "deleted_at")
+    )
+      db.exec("ALTER TABLE agent_conversations ADD COLUMN deleted_at INTEGER");
     this.executions = new ExecutionRepository(db);
     this.memories = new MemoryRepository(db);
   }
 
   private row(owner: string, id: string): ConversationRow {
     const row = this.db
-      .prepare("SELECT * FROM agent_conversations WHERE id=? AND owner_id=?")
+      .prepare(
+        "SELECT * FROM agent_conversations WHERE id=? AND owner_id=? AND deleted_at IS NULL",
+      )
       .get(id, owner) as unknown as ConversationRow | undefined;
     if (!row) throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
     return row;
@@ -75,10 +85,45 @@ export class ConversationRepository {
   list(owner: string, includeIncomplete = false): ConversationSummary[] {
     const rows = this.db
       .prepare(
-        "SELECT * FROM agent_conversations WHERE owner_id=? AND (revision>0 OR (? AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
+        "SELECT * FROM agent_conversations WHERE owner_id=? AND deleted_at IS NULL AND (revision>0 OR (? AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
       )
       .all(owner, includeIncomplete ? 1 : 0) as unknown as ConversationRow[];
     return rows.map(summary);
+  }
+
+  clear(owner: string): number {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.db
+        .prepare(
+          "SELECT id FROM agent_conversations WHERE owner_id=? AND deleted_at IS NULL",
+        )
+        .all(owner);
+      if (
+        rows.some((row) => this.active.has(String(row.id))) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE c.owner_id=? AND c.deleted_at IS NULL AND e.status='running' LIMIT 1",
+          )
+          .get(owner)
+      )
+        throw new AppError(
+          409,
+          "CONVERSATION_BUSY",
+          "仍有回答正在生成，请先停止再清除",
+        );
+      const result = this.db
+        .prepare(
+          "UPDATE agent_conversations SET deleted_at=? WHERE owner_id=? AND deleted_at IS NULL",
+        )
+        .run(Date.now(), owner);
+      this.memories.list(owner);
+      this.db.exec("COMMIT");
+      return Number(result.changes);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   detail(owner: string, id: string): ConversationDetail {
@@ -178,7 +223,7 @@ export class ConversationRepository {
         try {
           const changed = this.db
             .prepare(
-              "UPDATE agent_conversations SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=?",
+              "UPDATE agent_conversations SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NULL",
             )
             .run(
               Math.max(Date.now(), row.updated_at + 1),

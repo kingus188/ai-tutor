@@ -42,7 +42,9 @@ export class MemoryRepository {
     position?: number,
   ): MemorySource {
     const conversation = this.db
-      .prepare("SELECT 1 FROM agent_conversations WHERE id=? AND owner_id=?")
+      .prepare(
+        "SELECT 1 FROM agent_conversations WHERE id=? AND owner_id=? AND deleted_at IS NULL",
+      )
       .get(conversationId, owner);
     if (!conversation)
       throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
@@ -92,7 +94,7 @@ export class MemoryRepository {
         `UPDATE agent_memories SET status='invalid',version=version+1,updated_at=?
       WHERE owner_id=? AND status='active' AND provenance='conversation' AND NOT EXISTS (
         SELECT 1 FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id
-        WHERE c.owner_id=agent_memories.owner_id AND m.conversation_id=source_conversation_id
+        WHERE c.owner_id=agent_memories.owner_id AND c.deleted_at IS NULL AND m.conversation_id=source_conversation_id
         AND m.position=source_position AND m.role='user' AND instr(m.content,source_quote)>0
       )`,
       )

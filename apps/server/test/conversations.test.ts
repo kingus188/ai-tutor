@@ -13,6 +13,96 @@ const PATH = "/api/v1/tutoring";
 const IMAGE = "data:image/png;base64,QUJD";
 const USER = { role: "user", content: "原题", image: IMAGE } as const;
 const THINKING = "private-reasoning-must-not-persist";
+
+test("clear soft-deletes only the owner history and blocks reads, continuation and execution replay", async (t) => {
+  const f = fixture(t);
+  const first = await f.chat();
+  const id = first.headers.get("X-Conversation-Id")!;
+  const executionId = first.headers.get("X-Execution-Id")!;
+  await first.text();
+  const other = await f.chat([USER], undefined, "owner-b");
+  const otherId = other.headers.get("X-Conversation-Id")!;
+  await other.text();
+  const calls = f.model.doStreamCalls.length;
+  const retained = ["agent_conversations", "agent_messages", "agent_executions", "agent_durable_commits"];
+  const counts = retained.map((table) => f.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
+  const headers = { "X-Agent-Owner": "owner-a", "Content-Type": "application/json" };
+  const clear = () => f.app.request(`${PATH}/conversations`, { method: "DELETE", headers });
+  assert.equal((await f.app.request(`${PATH}/conversations`, { method: "DELETE" })).status, 400);
+  assert.deepEqual(await (await clear()).json(), { deletedCount: 1 });
+  assert.deepEqual(await (await f.list()).json(), []);
+  assert.deepEqual(await (await f.app.request(`${PATH}/conversations?includeIncomplete=true`, { headers })).json(), []);
+  assert.equal((await f.detail(id)).status, 404);
+  assert.equal((await f.chat([{ role: "user", content: "again" }], id)).status, 404);
+  for (const [method, suffix] of [["GET", ""], ["POST", "/stop"], ["POST", "/resume"]])
+    assert.equal((await f.app.request(`${PATH}/executions/${executionId}${suffix}`, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) })).status, 404);
+  assert.equal(f.model.doStreamCalls.length, calls);
+  assert.equal((await f.detail(otherId, "owner-b")).status, 200);
+  assert.deepEqual(retained.map((table) => f.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n), counts);
+  assert.equal(typeof f.db.prepare("SELECT deleted_at FROM agent_conversations WHERE id=?").get(id)!.deleted_at, "number");
+  assert.deepEqual(await (await clear()).json(), { deletedCount: 0 });
+  assert.deepEqual(new ConversationRepository(f.db).list("owner-a", true), []);
+  const fresh = await f.chat(); await fresh.text();
+  assert.equal((await (await f.list()).json()).length, 1);
+});
+
+test("clear blocks completed replay when deletion happens while the resume body is being read", { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const first = await f.chat();
+  const executionId = first.headers.get("X-Execution-Id")!;
+  await first.text();
+  const calls = f.model.doStreamCalls.length;
+  let readStarted!: () => void;
+  const reading = new Promise<void>((resolve) => { readStarted = resolve; });
+  let bodyController!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { bodyController = controller; },
+    pull() { readStarted(); },
+  }, { highWaterMark: 0 });
+  const headers = { "X-Agent-Owner": "owner-a", "Content-Type": "application/json", "Content-Length": "2" };
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body, duplex: "half" };
+  const pending = f.app.request(`${PATH}/executions/${executionId}/resume`, init);
+  await reading;
+  const cleared = await f.app.request(`${PATH}/conversations`, { method: "DELETE", headers: { "X-Agent-Owner": "owner-a" } });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(await cleared.json(), { deletedCount: 1 });
+  bodyController.enqueue(new TextEncoder().encode("{}"));
+  bodyController.close();
+  const replay = await pending;
+  assert.equal(replay.status, 404);
+  assert.equal((await replay.json()).error.code, "EXECUTION_NOT_FOUND");
+  assert.equal(f.model.doStreamCalls.length, calls);
+});
+
+test("clear is atomic while any conversation is active, including an unfinished first turn", (t) => {
+  const f = fixture(t);
+  const request: TutoringChatRequest = { messages: [USER] };
+  const saved = f.repository.begin("owner-a", request); saved.complete("saved"); saved.release();
+  const active = f.repository.begin("owner-a", request);
+  const executionId = f.repository.executions.start("owner-a", active.id, request, active.revision);
+  assert.throws(() => f.repository.clear("owner-a"), { code: "CONVERSATION_BUSY" });
+  assert.equal(f.repository.list("owner-a", true).length, 2);
+  // The durable running status still protects a turn after its in-memory lock is released.
+  active.release();
+  assert.throws(() => f.repository.clear("owner-a"), { code: "CONVERSATION_BUSY" });
+  f.repository.executions.cancel("owner-a", executionId);
+  assert.equal(f.repository.clear("owner-a"), 2);
+  assert.deepEqual(f.repository.list("owner-a", true), []);
+});
+
+test("existing conversation databases gain the deletion marker without dropping saved rows", (t) => {
+  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
+  db.exec(`CREATE TABLE agent_conversations (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+  ); INSERT INTO agent_conversations VALUES('old','owner-a','old title',1,1,1);`);
+  const repository = new ConversationRepository(db);
+  assert.equal(repository.detail("owner-a", "old").title, "old title");
+  assert.equal(db.prepare("SELECT deleted_at FROM agent_conversations WHERE id='old'").get()!.deleted_at, null);
+  assert.equal(repository.clear("owner-a"), 1);
+  assert.deepEqual(new ConversationRepository(db).list("owner-a"), []);
+});
+
 const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
 
 function fixture(t: TestContext, path = ":memory:") {
