@@ -56,16 +56,19 @@ export class ExecutionRepository {
 
   detail(owner: string, id: string) {
     const row = this.row(owner, id);
+    const request = JSON.parse(row.request) as TutoringChatRequest;
     const input =
-      row.status === "completed"
-        ? undefined
-        : (JSON.parse(row.request) as TutoringChatRequest).messages.at(-1);
+      row.status === "completed" ? undefined : request.messages.at(-1);
     return {
       id: row.id,
       conversationId: row.conversation_id,
       status: row.status,
       answer: row.status === "completed" ? "" : row.answer,
-      input,
+      input: (request.turnSize ?? 1) > 1 ? undefined : input,
+      inputs:
+        input && (request.turnSize ?? 1) > 1
+          ? request.messages.slice(-request.turnSize!)
+          : undefined,
       errorCode: row.error_code,
       updatedAt: new Date(row.updated_at).toISOString(),
     };

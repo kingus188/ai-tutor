@@ -194,7 +194,7 @@ export class ConversationRepository {
     const persisted = this.detail(owner, id).messages;
     let incoming = request.messages;
     if (persisted.length) {
-      if (incoming.length > 1) {
+      if (incoming.length > (request.turnSize ?? 1)) {
         const matches =
           incoming.length > persisted.length &&
           persisted.every((message, index) => {
@@ -213,7 +213,10 @@ export class ConversationRepository {
           );
         incoming = incoming.slice(persisted.length);
       }
-      if (incoming.length !== 1 || incoming[0].role !== "user")
+      if (
+        incoming.length !== (request.turnSize ?? 1) ||
+        incoming.some((message) => message.role !== "user")
+      )
         throw new AppError(400, "INVALID_REQUEST", "请只发送本轮用户消息");
     }
     const messages = [...persisted, ...incoming];
