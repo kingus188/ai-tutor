@@ -32,6 +32,22 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 
 默认响应是 UTF-8 `text/plain`。`reasoning:true` 使用 `application/x-ndjson`，每行一个 `{type:"reasoning"|"text",text:string}`；输出开始后失败返回 `type:"error",code:"STREAM_INTERRUPTED"` 事件。推理只转发可用内容，不保证所有供应商都支持。纯文本模式输出后失败追加中断提示。传输分块不等于事件或字符边界，调用方应使用流式 UTF-8 解码器。响应禁止缓存和变换。断连会取消对应执行并释放流；不会自动重放已输出的答案。
 
+Multi-image callers send consecutive `user` messages, one original `image` per
+message, with question text on the final message. Optional `turnSize` (integer
+1–9) declares the number of trailing user messages in the current turn. With a
+saved conversation, send only that batch or an exact saved-history prefix
+followed by the declared batch. Omitted `turnSize` retains the single-message
+continuation contract. Mixed roles, invalid counts and rewritten history are
+rejected before model dispatch. All images enter the existing durable transcript,
+source-image tools and atomic history commit. The existing 80-message and 8 MiB
+merged-history limits still apply; there is no database migration.
+
+An unfinished execution with multiple current messages returns `inputs`, the
+ordered batch, instead of `input`. A single-message execution retains `input`.
+Resume uses the complete saved request, preserving every image. Deploy this
+provider before clients that send multi-image turns. Regression coverage is in
+`apps/server/test/conversations.test.ts`.
+
 请求 `Accept: text/event-stream` 时优先返回 SSE。`event` 为 `reasoning`、`text`、`done` 或 `error`；文字事件 `data` 是 `{text}`，完成事件是 `{conversationId,executionId}`，错误是安全的 `{code,message}`。`reasoning:true` 仍决定是否转发思路。拥有归属的流只有在历史与执行完成状态的事务提交后发送 `done`；无状态兼容流的完成事件只表示生成结束。EOF 不能替代 `done`，完成事件不证明答案正确。
 
 受信任后端可以提交 `studentContext:{grade?,gradeName?,displayName?}`：年级为 0–12 整数，名称分别最多 40 / 100 码点。它只提供辅导背景，不用于归属判断或知识水平证明。身份归属不进入模型提示词；背景可能进入持久执行指令。

@@ -72,8 +72,12 @@ export const tutoringChatRequestSchema = z.object({
     .array(chatMessageSchema)
     .min(1, "消息不能为空")
     .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
+  turnSize: z.number().int().min(1).max(9).optional(),
   // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
   reasoning: z.boolean().optional(),
   model: modelIdSchema,
-});
+}).refine((request) => request.turnSize === undefined ||
+  request.turnSize <= request.messages.length &&
+  request.messages.slice(-request.turnSize).every((message) => message.role === "user"),
+  "本轮仅支持 1 至 9 条用户消息");
 export type TutoringChatRequest = z.infer<typeof tutoringChatRequestSchema>;

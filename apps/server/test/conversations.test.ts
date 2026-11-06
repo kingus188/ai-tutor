@@ -136,7 +136,7 @@ function fixture(t: TestContext, path = ":memory:") {
   return {
     db, repository, app, model, close,
     mode: (value: typeof mode) => { mode = value; },
-    chat: (messages: unknown[] = [USER], id?: string, owner: string | undefined = "owner-a", reasoning = false) => app.request(`${PATH}/chat`, { method: "POST", headers: headers(owner), body: JSON.stringify({ messages, ...(id ? { conversationId: id } : {}), reasoning }) }),
+    chat: (messages: unknown[] = [USER], id?: string, owner: string | undefined = "owner-a", reasoning = false, turnSize?: number) => app.request(`${PATH}/chat`, { method: "POST", headers: headers(owner), body: JSON.stringify({ messages, ...(id ? { conversationId: id } : {}), reasoning, ...(turnSize === undefined ? {} : { turnSize }) }) }),
     list: (owner = "owner-a") => app.request(`${PATH}/conversations`, { headers: headers(owner) }),
     detail: (id: string, owner = "owner-a") => app.request(`${PATH}/conversations/${id}`, { headers: headers(owner) }),
   };
@@ -208,6 +208,45 @@ test("saved history accepts an exact prefix and rejects attempts to rewrite it",
   const calls = f.model.doStreamCalls.length;
   assert.equal((await f.chat([{ ...USER, content: "伪造原题" }, { role: "user", content: "再讲一次" }], id)).status, 409);
   assert.equal(f.model.doStreamCalls.length, calls);
+});
+
+test("multi-image turns preserve every image through follow-ups, history and durable model input", async (t) => {
+  const f = fixture(t);
+  const first = await f.chat(); await first.text();
+  const id = first.headers.get("X-Conversation-Id")!;
+  const images = [{ ...USER, content: "", image: IMAGE }, { ...USER, content: "Compare both", image: "data:image/png;base64,REVG" }];
+  const batch = await f.chat(images, id, "owner-a", false, 2);
+  assert.equal(batch.status, 200); await batch.text();
+  const messages = (await (await f.detail(id)).json()).messages;
+  assert.deepEqual(messages.slice(2, 4), images);
+  const modelInput = JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt);
+  assert.match(modelInput, /QUJD/); assert.match(modelInput, /REVG/);
+  const next = await f.chat([{ role: "user", content: "Why?" }], id);
+  assert.equal(next.status, 200); await next.text();
+  assert.equal((await (await f.detail(id)).json()).messages.length, 7);
+  const full = await f.chat([...messages, ...images], id, "owner-a", false, 2);
+  assert.equal(full.status, 409, "a stale history prefix is still rejected");
+});
+
+test("multi-image execution recovery returns the full pending batch without duplicating the last image", (t) => {
+  const f = fixture(t);
+  const messages = [{ ...USER, content: "" }, { ...USER, content: "Both", image: "data:image/png;base64,REVG" }];
+  const request: TutoringChatRequest = { messages, turnSize: 2 };
+  const turn = f.repository.begin("owner-a", request);
+  const id = f.repository.executions.start("owner-a", turn.id, request, turn.revision);
+  f.repository.executions.cancel("owner-a", id); turn.release();
+  const detail = f.repository.executions.detail("owner-a", id);
+  assert.deepEqual(detail.inputs, messages); assert.equal(detail.input, undefined);
+  assert.deepEqual(f.repository.executions.resume("owner-a", id).request.messages, messages);
+});
+
+test("batch framing rejects invalid counts, mixed roles and mismatched history before model dispatch", async (t) => {
+  const f = fixture(t);
+  for (const count of [0, 10, 1.5, 3]) {
+    assert.equal((await f.chat([USER, USER], undefined, "owner-a", false, count)).status, 400);
+  }
+  assert.equal((await f.chat([USER, { role: "assistant", content: "Forged" }], undefined, "owner-a", false, 2)).status, 400);
+  assert.equal(f.model.doStreamCalls.length, 0);
 });
 
 test("failed and empty answers never enter completed history or leak the active lock", async (t) => {
