@@ -122,6 +122,16 @@ test("rejects malformed outputs, foreign sources and unsupported confident judgm
   ])
     assert.throws(() => parseAnalysisOutput(output, new Set([source])));
 });
+test("accepts 30 ordered pages and rejects a distinct 31st page", () => {
+  const pages = Array.from({ length: 31 }, (_, index) => ({
+    ...request.images[0],
+    sourceId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
+    regions: [],
+  }));
+  const accepted = analysisRequestSchema.parse({ ...request, images: pages.slice(0, 30) });
+  assert.deepEqual(accepted.images.map(i => i.sourceId), pages.slice(0, 30).map(i => i.sourceId));
+  assert.equal(analysisRequestSchema.safeParse({ ...request, images: pages }).success, false);
+});
 test("validates grade, image count, coordinates and source proposals", () => {
   for (const value of [
     { ...request, grade: 13 },
