@@ -15,6 +15,7 @@ const MAX_CLIENTS = 10_000;
 const MODEL_PATHS = new Set([
   `${API_PREFIX}/problems/recognize`,
   `${API_PREFIX}/problems/solve`,
+  `${API_PREFIX}/problems/analyze-images`,
   `${API_PREFIX}/tutoring/chat`,
 ]);
 const MODEL_TEST_PATH = new RegExp(`^${API_PREFIX}/llm/models/[^/]+/test$`);

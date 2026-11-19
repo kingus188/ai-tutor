@@ -1,0 +1,399 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MockLanguageModelV4 } from "ai/test";
+import { createApp } from "../src/app";
+import { loadConfig } from "../src/config";
+import {
+  analysisRequestSchema,
+  parseAnalysisOutput,
+} from "../src/modules/problem/image-analysis.routes";
+const source = "11111111-1111-4111-8111-111111111111";
+const other = "22222222-2222-4222-8222-222222222222";
+const region = { sourceId: source, x0: 0, y0: 0, x1: 1, y1: 1 };
+const question = {
+  subject: 2,
+  statement: "1+1",
+  studentAnswer: null,
+  referenceAnswer: "2",
+  explanation: "",
+  outcome: "unknown",
+  evidence: "",
+  regions: [region],
+};
+const key = "k".repeat(32);
+const request = {
+  grade: 3,
+  images: [
+    {
+      sourceId: source,
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      width: 100,
+      height: 100,
+      regions: [region],
+    },
+  ],
+};
+function setup(output = JSON.stringify({ questions: [question] })) {
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: "text", text: output }],
+      finishReason: { unified: "stop", raw: undefined },
+      usage: {
+        inputTokens: {
+          total: 1,
+          noCache: 1,
+          cacheRead: undefined,
+          cacheWrite: undefined,
+        },
+        outputTokens: { total: 1, text: 1, reasoning: undefined },
+      },
+      warnings: [],
+    }),
+  });
+  const app = createApp({
+    model,
+    imageAnalysis: {
+      key,
+      modelId: "vision",
+      enabledModels: () => [{ id: "vision" }],
+    },
+  });
+  return { model, app };
+}
+test("keeps front/back question label, reading order and unknown without fabricated attempt", () => {
+  const regions = [{ ...region, sourceId: other }, region];
+  const result = parseAnalysisOutput(
+    JSON.stringify({
+      questions: [{ ...question, questionNumber: "三、2（1）", regions }],
+    }),
+    new Set([source, other]),
+  );
+  assert.equal(result.length, 1);
+  assert.equal(result[0].questionNumber, "三、2（1）");
+  assert.deepEqual(result[0].regions, regions);
+  assert.equal(result[0].studentAnswer, null);
+  assert.equal(result[0].outcome, "unknown");
+});
+test("accepts missing, null and repeated printed labels without merging questions", () => {
+  for (const questionNumber of [undefined, null, "1", "a".repeat(64)]) {
+    const result = parseAnalysisOutput(
+      JSON.stringify({
+        questions: [
+          { ...question, questionNumber },
+          { ...question, questionNumber },
+        ],
+      }),
+      new Set([source]),
+    );
+    assert.equal(result.length, 2);
+    assert.equal(result[0].questionNumber, questionNumber);
+    assert.equal(result[1].questionNumber, questionNumber);
+  }
+});
+test("rejects invalid printed labels rather than trimming or repairing them", () => {
+  for (const questionNumber of [
+    "",
+    " ",
+    " 1",
+    "1 ",
+    "1\n",
+    "1\u0000",
+    "1\u0085",
+    "a".repeat(65),
+    1,
+    {},
+    [],
+  ])
+    assert.throws(() =>
+      parseAnalysisOutput(
+        JSON.stringify({ questions: [{ ...question, questionNumber }] }),
+        new Set([source]),
+      ),
+    );
+});
+test("rejects malformed outputs, foreign sources and unsupported confident judgments", () => {
+  for (const output of [
+    "not JSON",
+    JSON.stringify({ questions: [{ ...question, subject: 10 }] }),
+    JSON.stringify({ questions: [{ ...question, outcome: "correct" }] }),
+    JSON.stringify({
+      questions: [{ ...question, regions: [{ ...region, sourceId: other }] }],
+    }),
+  ])
+    assert.throws(() => parseAnalysisOutput(output, new Set([source])));
+});
+test("validates grade, image count, coordinates and source proposals", () => {
+  for (const value of [
+    { ...request, grade: 13 },
+    { ...request, images: [] },
+    { ...request, images: Array(10).fill(request.images[0]) },
+    {
+      ...request,
+      images: [{ ...request.images[0], regions: [{ ...region, x1: 0 }] }],
+    },
+    {
+      ...request,
+      images: [
+        { ...request.images[0], regions: [{ ...region, sourceId: other }] },
+      ],
+    },
+  ])
+    assert.equal(analysisRequestSchema.safeParse(value).success, false);
+});
+test("validates large base64 images without regex stack overflow and rejects malformed padding", () => {
+  const validate = (dataUrl: string) =>
+    analysisRequestSchema.safeParse({
+      ...request,
+      images: [{ ...request.images[0], dataUrl }],
+    }).success;
+  assert.equal(
+    validate("data:image/png;base64," + "AAAA".repeat(1600000)),
+    true,
+  );
+  for (const body of [
+    "",
+    "A",
+    "AAA",
+    "A===",
+    "AA=",
+    "AAA==",
+    "AA==AAAA",
+    "AAAA\n",
+    "!!!!",
+  ])
+    assert.equal(validate("data:image/png;base64," + body), false);
+  for (const body of ["AAAA", "AA==", "AAA="])
+    assert.equal(validate("data:image/png;base64," + body), true);
+});
+test("requires service key, rejects browser access and oversized payloads without a model call", async () => {
+  const { app, model } = setup();
+  for (const [headers, body, status] of [
+    [{ "Content-Type": "application/json" }, JSON.stringify(request), 401],
+    [
+      {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+        Origin: "https://browser.test",
+      },
+      JSON.stringify(request),
+      403,
+    ],
+    [
+      { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key },
+      "x".repeat(8 * 1024 * 1024 + 1),
+      413,
+    ],
+  ] as const)
+    assert.equal(
+      (
+        await app.request("/api/v1/problems/analyze-images", {
+          method: "POST",
+          headers,
+          body,
+        })
+      ).status,
+      status,
+    );
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+test("returns validated contract and rejects malformed provider response", async () => {
+  for (const [output, status] of [
+    [JSON.stringify({ questions: [question] }), 200],
+    ["broken", 502],
+  ] as const) {
+    const { app, model } = setup(output);
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(request),
+    });
+    assert.equal(response.status, status);
+    assert.equal(model.doGenerateCalls.length, 1);
+    assert.deepEqual(model.doGenerateCalls[0].providerOptions?.aiTutor, {
+      operation: "solve",
+      attempt: 1,
+      model: "vision",
+    });
+    if (status === 200)
+      assert.deepEqual(await response.json(), {
+        model: "vision",
+        questions: [question],
+      });
+  }
+});
+test("rejects already cancelled requests before model work", async () => {
+  const { app, model } = setup();
+  const controller = new AbortController();
+  controller.abort();
+  const response = await app.request(
+    new Request("http://localhost/api/v1/problems/analyze-images", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(request),
+    }),
+  );
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, "REQUEST_CANCELLED");
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("analysis stays unavailable without dedicated configuration or enabled profile", async () => {
+  const model = new MockLanguageModelV4();
+  for (const imageAnalysis of [
+    undefined,
+    { key, modelId: "vision", enabledModels: () => [] },
+  ]) {
+    const app = createApp({ model, imageAnalysis });
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(request),
+    });
+    assert.equal(response.status, 503);
+  }
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("analysis respects per-minute limit before a second model call", async () => {
+  const { model } = setup();
+  const app = createApp({
+    model,
+    rateLimit: { requestsPerMinute: 1, trustProxy: false },
+    imageAnalysis: {
+      key,
+      modelId: "vision",
+      enabledModels: () => [{ id: "vision" }],
+    },
+  });
+  const first = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Emenda-Analysis-Key": key,
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(first.status, 200);
+  assert.equal(model.doGenerateCalls.length, 1);
+  const second = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Emenda-Analysis-Key": key,
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(second.status, 429);
+  assert.equal((await second.json()).error.code, "RATE_LIMITED");
+  assert.equal(model.doGenerateCalls.length, 1);
+});
+
+test(
+  "propagates cancellation during generation without retrying",
+  { timeout: 2000 },
+  async () => {
+    let notifyStarted!: (signal: AbortSignal) => void;
+    const started = new Promise<AbortSignal>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const model = new MockLanguageModelV4({
+      doGenerate: async ({ abortSignal }) => {
+        assert.ok(abortSignal);
+        notifyStarted(abortSignal);
+        return new Promise((_resolve, reject) => {
+          abortSignal.addEventListener(
+            "abort",
+            () => reject(abortSignal.reason),
+            { once: true },
+          );
+        });
+      },
+    });
+    const app = createApp({
+      model,
+      imageAnalysis: {
+        key,
+        modelId: "vision",
+        enabledModels: () => [{ id: "vision" }],
+      },
+    });
+    const controller = new AbortController();
+    const response = app.request(
+      new Request("http://localhost/api/v1/problems/analyze-images", {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Emenda-Analysis-Key": key,
+        },
+        body: JSON.stringify(request),
+      }),
+    );
+    const signal = await started;
+    controller.abort();
+    assert.equal(
+      (await (await response).json()).error.code,
+      "REQUEST_CANCELLED",
+    );
+    assert.equal(signal.aborted, true);
+    assert.equal(model.doGenerateCalls.length, 1);
+  },
+);
+
+test("does not retry failed analysis or expose provider diagnostics", async () => {
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw new Error("synthetic-private-diagnostic");
+    },
+  });
+  const app = createApp({
+    model,
+    imageAnalysis: {
+      key,
+      modelId: "vision",
+      enabledModels: () => [{ id: "vision" }],
+    },
+  });
+  const response = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Emenda-Analysis-Key": key,
+    },
+    body: JSON.stringify(request),
+  });
+  assert.equal(response.status, 502);
+  assert.equal(
+    (await response.json()).error.code,
+    "ANALYSIS_PROVIDER_UNAVAILABLE",
+  );
+  assert.equal(model.doGenerateCalls.length, 1);
+});
+
+test("configuration validates the independent key and configured model profile", () => {
+  const base = {
+    LLM_API_KEY: "synthetic-provider-key",
+    EMENDA_ANALYSIS_KEY: key,
+  };
+  const modelId = loadConfig(base).LLM_MODEL_PROFILES[0].id;
+  assert.equal(
+    loadConfig({ ...base, QUESTION_INTAKE_MODEL: modelId })
+      .QUESTION_INTAKE_MODEL,
+    modelId,
+  );
+  assert.throws(() =>
+    loadConfig({ ...base, QUESTION_INTAKE_MODEL: "missing-profile" }),
+  );
+  for (const invalid of ["", "short", "k".repeat(257)])
+    assert.throws(() => loadConfig({ ...base, EMENDA_ANALYSIS_KEY: invalid }));
+});

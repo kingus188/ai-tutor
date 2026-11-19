@@ -40,6 +40,11 @@ const dependencies = {
   learningUrl: config.RUOYU_LEARNING_URL,
   questionsEnabled: config.RUOYU_QUESTIONS_ENABLED,
   collectionToken: config.QUESTION_COLLECTION_KEY,
+  imageAnalysis: {
+    key: config.EMENDA_ANALYSIS_KEY,
+    modelId: config.QUESTION_INTAKE_MODEL,
+    enabledModels: models.catalog,
+  },
   questionAnalysis: config.RUOYU_QUESTIONS_ENABLED
     ? new QuestionAnalysisService(
         db,

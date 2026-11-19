@@ -8,6 +8,10 @@ import { llmRateLimit } from "./http/llm-rate-limit";
 import { AppError, errorBody, handleError } from "./http/errors";
 import { allowedClientsOnly } from "./modules/integration/allowed-clients";
 import { problemRoutes } from "./modules/problem/problem.routes";
+import {
+  imageAnalysisRoutes,
+  type ImageAnalysisDeps,
+} from "./modules/problem/image-analysis.routes";
 import { createProblemService } from "./modules/problem/problem.service";
 import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import type { ConversationRepository } from "./modules/tutoring/conversation.repository";
@@ -22,6 +26,7 @@ import {
 
 export interface AppDeps {
   model: LanguageModel;
+  imageAnalysis?: Omit<ImageAnalysisDeps, "model">;
   conversations?: ConversationRepository;
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
@@ -77,6 +82,10 @@ export function createApp(deps: AppDeps): Hono {
   app.route(
     `${API_PREFIX}/problems`,
     problemRoutes(createProblemService(deps)),
+  );
+  app.route(
+    `${API_PREFIX}/problems`,
+    imageAnalysisRoutes({ model: deps.model, ...deps.imageAnalysis }),
   );
   app.route(
     `${API_PREFIX}/tutoring`,

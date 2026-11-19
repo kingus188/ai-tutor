@@ -101,6 +101,8 @@ const configSchema = z
       .default("false")
       .transform((value) => value === "true"),
     QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
+    EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
+    QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
     QUESTION_ANALYSIS_MODEL: z.string().min(1).optional(),
     QUESTION_COLLECTION_KEY: z.string().min(32).max(256).optional(),
     // Keep the former file location so existing quotas and model order survive.
@@ -271,6 +273,7 @@ function validatedProfiles(
   for (const id of [
     config.QUESTION_ORGANIZER_MODEL,
     config.QUESTION_ANALYSIS_MODEL,
+    config.QUESTION_INTAKE_MODEL,
   ])
     if (id && !profiles.some((profile) => profile.id === id))
       throw new Error("配置错误：题目处理模型不在现有模型配置中");
