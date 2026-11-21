@@ -1,10 +1,12 @@
-# 发布 Release 时自动构建多架构镜像并推到 GitHub Container Registry。
-# 产物：ghcr.io/kingus188/ai-tutor:<版本> 和 :latest，amd64 / arm64 都有。
+# RC 标签或正式 Release 构建多架构镜像，只有正式版本更新 :latest。
+# 产物：ghcr.io/kingus188/ai-tutor:<版本>，amd64 / arm64 都有。
 # 镜像默认私有，首次发布后在 https://github.com/users/kingus188/packages
 # 的 Package settings 里可以改为 public。
 name: docker-release
 
 on:
+  push:
+    tags: ['v*-rc.*']
   release:
     types: [published]
   workflow_dispatch: {}
@@ -14,6 +16,7 @@ env:
 
 jobs:
   build-and-push:
+    if: github.event_name != 'release' || !contains(github.ref_name, '-rc.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,9 +50,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !github.event.release.prerelease }}
 
       - name: 构建并推送
         uses: docker/build-push-action@v6
