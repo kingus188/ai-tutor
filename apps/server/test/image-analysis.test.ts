@@ -33,11 +33,14 @@ const request = {
     },
   ],
 };
-function setup(output = JSON.stringify({ questions: [question] })) {
+function setup(
+  output = JSON.stringify({ questions: [question] }),
+  finishReason: "stop" | "length" = "stop",
+) {
   const model = new MockLanguageModelV4({
     doGenerate: async () => ({
       content: [{ type: "text", text: output }],
-      finishReason: { unified: "stop", raw: undefined },
+      finishReason: { unified: finishReason, raw: undefined },
       usage: {
         inputTokens: {
           total: 1,
@@ -60,6 +63,69 @@ function setup(output = JSON.stringify({ questions: [question] })) {
   });
   return { model, app };
 }
+test("revision forwards original context, preserves known IDs and rejects foreign IDs", async () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const current = { ...question, id };
+  for (const returned of [id, "44444444-4444-4444-8444-444444444444"]) {
+    const { app } = setup(
+      JSON.stringify({ questions: [{ ...current, id: returned }] }),
+    );
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify({
+        ...request,
+        revision: {
+          instruction: "Include the continuation on the original",
+          scope: "questions",
+          questions: [current],
+        },
+      }),
+    });
+    assert.equal(response.status, returned === id ? 200 : 502);
+    if (returned === id)
+      assert.equal((await response.json()).questions[0].id, id);
+  }
+  assert.equal(
+    analysisRequestSchema.safeParse({
+      ...request,
+      revision: {
+        instruction: "Fix",
+        scope: "regions",
+        questions: [{ ...current, regions: [{ ...region, sourceId: other }] }],
+      },
+    }).success,
+    false,
+  );
+});
+test("returns 40 questions in order and rejects output-limited valid JSON", async () => {
+  const questions = Array.from({ length: 40 }, (_, i) => ({
+    ...question,
+    questionNumber: String(i + 1),
+  }));
+  for (const finishReason of ["stop", "length"] as const) {
+    const { app } = setup(
+      JSON.stringify({
+        questions: finishReason === "stop" ? questions : questions.slice(0, 32),
+      }),
+      finishReason,
+    );
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(request),
+    });
+    assert.equal(response.status, finishReason === "stop" ? 200 : 502);
+    if (finishReason === "stop")
+      assert.deepEqual(await response.json(), { model: "vision", questions });
+  }
+});
 test("keeps front/back question label, reading order and unknown without fabricated attempt", () => {
   const regions = [{ ...region, sourceId: other }, region];
   const result = parseAnalysisOutput(
@@ -128,9 +194,18 @@ test("accepts 30 ordered pages and rejects a distinct 31st page", () => {
     sourceId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
     regions: [],
   }));
-  const accepted = analysisRequestSchema.parse({ ...request, images: pages.slice(0, 30) });
-  assert.deepEqual(accepted.images.map(i => i.sourceId), pages.slice(0, 30).map(i => i.sourceId));
-  assert.equal(analysisRequestSchema.safeParse({ ...request, images: pages }).success, false);
+  const accepted = analysisRequestSchema.parse({
+    ...request,
+    images: pages.slice(0, 30),
+  });
+  assert.deepEqual(
+    accepted.images.map((i) => i.sourceId),
+    pages.slice(0, 30).map((i) => i.sourceId),
+  );
+  assert.equal(
+    analysisRequestSchema.safeParse({ ...request, images: pages }).success,
+    false,
+  );
 });
 test("validates grade, image count, coordinates and source proposals", () => {
   for (const value of [
