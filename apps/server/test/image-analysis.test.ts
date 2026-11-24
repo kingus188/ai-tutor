@@ -101,6 +101,56 @@ test("revision forwards original context, preserves known IDs and rejects foreig
     false,
   );
 });
+test("accepts image-only analysis and independently preserves each content grade", async () => {
+  const { app } = setup(
+    JSON.stringify({
+      questions: [
+        {
+          ...question,
+          grade: 6,
+          outcome: "correct",
+          studentAnswer: "2",
+          evidence: "Equals 2",
+          explanation: undefined,
+        },
+        {
+          ...question,
+          grade: 8,
+          statement: "x + 2 = 3",
+          explanation: undefined,
+          evidence: undefined,
+        },
+        { ...question, grade: null, statement: "Unknown curriculum" },
+      ],
+    }),
+  );
+  const response = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Emenda-Analysis-Key": key,
+    },
+    body: JSON.stringify({ images: request.images }),
+  });
+  assert.equal(response.status, 200);
+  const { questions } = await response.json();
+  assert.deepEqual(
+    questions.map((q: { grade: number | null }) => q.grade),
+    [6, 8, null],
+  );
+  assert.equal(questions[0].explanation, "");
+  assert.equal(questions[0].evidence, "Equals 2");
+  assert.equal(questions[1].evidence, "");
+  for (const grade of [0, 13, 6.5]) {
+    assert.throws(() =>
+      parseAnalysisOutput(
+        JSON.stringify({ questions: [{ ...question, grade }] }),
+        new Set([source]),
+      ),
+    );
+  }
+});
+
 test("returns 40 questions in order and rejects output-limited valid JSON", async () => {
   const questions = Array.from({ length: 40 }, (_, i) => ({
     ...question,

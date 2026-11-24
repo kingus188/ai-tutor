@@ -32,6 +32,42 @@ test("saved annotations organize without another model call; exports replay with
   } finally { db.close(); }
 });
 
+test("an unanswered worksheet photo exports as unknown, not as a wrong attempt", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const repository = new ConversationRepository(db);
+    const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+    const crop = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Af3//2Q==";
+    const turn = repository.begin("student", {
+      messages: [{ role: "user", content: "请告诉我答案", image }],
+    });
+    const operation = randomUUID(), assetId = randomUUID();
+    repository.questions.bindOperation(operation, "student", turn.id, randomUUID(), 0);
+    const annotation: QuestionAnnotation = {
+      id: randomUUID(), subject: 2, statement: "2 + 2 = ?", sourcePositions: [0],
+      assetIds: [assetId], outcome: "unknown", knowledgePoints: ["加法"],
+    };
+    turn.complete("照片上没看到你的作答，可以先试一步。", undefined, {
+      meta: { version: 1, status: "prepared", problems: [annotation] },
+      assets: [{ id: assetId, sourcePosition: 0, box: { x1: 0, y1: 0, x2: 1000, y2: 1000 }, width: 1, height: 1, image: crop }],
+    });
+    turn.release();
+    const model = new MockLanguageModelV4({ doGenerate: async () => { throw new Error("Prepared photo should not need another model call"); } });
+    await new QuestionOrganizer(repository, model, "ordinary").run();
+    const key = "s".repeat(64);
+    const app = createApp({ model, conversations: repository, collectionToken: key });
+    const response = await app.request(`/api/v1/tutoring/question-operations/${operation}`, {
+      headers: { "X-Agent-Owner": "student", "X-Question-Collection-Key": key },
+    });
+    assert.equal(response.status, 200);
+    const { status, result } = await response.json();
+    assert.equal(status, "completed");
+    assert.deepEqual(result.events.map(({ question }: { question: QuestionAnnotation }) => question), [annotation]);
+    assert.deepEqual(result.assets.map(({ id, image }: { id: string; image: string }) => ({ id, image })), [{ id: assetId, image: crop }]);
+    assert.equal(model.doGenerateCalls.length, 0);
+  } finally { db.close(); }
+});
+
 test("plain text fallback uses the explicit ordinary model and never fabricates an attempt", async () => {
   const db = new DatabaseSync(":memory:");
   try {

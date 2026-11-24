@@ -111,8 +111,18 @@ export function tutoringRoutes(
       : undefined;
     const sourcePosition = turn.messages.length - 1;
     let draft: QuestionDraft | undefined;
+    let questionSourcePosition = sourcePosition;
+    while (
+      questionSourcePosition >= 0 &&
+      turn.messages[questionSourcePosition].role !== "user"
+    ) {
+      questionSourcePosition--;
+    }
+    const operationId =
+      questionSourcePosition >= 0
+        ? c.req.header("X-Question-Operation")
+        : undefined;
     try {
-      const operationId = c.req.header("X-Question-Operation");
       if (options.questionsEnabled && operationId) {
         if (!z.uuid().safeParse(operationId).success)
           throw new AppError(400, "INVALID_REQUEST", "无效的题目整理任务");
@@ -121,7 +131,7 @@ export function tutoringRoutes(
           scope,
           turn.id,
           executionId,
-          sourcePosition,
+          questionSourcePosition,
         );
       }
       const inputKey = turnIdentity({ ...request, messages: turn.messages });
@@ -190,6 +200,8 @@ export function tutoringRoutes(
                       options.learningUrl,
                       c.req.header(LEARNING_TOKEN_HEADER)!,
                       draft,
+                      undefined,
+                      !!operationId,
                     )
                   : {}),
               }

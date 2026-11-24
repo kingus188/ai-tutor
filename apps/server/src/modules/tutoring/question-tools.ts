@@ -219,6 +219,7 @@ export function questionTools(
   token: string,
   draft: QuestionDraft,
   fetcher: typeof fetch = fetch,
+  exportEnabled = false,
 ): ToolSet {
   const preparations = new Map<string, Promise<unknown>>();
   return {
@@ -345,7 +346,10 @@ export function questionTools(
     }),
     record_questions: tool({
       description:
-        "Record lightweight, source-based question metadata during tutoring. Include all discussed questions; reuse an existing id for follow-up. sourcePositions are zero-based USER message positions in the full history. A photo needs prepared assetIds first. Record an attempt ONLY when the student actually supplied an answer/work: quote their exact text, or supply the prepared region assetId showing their actual work. Merely asking, not understanding, a tutor answer or a warning about common errors is NOT an incorrect attempt. Mark incorrect only with a clear comparison and evidence; otherwise unknown. Do not invent a cause or force the student to answer. Keep referenceAnswer per selected question and treat it as model-generated. A later correct attempt is progress, not retraction. Use retractsMistake only to correct an erroneous judgment of the same original attempt; keep other genuine wrong attempts. Changes take effect only after the ordinary answer is saved; this tool does not claim a successful mistake-book import.",
+        "Record lightweight, source-based question metadata during tutoring. Include all discussed questions; reuse an existing id for follow-up. sourcePositions are zero-based USER message positions in the full history. A photo needs prepared assetIds first. Record an attempt ONLY when the student actually supplied an answer/work: quote their exact text, or supply the prepared region assetId showing their actual work. Merely asking, not understanding, a tutor answer or a warning about common errors is NOT an incorrect attempt. Mark incorrect only with a clear comparison and evidence; otherwise unknown. Do not invent a cause or force the student to answer. Keep referenceAnswer per selected question and treat it as model-generated. A later correct attempt is progress, not retraction. Use retractsMistake only to correct an erroneous judgment of the same original attempt; keep other genuine wrong attempts. Changes take effect only after the ordinary answer is saved; this tool does not claim a successful mistake-book import." +
+        (exportEnabled
+          ? " 当前有记录通道：未作答的拍照提问可随本轮回答提交；不填 attempt，outcome 为 unknown。"
+          : " 当前没有对外记录通道：学生话术不得声称未作答提问会被记录。"),
       inputSchema: z
         .object({ problems: z.array(inputSchema).min(1).max(10) })
         .strict(),
