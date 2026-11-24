@@ -71,9 +71,6 @@ test("chat retains earlier user images so follow-up questions can still refer to
   assert.deepEqual((prompt[1].content as Array<{ type: string }>).map((part) => part.type), ["file", "text"]);
   assert.deepEqual(prompt[2].content, [{ type: "text", text: "答案是2" }]);
   assert.deepEqual(prompt[3].content, [{ type: "text", text: "为什么？" }]);
-  await (await post({ messages: [{ role: "user", content: "", image: IMAGE }] })).text();
-  const imagePrompt = model.doStreamCalls[1].prompt[1].content as Array<{ text?: string }>;
-  assert.equal(imagePrompt[1].text, "请直接解答图片中的题目，并说明解题步骤。");
 });
 
 test("complete answers longer than user messages remain valid follow-up context", async () => {

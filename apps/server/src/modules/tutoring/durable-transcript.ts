@@ -2,7 +2,7 @@ import type { ChatMessage } from "@ai-tutor/shared";
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 
-const DEFAULT_IMAGE_TEXT = "请直接解答图片中的题目，并说明解题步骤。";
+const DEFAULT_IMAGE_TEXT = "请帮我看看这张题图。";
 
 export function toDurableMessage(message: ChatMessage): Message {
   if (message.role === "user") {
