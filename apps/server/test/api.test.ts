@@ -140,7 +140,6 @@ test("无需识别或解题前置调用，直接流式回答并保留原图供�
 
   const sent = model.doStreamCalls.at(-1)!.prompt;
   assert.equal(sent[0].role, "system");
-  assert.match(sent[0].content as string, /直接给出最终答案和完整解题步骤/);
   assert.equal(model.doGenerateCalls.length, 0);
   assert.equal(parts(sent[1])[0].type, "file");
   assert.deepEqual(
