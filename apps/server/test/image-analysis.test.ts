@@ -63,10 +63,10 @@ function setup(
   });
   return { model, app };
 }
-test("revision forwards original context, preserves known IDs and rejects foreign IDs", async () => {
-  const id = "33333333-3333-4333-8333-333333333333";
+test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
+  const id = "33333333-3333-eeee-eeee-333333333333";
   const current = { ...question, id };
-  for (const returned of [id, "44444444-4444-4444-8444-444444444444"]) {
+  for (const returned of [id, "44444444-4444-eeee-eeee-444444444444"]) {
     const { app } = setup(
       JSON.stringify({ questions: [{ ...current, id: returned }] }),
     );
@@ -88,6 +88,25 @@ test("revision forwards original context, preserves known IDs and rejects foreig
     assert.equal(response.status, returned === id ? 200 : 502);
     if (returned === id)
       assert.equal((await response.json()).questions[0].id, id);
+  }
+  for (const [invalidId, sourceId] of [
+    ["not-a-guid", source],
+    [id, id],
+  ]) {
+    assert.equal(
+      analysisRequestSchema.safeParse({
+        ...request,
+        images: [{ ...request.images[0], sourceId, regions: [] }],
+        revision: {
+          instruction: "Fix",
+          scope: "questions",
+          questions: [
+            { ...current, id: invalidId, regions: [{ ...region, sourceId }] },
+          ],
+        },
+      }).success,
+      false,
+    );
   }
   assert.equal(
     analysisRequestSchema.safeParse({
