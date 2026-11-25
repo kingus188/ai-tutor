@@ -51,9 +51,11 @@ export const questionNumberSchema = z
   .refine((value) => value === value.trim() && !/\p{Cc}/u.test(value))
   .nullable()
   .optional();
+// Emenda stores deterministic .NET GUIDs whose hash bytes need not encode an RFC UUID version/variant.
+const worksheetQuestionId = z.guid().transform((value) => value.toLowerCase());
 const draft = z
   .object({
-    id: uuid.optional(),
+    id: worksheetQuestionId.optional(),
     questionNumber: questionNumberSchema,
     subject: z.number().int().min(1).max(9),
     grade: z.number().int().min(1).max(12).nullish(),
