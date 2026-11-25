@@ -15,16 +15,16 @@ export const questionAttemptSchema = z.object({
 
 export const questionAnnotationSchema = z.object({
   id: z.uuid(),
-  subject: z.number().int().min(0).max(9),
+  subject: z.number().int().min(0).max(9).describe("Subject codes: 0 unknown, 1 Chinese, 2 Mathematics, 3 English, 4 Physics, 5 Chemistry, 6 Biology, 7 History, 8 Geography, 9 Politics. Use 0 when the subject cannot be established; do not invent a different numbering scheme."),
   statement: z.string().min(1).max(4000),
   sourcePositions: z.array(z.number().int().min(0).max(79)).min(1).max(10),
   assetIds: z.array(z.uuid()).max(10),
   attempt: questionAttemptSchema.optional(),
   outcome: z.enum(["unknown", "incorrect", "correct"]),
   retractsMistake: z.boolean().optional(),
-  evidence: z.string().max(4000).optional(),
+  evidence: z.string().max(4000).optional().describe("For an actual incorrect attempt, identify the specific worked step or missing concept shown by the student's quoted work and compare it with the supported answer. Describe this observed sticking point, not a psychological cause or a general weakness. Without actual work, describe uncertainty or general task evidence without attributing a gap to this student."),
   referenceAnswer: z.string().max(8000).optional(),
-  knowledgePoints: z.array(z.string().min(1).max(100)).max(10),
+  knowledgePoints: z.array(z.string().min(1).max(100)).max(10).describe("Specific curriculum concepts relevant to this question. With an actual incorrect attempt, prioritize the concepts implicated by the sticking point in evidence; do not add a broad syllabus list. Without actual work these are question topic tags only, never a student weakness or mastery assessment."),
 }).strict().refine(question => question.outcome !== "incorrect" || !!question.attempt && !!question.evidence?.trim(), "An incorrect attempt needs evidence")
   .refine(question => !question.retractsMistake || question.outcome !== "incorrect" && !!question.attempt && !!question.evidence?.trim(), "Retracting a judgement needs the original attempt and evidence");
 
