@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const SUBJECT_CODES_DESCRIPTION = "1 Chinese, 2 Mathematics, 3 English, 4 Physics, 5 Chemistry, 6 Biology, 7 History, 8 Geography, 9 Politics";
+
 export const questionBoxSchema = z.object({
   x1: z.number().int().min(0).max(1000),
   y1: z.number().int().min(0).max(1000),
@@ -15,7 +17,7 @@ export const questionAttemptSchema = z.object({
 
 export const questionAnnotationSchema = z.object({
   id: z.uuid(),
-  subject: z.number().int().min(0).max(9).describe("Subject codes: 0 unknown, 1 Chinese, 2 Mathematics, 3 English, 4 Physics, 5 Chemistry, 6 Biology, 7 History, 8 Geography, 9 Politics. Use 0 when the subject cannot be established; do not invent a different numbering scheme."),
+  subject: z.number().int().min(0).max(9).describe(`Subject codes: 0 unknown, ${SUBJECT_CODES_DESCRIPTION}. Use 0 when the subject cannot be established; do not invent a different numbering scheme.`),
   statement: z.string().min(1).max(4000),
   sourcePositions: z.array(z.number().int().min(0).max(79)).min(1).max(10),
   assetIds: z.array(z.uuid()).max(10),
