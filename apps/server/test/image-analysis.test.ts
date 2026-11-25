@@ -101,6 +101,59 @@ test("revision forwards original context, preserves known IDs and rejects foreig
     false,
   );
 });
+test("requests a full worksheet transcription and intact diagram in initial and revised analysis", async () => {
+  const id = "33333333-3333-4333-8333-333333333333";
+  const fullStatement = [
+    "如图，在平行四边形 ABCD 中，∠D = 60°。以 B 为圆心、AB 为半径作弧，交 BC 于 E。",
+    "分别以 A、E 为圆心，以大于 ½AE 的长为半径作弧，两弧交于 P。",
+    "作射线 BP 交 AD 于 F，此时恰有 CF ⊥ AD。",
+    "若 AB = 4，则平行四边形 ABCD 的面积是 ______。",
+  ].join("\n");
+  const regions = [
+    { ...region, x1: 0.62, y1: 0.5 },
+    { ...region, x0: 0.63, y1: 0.5 },
+  ];
+  const draft = {
+    ...question,
+    questionNumber: "13",
+    statement: fullStatement,
+    regions,
+  };
+  const revision = {
+    instruction: "Restore the original wording and diagram",
+    scope: "questions",
+    questions: [{ ...draft, id, statement: "按图作弧得 E 及角平分线 BF。" }],
+  };
+  for (const body of [request, { ...request, revision }]) {
+    const { app, model } = setup(
+      JSON.stringify({ questions: [{ ...draft, id }] }),
+    );
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200);
+    const result = (await response.json()).questions[0];
+    assert.equal(result.statement, fullStatement);
+    assert.deepEqual(result.regions, regions);
+
+    const message = model.doGenerateCalls[0]?.prompt.find(
+      (entry) => entry.role === "user",
+    );
+    const prompt =
+      message?.content.find((part) => part.type === "text")?.text ?? "";
+    assert.match(prompt, /transcribe the complete printed question/i);
+    assert.match(prompt, /do not summarize, paraphrase/i);
+    assert.match(prompt, /entire diagram[^.]+labels/i);
+    assert.doesNotMatch(prompt, /keep text concise/i);
+    if ("revision" in body) assert.match(prompt, /use original images/i);
+  }
+});
+
 test("accepts image-only analysis and independently preserves each content grade", async () => {
   const { app } = setup(
     JSON.stringify({
