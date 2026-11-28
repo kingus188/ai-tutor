@@ -120,6 +120,75 @@ test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question 
     false,
   );
 });
+test("revision passes a requested collection of a correct question through; automatic analysis never sets it", async () => {
+  const id = "33333333-3333-eeee-eeee-333333333333";
+  const correct = {
+    ...question,
+    id,
+    studentAnswer: "2",
+    outcome: "correct",
+    evidence: "Visible answer 2 matches",
+  };
+  const collected = { ...correct, includedByRequest: true };
+  const post = (app: ReturnType<typeof setup>["app"], body: unknown) =>
+    app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+      },
+      body: JSON.stringify(body),
+    });
+  const revised = setup(JSON.stringify({ questions: [collected] }));
+  const response = await post(revised.app, {
+    ...request,
+    revision: {
+      instruction: "第 1 题做对了，我也想收录",
+      scope: "all",
+      // Context may already carry an earlier collection.
+      questions: [collected],
+    },
+  });
+  assert.equal(response.status, 200);
+  const [returned] = (await response.json()).questions;
+  assert.equal(returned.includedByRequest, true);
+  assert.equal(returned.outcome, "correct");
+  const prompt = JSON.stringify(revised.model.doGenerateCalls[0].prompt);
+  assert.match(
+    prompt,
+    /includedByRequest true only when revision.instruction explicitly asks/,
+  );
+
+  const plain = setup(
+    JSON.stringify({ questions: [{ ...correct, id: undefined }] }),
+  );
+  const kept = await post(plain.app, {
+    ...request,
+    revision: { instruction: "Fix", scope: "all", questions: [correct] },
+  });
+  assert.equal("includedByRequest" in (await kept.json()).questions[0], false);
+
+  const { id: _id, ...automatic } = collected;
+  const initial = setup(JSON.stringify({ questions: [automatic] }));
+  const first = await post(initial.app, request);
+  assert.equal(first.status, 200);
+  assert.equal("includedByRequest" in (await first.json()).questions[0], false);
+  assert.doesNotMatch(
+    JSON.stringify(initial.model.doGenerateCalls[0].prompt),
+    /includedByRequest/,
+  );
+  assert.equal(
+    analysisRequestSchema.safeParse({
+      ...request,
+      revision: {
+        instruction: "Fix",
+        scope: "all",
+        questions: [{ ...correct, includedByRequest: "yes" }],
+      },
+    }).success,
+    false,
+  );
+});
 test("requests a full worksheet transcription and intact diagram in initial and revised analysis", async () => {
   const id = "33333333-3333-4333-8333-333333333333";
   const fullStatement = [
