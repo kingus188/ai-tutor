@@ -55,4 +55,4 @@ npm run verify:public-api
 
 ## Conversation-backed mistakes
 
-The optional [question and collection protocol](docs/api.md#conversation-question-metadata) prepares complete question images during tutoring, records lightweight annotations and quietly organizes completed turns. Ruoyu Mistake owns independent collected evidence. Actual wrong-answer evidence is required; asking alone is not a mistake. Existing ordinary/high-capability model profiles are explicitly selected by configuration, with versioned analysis reuse and no deep-analysis fallback. The old explicit whole-image save remains available only when collection is disabled.
+The optional [question metadata protocol](docs/api.md#conversation-question-metadata) prepares complete question images during tutoring, records lightweight annotations and quietly organizes completed turns in Tutor history. Actual wrong-answer evidence is required; asking alone is not a mistake. The existing ordinary model profile is explicitly selected by configuration. Mistakes are added only through the explicit whole-image save; Emenda's conversation collection was retired.

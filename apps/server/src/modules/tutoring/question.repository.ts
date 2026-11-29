@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
-  QuestionAnnotation,
   QuestionAsset,
   QuestionMeta,
 } from "@ai-tutor/shared/question-meta";
@@ -34,9 +33,10 @@ export class QuestionRepository {
     CREATE TABLE IF NOT EXISTS agent_question_drafts (
       execution_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, state TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS agent_question_operations (
-      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, execution_id TEXT NOT NULL, position INTEGER NOT NULL
-    );`);
+    -- Emenda conversation collection (operation export) and conversation analysis were retired; their
+    -- bindings and analysis cache have no reader.
+    DROP TABLE IF EXISTS agent_question_operations;
+    DROP TABLE IF EXISTS agent_question_analyses;`);
     if (
       !this.db
         .prepare("PRAGMA table_info(agent_question_jobs)")
@@ -191,35 +191,6 @@ export class QuestionRepository {
       .run(executionId, owner);
   }
 
-  bindOperation(
-    id: string,
-    owner: string,
-    conversationId: string,
-    executionId: string,
-    position: number,
-  ) {
-    const old = this.db
-      .prepare("SELECT * FROM agent_question_operations WHERE id=?")
-      .get(id);
-    if (
-      old &&
-      (old.owner_id !== owner ||
-        old.execution_id !== executionId ||
-        old.conversation_id !== conversationId ||
-        old.position !== position)
-    )
-      throw new AppError(
-        409,
-        "QUESTION_OPERATION_CONFLICT",
-        "题目整理任务不一致",
-      );
-    this.db
-      .prepare(
-        "INSERT OR IGNORE INTO agent_question_operations(id,owner_id,conversation_id,execution_id,position) VALUES(?,?,?,?,?)",
-      )
-      .run(id, owner, conversationId, executionId, position);
-  }
-
   claim() {
     this.db
       .prepare(
@@ -295,85 +266,6 @@ export class QuestionRepository {
       );
   }
 
-  exportOperation(owner: string, id: string) {
-    const operation = this.db
-      .prepare(
-        "SELECT * FROM agent_question_operations WHERE id=? AND owner_id=?",
-      )
-      .get(id, owner);
-    if (!operation) return { status: "pending" as const };
-    const conversation = this.db
-      .prepare(
-        "SELECT deleted_at FROM agent_conversations WHERE id=? AND owner_id=?",
-      )
-      .get(operation.conversation_id!, owner);
-    if (!conversation || conversation.deleted_at !== null)
-      return { status: "stopped" as const };
-    const job = this.db
-      .prepare(
-        "SELECT * FROM agent_question_jobs WHERE conversation_id=? AND position=? AND owner_id=?",
-      )
-      .get(operation.conversation_id!, operation.position!, owner);
-    if (!job) {
-      const execution = this.db
-        .prepare(
-          "SELECT status FROM agent_executions WHERE id=? AND owner_id=?",
-        )
-        .get(operation.execution_id!, owner);
-      return {
-        status:
-          execution &&
-          ["cancelled", "failed"].includes(String(execution.status))
-            ? ("stopped" as const)
-            : ("pending" as const),
-      };
-    }
-    if (job.status !== "completed")
-      return {
-        status:
-          job.status === "failed" ? ("failed" as const) : ("pending" as const),
-      };
-    const result = JSON.parse(String(job.result)) as {
-      events: { question: QuestionAnnotation }[];
-    };
-    const attemptKey = (q: {
-      id: string;
-      attempt?: { position: number; quote: string; assetId?: string };
-    }) =>
-      JSON.stringify([
-        q.id,
-        q.attempt?.position,
-        q.attempt?.quote,
-        q.attempt?.assetId ?? null,
-      ]);
-    const newer = new Set(
-      this.db
-        .prepare(
-          "SELECT meta FROM agent_messages WHERE conversation_id=? AND position>? AND meta IS NOT NULL",
-        )
-        .all(operation.conversation_id!, operation.position!)
-        .flatMap((row) =>
-          questionMetaSchema
-            .parse(JSON.parse(String(row.meta)))
-            .problems.filter((question) => question.retractsMistake)
-            .map(attemptKey),
-        ),
-    );
-    const current = {
-      ...result,
-      events: result.events.filter(
-        (event) => !newer.has(attemptKey(event.question)),
-      ),
-    };
-    return {
-      status: "completed" as const,
-      result: current,
-      fingerprint: createHash("sha256")
-        .update(JSON.stringify(current))
-        .digest("hex"),
-    };
-  }
-
   status(owner: string, conversationId: string) {
     return this.db
       .prepare(
@@ -381,13 +273,5 @@ export class QuestionRepository {
       WHERE c.id=? AND c.owner_id=? AND c.deleted_at IS NULL ORDER BY j.position`,
       )
       .all(conversationId, owner);
-  }
-  operation(owner: string, conversationId: string): string | undefined {
-    const row = this.db
-      .prepare(
-        "SELECT id FROM agent_question_operations WHERE owner_id=? AND conversation_id=? ORDER BY position DESC,rowid DESC LIMIT 1",
-      )
-      .get(owner, conversationId);
-    return row ? String(row.id) : undefined;
   }
 }
