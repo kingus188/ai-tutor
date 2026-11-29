@@ -43,3 +43,26 @@ test("BFF source rejection precedes model work and cannot be spoofed by headers"
   assert.equal((await app.request("/api/v1/llm/usage", {}, from("192.168.31.20"))).status, 404);
   assert.equal((await app.request("/health", { headers: { Origin: "https://example.test" } }, from("192.168.31.20"))).status, 403);
 });
+
+test("encoded line terminators in the path do not skip the source allowlist", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const model = new MockLanguageModelV4();
+  const app = createApp({ model, allowedClients: createAllowedClients(["192.168.31.20"]) });
+  const from = (remoteAddress: string) => ({ incoming: { socket: { remoteAddress } } });
+  const paths = [
+    "/health%0A",
+    "/api/v1/models%0D",
+    "/api/v1/models%E2%80%A9",
+    "/api/v1/tutoring/memory%E2%80%A8",
+    "/api/v1/missing%0A",
+  ];
+  for (const path of paths) {
+    const rejected = await app.request(path, {}, from("192.168.31.99"));
+    assert.equal(rejected.status, 403, path);
+    assert.equal(rejected.headers.get("Cache-Control"), "no-store", path);
+    assert.equal((await rejected.json()).error.code, "CLIENT_REJECTED", path);
+    // Such a path names no route for an allowed source either: nothing behind the allowlist runs.
+    assert.equal((await app.request(path, {}, from("192.168.31.20"))).status, 404, path);
+  }
+  assert.equal(model.doGenerateCalls.length + model.doStreamCalls.length, 0);
+});
