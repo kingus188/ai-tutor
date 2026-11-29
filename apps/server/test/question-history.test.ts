@@ -99,7 +99,7 @@ for (const recovery of ["chat", "resume"]) test(`real SDK ${recovery} recovery k
       return { stream: new ReadableStream({ start(controller) { for (const part of parts) controller.enqueue(part); controller.close(); } }) };
     } });
     const app = createApp({ model, conversations: repository, questionsEnabled: true, learningUrl: `http://127.0.0.1:${address.port}/` });
-    const headers = () => ({ "Content-Type": "application/json", Accept: "text/event-stream", "X-Agent-Owner": "student", [LEARNING_TOKEN_HEADER]: "a".repeat(64), "X-Question-Operation": randomUUID() });
+    const headers = () => ({ "Content-Type": "application/json", Accept: "text/event-stream", "X-Agent-Owner": "student", [LEARNING_TOKEN_HEADER]: "a".repeat(64) });
     const messages = [{ role: "user", content: "2 + 2 = 5", image }];
     db.exec("CREATE TRIGGER reject_question_answer BEFORE INSERT ON agent_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'projection'); END");
     const first = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: headers(), body: JSON.stringify({ messages }) });

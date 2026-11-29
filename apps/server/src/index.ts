@@ -10,7 +10,6 @@ import { createModels } from "./infra/llm/models";
 import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createAllowedClients } from "./modules/integration/allowed-clients";
 import { QuestionOrganizer } from "./modules/tutoring/question-organizer";
-import { QuestionAnalysisService } from "./modules/tutoring/question-analysis";
 
 const envFile = [
   path.resolve(".env"),
@@ -39,19 +38,11 @@ const dependencies = {
   ndjsonFlushMs: config.NDJSON_FLUSH_MS,
   learningUrl: config.RUOYU_LEARNING_URL,
   questionsEnabled: config.RUOYU_QUESTIONS_ENABLED,
-  collectionToken: config.QUESTION_COLLECTION_KEY,
   imageAnalysis: {
     key: config.EMENDA_ANALYSIS_KEY,
     modelId: config.QUESTION_INTAKE_MODEL,
     enabledModels: models.catalog,
   },
-  questionAnalysis: config.RUOYU_QUESTIONS_ENABLED
-    ? new QuestionAnalysisService(
-        db,
-        models.model,
-        config.QUESTION_ANALYSIS_MODEL,
-      )
-    : undefined,
 };
 const app = createApp({
   ...dependencies,
@@ -99,10 +90,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     for (const server of servers) {
       server.close(() => {
         if (--remaining === 0)
-          void Promise.allSettled([
-            organizer?.stop(),
-            dependencies.questionAnalysis?.stop(),
-          ]).then(() => db.close());
+          void Promise.allSettled([organizer?.stop()]).then(() => db.close());
       });
       if ("closeAllConnections" in server) server.closeAllConnections();
     }

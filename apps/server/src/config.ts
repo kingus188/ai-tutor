@@ -103,8 +103,6 @@ const configSchema = z
     QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
     EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
     QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
-    QUESTION_ANALYSIS_MODEL: z.string().min(1).optional(),
-    QUESTION_COLLECTION_KEY: z.string().min(32).max(256).optional(),
     // Keep the former file location so existing quotas and model order survive.
     AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })
@@ -120,12 +118,6 @@ const configSchema = z
         code: "custom",
         path: ["QUESTION_ORGANIZER_MODEL"],
         message: "Select an existing ordinary model for question organization",
-      });
-    if (config.RUOYU_QUESTIONS_ENABLED && !config.QUESTION_COLLECTION_KEY)
-      ctx.addIssue({
-        code: "custom",
-        path: ["QUESTION_COLLECTION_KEY"],
-        message: "Question collection requires an independent machine key",
       });
     if (
       config.RUOYU_COMPAT_PORT !== 0 &&
@@ -272,7 +264,6 @@ function validatedProfiles(
   const profiles = modelProfiles(config, env);
   for (const id of [
     config.QUESTION_ORGANIZER_MODEL,
-    config.QUESTION_ANALYSIS_MODEL,
     config.QUESTION_INTAKE_MODEL,
   ])
     if (id && !profiles.some((profile) => profile.id === id))

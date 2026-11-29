@@ -11,7 +11,6 @@ export interface ConversationSummary {
 }
 
 export interface ConversationDetail extends ConversationSummary {
-  questionOperationId?: string;
   messages: StoredChatMessage[];
   execution?: {
     id: string;

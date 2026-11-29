@@ -157,12 +157,7 @@ export class ConversationRepository {
               meta: questionMetaSchema.parse(JSON.parse(String(message.meta))),
             }),
       }));
-    const questionOperationId = this.questions.operation(owner, id);
-    return {
-      ...summary(row),
-      messages,
-      ...(questionOperationId ? { questionOperationId } : {}),
-    };
+    return { ...summary(row), messages };
   }
 
   begin(owner: string, request: TutoringChatRequest): ConversationTurn {

@@ -20,8 +20,6 @@ import { LEARNING_TOKEN_HEADER, learningTools } from "./learning-tools";
 import { mistakeWriter } from "./mistake-writer";
 import { QuestionDraft, questionTools } from "./question-tools";
 import { turnIdentity } from "./turn-identity";
-import { timingSafeEqual } from "node:crypto";
-import type { QuestionAnalysisService } from "./question-analysis";
 
 export function tutoringRoutes(
   tutoring: TutoringService,
@@ -31,8 +29,6 @@ export function tutoringRoutes(
     memory?: MemoryService;
     learningUrl?: string;
     questionsEnabled?: boolean;
-    collectionToken?: string;
-    questionAnalysis?: QuestionAnalysisService;
   } = {},
 ): Hono {
   const repository = () => {
@@ -111,29 +107,7 @@ export function tutoringRoutes(
       : undefined;
     const sourcePosition = turn.messages.length - 1;
     let draft: QuestionDraft | undefined;
-    let questionSourcePosition = sourcePosition;
-    while (
-      questionSourcePosition >= 0 &&
-      turn.messages[questionSourcePosition].role !== "user"
-    ) {
-      questionSourcePosition--;
-    }
-    const operationId =
-      questionSourcePosition >= 0
-        ? c.req.header("X-Question-Operation")
-        : undefined;
     try {
-      if (options.questionsEnabled && operationId) {
-        if (!z.uuid().safeParse(operationId).success)
-          throw new AppError(400, "INVALID_REQUEST", "无效的题目整理任务");
-        repository().questions.bindOperation(
-          operationId,
-          scope,
-          turn.id,
-          executionId,
-          questionSourcePosition,
-        );
-      }
       const inputKey = turnIdentity({ ...request, messages: turn.messages });
       const initial = options.questionsEnabled
         ? repository().questions.draft(scope, turn.id, executionId, inputKey)
@@ -182,13 +156,10 @@ export function tutoringRoutes(
                 ...learningTools(
                   options.learningUrl,
                   c.req.header(LEARNING_TOKEN_HEADER)!,
-                  undefined,
-                  options.questionAnalysis
-                    ? { service: options.questionAnalysis, owner: scope }
-                    : undefined,
                 ),
-                // Resuming a generation cannot repeat an unconfirmed business write.
-                ...(!resumeId && !options.questionsEnabled
+                // Resuming a generation cannot repeat an unconfirmed business write. Question metadata no longer
+                // feeds a mistake collection, so explicit submission stays the only way to add a mistake.
+                ...(!resumeId
                   ? mistakeWriter(
                       options.learningUrl,
                       c.req.header(LEARNING_TOKEN_HEADER)!,
@@ -200,8 +171,6 @@ export function tutoringRoutes(
                       options.learningUrl,
                       c.req.header(LEARNING_TOKEN_HEADER)!,
                       draft,
-                      undefined,
-                      !!operationId,
                     )
                   : {}),
               }
@@ -271,28 +240,6 @@ export function tutoringRoutes(
       jobs: repository().questions.status(owner(c, true)!, c.req.param("id")),
     }),
   );
-  router.get("/question-operations/:id", (c) => {
-    const actual = Buffer.from(c.req.header("X-Question-Collection-Key") ?? ""),
-      expected = Buffer.from(options.collectionToken ?? "");
-    if (
-      !expected.length ||
-      actual.length !== expected.length ||
-      !timingSafeEqual(actual, expected)
-    )
-      throw new AppError(401, "UNAUTHORIZED", "后台身份无效");
-    const id = z.uuid().safeParse(c.req.param("id"));
-    if (!id.success)
-      throw new AppError(400, "INVALID_REQUEST", "无效的题目整理任务");
-    const result = repository().questions.exportOperation(
-      owner(c, true)!,
-      id.data,
-    );
-    return c.json(
-      c.req.query("checkOnly") === "true" && result.status === "completed"
-        ? { status: result.status, fingerprint: result.fingerprint }
-        : result,
-    );
-  });
   router.post("/executions/:id/resume", async (c) => {
     const scope = owner(c, true)!;
     const input = await parseJsonBody(
