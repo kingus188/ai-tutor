@@ -2,12 +2,17 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import { generateText, type LanguageModel, type UserContent } from "ai";
 import { Hono } from "hono";
 import { z } from "zod";
+import { REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
 import { AppError } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
 import { callLabel } from "../../infra/llm/call-log";
+import {
+  MAX_IMAGE_EDGE,
+  MAX_IMAGE_PIXELS,
+  worksheetImageDimensions,
+} from "./worksheet-image-dimensions";
 
-export const ANALYSIS_MAX_BYTES = 8 * 1024 * 1024;
 const uuid = z
   .string()
   .uuid()
@@ -34,14 +39,14 @@ const image = z
           value === value.trim() &&
           (value.length - value.indexOf(",") - 1) % 4 === 0,
       ),
-    width: z.number().int().min(1).max(8192),
-    height: z.number().int().min(1).max(8192),
+    width: z.number().int().min(1).max(MAX_IMAGE_EDGE),
+    height: z.number().int().min(1).max(MAX_IMAGE_EDGE),
     regions: z.array(region).max(256),
   })
   .strict()
   .refine(
     (i) =>
-      i.width * i.height <= 16000000 &&
+      i.width * i.height <= MAX_IMAGE_PIXELS &&
       i.regions.every((r) => r.sourceId === i.sourceId),
   );
 export const questionNumberSchema = z
@@ -182,7 +187,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
     )
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
     const raw = await c.req.text();
-    if (Buffer.byteLength(raw) > ANALYSIS_MAX_BYTES)
+    if (Buffer.byteLength(raw) > REQUEST_MAX_BYTES)
       throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
     let request: z.infer<typeof analysisRequestSchema>;
     try {
@@ -207,9 +212,12 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         text: JSON.stringify({
           studentGrade: request.grade,
           ...(request.revision ? { revision: request.revision } : {}),
-          images: request.images.map(
-            ({ dataUrl: _data, ...metadata }) => metadata,
-          ),
+          // Emenda may declare original dimensions for a resized, upright preview.
+          images: request.images.map(({ sourceId, regions, dataUrl }) => ({
+            sourceId,
+            regions,
+            ...worksheetImageDimensions(dataUrl),
+          })),
         }),
       },
     ];

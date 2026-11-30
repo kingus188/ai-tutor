@@ -61,7 +61,7 @@ export function createApp(deps: AppDeps): Hono {
     bodyLimit({
       maxSize: REQUEST_MAX_BYTES,
       onError: (c) =>
-        c.json(errorBody("PAYLOAD_TOO_LARGE", "图片太大了，请重新拍一张"), 413),
+        c.json(errorBody("PAYLOAD_TOO_LARGE", "请求体超过大小限制"), 413),
     }),
   );
   app.use(`${API_PREFIX}/*`, async (c, next) => {

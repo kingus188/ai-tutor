@@ -26,7 +26,8 @@ const request = {
   images: [
     {
       sourceId: source,
-      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      // Synthetic 3×2 PNG; an existing Emenda client declares the original size.
+      dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==",
       width: 100,
       height: 100,
       regions: [region],
@@ -63,6 +64,42 @@ function setup(
   });
   return { model, app };
 }
+test("model receives preview dimensions rather than original dimensions, without changing source IDs or regions", async () => {
+  const { app, model } = setup();
+  const jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAMBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z";
+  const images = [request.images[0], { ...request.images[0], sourceId: other, dataUrl: jpeg, regions: [] }];
+  const response = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key }, body: JSON.stringify({ images }),
+  });
+  assert.equal(response.status, 200);
+  const user = model.doGenerateCalls[0].prompt.find(m => m.role === 'user')!;
+  const metadata = user.content.find(p => p.type === 'text' && p.text.startsWith('{'));
+  assert.ok(metadata?.type === 'text');
+  assert.deepEqual(JSON.parse(metadata.text).images, images.map(({dataUrl, ...image}) => ({...image, width: 3, height: 2})));
+});
+
+test("analysis rejects unreadable headers and over-budget preview dimensions before generation", async () => {
+  const { app, model } = setup();
+  const png = Buffer.from(request.images[0].dataUrl.split(',')[1], 'base64');
+  function header(width: number, height: number) {
+    const bytes = Buffer.from(png); bytes.writeUInt32BE(width, 16); bytes.writeUInt32BE(height, 20);
+    return 'data:image/png;base64,' + bytes.toString('base64');
+  }
+  for (const [dataUrl, status, code] of [
+    ['data:image/png;base64,iVBORw0KGgo=', 400, 'INVALID_ANALYSIS_IMAGE'],
+    [request.images[0].dataUrl.replace('image/png', 'image/jpeg'), 400, 'INVALID_ANALYSIS_IMAGE'],
+    [header(8193, 1), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
+    [header(4001, 4000), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
+  ] as const) {
+    const response = await app.request('/api/v1/problems/analyze-images', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Emenda-Analysis-Key': key },
+      body: JSON.stringify({images: [{...request.images[0], dataUrl}]}),
+    });
+    assert.equal(response.status, status); assert.equal((await response.json()).error.code, code);
+  }
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
   const id = "33333333-3333-eeee-eeee-333333333333";
   const current = { ...question, id };
@@ -441,6 +478,27 @@ test("validates large base64 images without regex stack overflow and rejects mal
   for (const body of ["AAAA", "AA==", "AAA="])
     assert.equal(validate("data:image/png;base64," + body), true);
 });
+test("worksheet JSON accepts exactly 8 MiB and stops reading an oversized stream before parsing it", async () => {
+  const { app, model } = setup();
+  const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
+  const limit = 8 * 1024 * 1024;
+  const body = JSON.stringify(request).padEnd(limit, " "); // ASCII fixture: one byte per character
+  const path = "/api/v1/problems/analyze-images";
+  const exact = await app.request(path, { method: "POST", headers: { ...headers, "Content-Length": String(limit) }, body });
+  assert.equal(exact.status, 200);
+  let chunks = 0;
+  const stream = new ReadableStream<Uint8Array>({ pull(controller) {
+    chunks++;
+    if (chunks > 2) throw new Error("read past the byte limit");
+    controller.enqueue(new Uint8Array(chunks === 1 ? limit : 1));
+  } }, { highWaterMark: 0 });
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body: stream, duplex: "half" };
+  const over = await app.request(path, init);
+  assert.equal(over.status, 413);
+  assert.equal((await over.json()).error.code, "PAYLOAD_TOO_LARGE");
+  assert.equal(model.doGenerateCalls.length, 1);
+});
+
 test("requires service key, rejects browser access and oversized payloads without a model call", async () => {
   const { app, model } = setup();
   for (const [headers, body, status] of [
