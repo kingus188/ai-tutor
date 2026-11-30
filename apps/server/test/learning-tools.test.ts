@@ -44,6 +44,13 @@ test("unavailable, revoked, malformed and oversized reads never become empty suc
   }
 });
 
+test("mistake detail keeps supported fields from older portals and strips retired conversation evidence", async () => {
+  const retained = { ...detail, source: { ...source, reviewState: "automatic" }, questionText: "What is 2 + 2?" };
+  const legacy = { ...retained, studentAttempt: { position: 0, quote: "3" }, evidence: "old transcript", storedAnalysis: { version: 1, content: "old analysis" } };
+  const tools = learningTools("http://fixture.test/", token, async () => reply(legacy));
+  assert.deepEqual(await execute(tools, "read_mistake", { id }), retained);
+});
+
 test("pagination and actual empty windows remain distinguishable", async () => {
   const tools = learningTools("http://fixture.test/", token, async () => reply({ ...listing, items: [], nextPage: 2 }));
   assert.deepEqual(await execute(tools, "find_mistakes", {}), { ...listing, items: [], nextPage: 2 });
