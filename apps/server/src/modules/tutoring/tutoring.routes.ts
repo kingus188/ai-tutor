@@ -6,7 +6,7 @@ import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { z } from "zod";
 import { Hono, type Context } from "hono";
 import { AppError, parseJsonBody } from "../../http/errors";
-import { streamTutoringResponse } from "./chat-response";
+import { acceptsEventStream, streamTutoringResponse } from "./chat-response";
 import type { TutoringService } from "./tutoring.service";
 import type {
   ConversationRepository,
@@ -99,12 +99,7 @@ export function tutoringRoutes(
       throw error;
     }
     c.header("X-Execution-Id", executionId);
-    const memory = c.req
-      .header("Accept")
-      ?.split(",")
-      .some((value) => value.trim().split(";")[0] === "text/event-stream")
-      ? options.memory
-      : undefined;
+    const memory = acceptsEventStream(c) ? options.memory : undefined;
     const sourcePosition = turn.messages.length - 1;
     let draft: QuestionDraft | undefined;
     try {

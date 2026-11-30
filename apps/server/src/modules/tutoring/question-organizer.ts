@@ -7,15 +7,10 @@ import {
 import { z } from "zod";
 import { callLabel } from "../../infra/llm/call-log";
 import type { ConversationRepository } from "./conversation.repository";
-import { QuestionDraft } from "./question-tools";
+import { QuestionDraft, questionInputSchema } from "./question-tools";
 
-const proposal = z
-  .array(
-    z
-      .object({ ...questionAnnotationSchema.shape, id: z.uuid().optional() })
-      .strict(),
-  )
-  .max(10);
+// Same field meaning as the live recording tool's JSON schema, so the two cannot drift.
+const proposal = z.array(questionInputSchema).max(10);
 
 /** Consume durable work independently of the chat stream, using existing configured models. */
 export class QuestionOrganizer {
