@@ -84,7 +84,6 @@ export function learningTools(
     path: string,
     schema: z.ZodType<T>,
     signal?: AbortSignal,
-    body?: unknown,
   ): Promise<T> => {
     if (++calls > 12)
       throw new Error(
@@ -96,11 +95,7 @@ export function learningTools(
         headers: {
           [LEARNING_TOKEN_HEADER]: token,
           Accept: "application/json",
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
-        ...(body === undefined
-          ? {}
-          : { method: "POST", body: JSON.stringify(body) }),
         redirect: "error",
         signal: AbortSignal.any([
           AbortSignal.timeout(15_000),

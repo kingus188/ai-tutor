@@ -103,7 +103,7 @@ export function createApp(deps: AppDeps): Hono {
         ...deps.llmAdmin,
         models: deps.llmAdmin.models && {
           ...deps.llmAdmin.models,
-          actor: () => ({ id: "operator", name: "operator" }),
+          actor: { id: "operator", name: "operator" },
         },
       }),
     );
