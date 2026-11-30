@@ -17,6 +17,9 @@ test("counts inline original bytes per student, not per conversation; never coun
     CREATE TABLE agent_durable_commits(conversation_id TEXT,format INTEGER,writes TEXT);
     CREATE TABLE agent_question_assets(conversation_id TEXT,image TEXT);
     CREATE TABLE agent_question_drafts(conversation_id TEXT,state TEXT);`);
+  const empty = inventory(file).conversations;
+  assert.equal(empty.meanDecodedBytes, null);
+  assert.equal(empty.softDeletedByteFraction, null);
   const image = "data:image/png;base64,YWJj";
   for (const [id, key, deleted] of [
     ["a", "1", null],
@@ -60,8 +63,21 @@ test("counts inline original bytes per student, not per conversation; never coun
     "a",
     JSON.stringify({ assets: [{ image }] }),
   );
+  db.prepare(
+    "INSERT INTO agent_conversations VALUES('text-only','standalone',NULL)",
+  ).run();
+  db.prepare("INSERT INTO agent_question_assets VALUES('orphan',?)").run(image);
   db.close();
   const result = inventory(file);
+  assert.deepEqual(result.conversations, {
+    count: 5,
+    softDeletedCount: 1,
+    decodedBytes: 24,
+    meanDecodedBytes: 24 / 5,
+    softDeletedDecodedBytes: 3,
+    softDeletedByteFraction: 3 / 24,
+    unattributedDecodedBytes: 3,
+  });
   assert.deepEqual(result.originals, {
     occurrences: 5,
     decodedBytes: 15,
@@ -70,7 +86,7 @@ test("counts inline original bytes per student, not per conversation; never coun
     softDeletedOccurrenceBytes: 3,
     unmappedOccurrences: 1,
   });
-  assert.equal(result.derivedOccurrenceBytes, 6);
+  assert.equal(result.derivedOccurrenceBytes, 9);
   assert.deepEqual(result.byTable.agent_durable_commits, {
     occurrences: 1,
     decodedBytes: 3,
