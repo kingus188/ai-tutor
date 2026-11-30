@@ -9,7 +9,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp, JSON_HEADERS } from "./test-app";
 import { handleError } from "../src/http/errors";
-import { startPieceStream } from "../src/infra/llm/ai-sdk";
+import type { StreamPiece } from "../src/infra/llm/ai-sdk";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
 
 const PATH = `${API_PREFIX}/tutoring/chat`;
@@ -112,8 +112,8 @@ function setup(options: { reasoning?: boolean } = {}) {
   return { app, model, body, post, nextCall, calls };
 }
 
-// A deliberately uncooperative iterator lets cancellation prove local read/return
-// behavior even if the upstream provider ignores its abort signal.
+// A deliberately uncooperative iterator lets cancellation prove the route's own read/return
+// behavior even if the model stream ignores its abort signal.
 function source() {
   const reads: Array<ReturnType<typeof deferred<IteratorResult<TextStreamPart<ToolSet>>>>> = [];
   let returns = 0;
@@ -129,105 +129,56 @@ function source() {
   };
   return { iterator, reads, returned, get returns() { return returns; } };
 }
-const startTextStream = (iterator: AsyncIterable<TextStreamPart<ToolSet>>, signal?: AbortSignal) =>
-  startPieceStream(iterator, signal, { reasoning: false });
+// The route relies on the model stream honoring its abort signal, so this stand-in does too:
+// a stalled read ends on abort, error parts reject, and the source is released exactly once.
+function textStream(upstream: ReturnType<typeof source>, signal: AbortSignal) {
+  let released = false;
+  let finishRead!: () => void;
+  // Created up front so a read that is already stalled can still be ended by an abort.
+  const stopped = new Promise<IteratorResult<StreamPiece>>((resolve) => {
+    finishRead = () => resolve({ done: true, value: undefined });
+  });
+  const release = () => {
+    if (released) return;
+    released = true;
+    signal.removeEventListener("abort", onAbort);
+    void upstream.iterator.return();
+  };
+  const onAbort = () => {
+    release();
+    finishRead();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  const pull = async (): Promise<IteratorResult<StreamPiece>> => {
+    // Promise.race keeps a late source rejection observed instead of unhandled.
+    const next = await Promise.race([upstream.iterator.next(), stopped]);
+    signal.throwIfAborted();
+    if (next.done) { release(); return { done: true, value: undefined }; }
+    const part = next.value;
+    if (part.type === "error") { release(); throw part.error; }
+    if (part.type !== "text-delta") throw new Error(`Unexpected model part ${part.type}.`);
+    return { done: false, value: { type: "text", text: part.text } };
+  };
+  return {
+    next: pull,
+    return: () => { release(); return Promise.resolve<IteratorResult<StreamPiece>>({ done: true, value: undefined }); },
+  };
+}
+// Hands the route a stream whose first piece is already in hand, like the real model stream.
+function startingWith(first: IteratorResult<StreamPiece>, rest: ReturnType<typeof textStream>) {
+  let buffered: IteratorResult<StreamPiece> | undefined = first;
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    async next(): Promise<IteratorResult<StreamPiece>> {
+      const head = buffered;
+      buffered = undefined;
+      return head ?? rest.next();
+    },
+    return: () => rest.return(),
+  };
+}
 const delta = (text: string): IteratorResult<TextStreamPart<ToolSet>> => ({ done: false, value: { type: "text-delta", id: "text", text } });
-
-test("adapter settles a stalled first read and returns its source exactly once on abort", async () => {
-  const upstream = source();
-  const controller = new AbortController();
-  const pending = startTextStream(upstream.iterator, controller.signal);
-  assert.equal(getEventListeners(controller.signal, "abort").length, 1);
-  controller.abort();
-  await assert.rejects(bounded(pending), { name: "AbortError" });
-  await bounded(upstream.returned.promise);
-  assert.equal(upstream.returns, 1);
-  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-  // A losing read rejection is observed, rather than becoming unhandled.
-  upstream.reads[0].reject(new Error("late provider failure"));
-});
-
-test("adapter handles preaborted signals and cancellation during a later stalled read", async () => {
-  const before = source();
-  const preaborted = new AbortController();
-  preaborted.abort();
-  await assert.rejects(bounded(startTextStream(before.iterator, preaborted.signal)), { name: "AbortError" });
-  assert.equal(before.reads.length, 0);
-  assert.equal(before.returns, 1);
-  assert.equal(getEventListeners(preaborted.signal, "abort").length, 0);
-
-  const upstream = source();
-  const controller = new AbortController();
-  const pending = startTextStream(upstream.iterator, controller.signal);
-  upstream.reads[0].resolve(delta("先看"));
-  const chunks = await bounded(pending);
-  assert.deepEqual(await chunks.next(), { done: false, value: { type: "text", text: "先看" } });
-  const next = chunks.next();
-  controller.abort();
-  await assert.rejects(bounded(next), { name: "AbortError" });
-  await bounded(chunks.return!());
-  assert.equal(upstream.returns, 1);
-  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-});
-
-test("consumer return settles a pending local read even when upstream return stalls", async () => {
-  const upstream = source();
-  const controller = new AbortController();
-  const pending = startTextStream(upstream.iterator, controller.signal);
-  upstream.reads[0].resolve(delta("first"));
-  const chunks = await pending;
-  await chunks.next();
-  const stalled = chunks.next();
-  await bounded(chunks.return!());
-  assert.deepEqual(await bounded(stalled), { done: true, value: undefined });
-  assert.equal(upstream.returns, 1);
-  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-  upstream.reads[1].reject(new Error("late read failure"));
-});
-
-test("adapter releases the source on consumer return, errors, normal completion and empty EOF", async () => {
-  for (const end of ["return-before-read", "break", "error-before", "error-after", "complete", "empty"] as const) {
-    const upstream = source();
-    const controller = new AbortController();
-    const pending = startTextStream(upstream.iterator, controller.signal);
-    if (end === "error-before") {
-      upstream.reads[0].resolve({ done: false, value: { type: "error", error: new Error("upstream") } });
-      await assert.rejects(pending, /upstream/);
-    } else {
-      upstream.reads[0].resolve(end === "empty" ? { done: true, value: undefined } : delta("hello"));
-      const chunks = await pending;
-      if (end === "return-before-read") await bounded(chunks.return!());
-      else if (end === "break") { for await (const _ of chunks) break; }
-      else if (end === "empty") assert.deepEqual(await chunks.next(), { done: true, value: undefined });
-      else {
-        assert.deepEqual((await chunks.next()).value, { type: "text", text: "hello" });
-        const next = chunks.next();
-        upstream.reads[1].resolve(end === "error-after"
-          ? { done: false, value: { type: "error", error: new Error("upstream") } }
-          : { done: true, value: undefined });
-        if (end === "error-after") await assert.rejects(next, /upstream/);
-        else assert.deepEqual(await next, { done: true, value: undefined });
-      }
-      await chunks.return!();
-    }
-    controller.abort();
-    assert.equal(upstream.returns, 1, end);
-    assert.equal(getEventListeners(controller.signal, "abort").length, 0, end);
-  }
-});
-
-test("abort racing with first text, completion or failure cleans up once", async () => {
-  for (const event of [delta("hello"), { done: true, value: undefined }, { done: false, value: { type: "error", error: new Error("upstream") } }] as IteratorResult<TextStreamPart<ToolSet>>[]) {
-    const upstream = source();
-    const controller = new AbortController();
-    const pending = startTextStream(upstream.iterator, controller.signal);
-    upstream.reads[0].resolve(event);
-    controller.abort();
-    await assert.rejects(bounded(pending), { name: "AbortError" });
-    assert.equal(upstream.returns, 1);
-    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-  }
-});
 
 test("chat preserves incremental UTF-8 output and releases normal provider resources", async () => {
   const s = setup();
@@ -428,13 +379,14 @@ test("route removes its listeners on completion, failure and cancellation", asyn
     app.route("/", tutoringRoutes({
       async chat(_, signal) {
         operationSignal = signal!;
-        const pending = startTextStream(upstream.iterator, signal);
+        const stream = textStream(upstream, operationSignal);
+        const pending = stream.next();
         upstream.reads[0].resolve(end === "fail-before"
           ? { done: false, value: { type: "error", error: new Error("upstream") } }
           : delta("buffered"));
-        const chunks = await pending;
+        const first = await pending;
         if (end === "cancel-handoff") controller.abort();
-        return chunks;
+        return startingWith(first, stream);
       },
     }));
     app.onError(handleError);
