@@ -67,14 +67,18 @@ test("write budget is two distinct originals and identical user images share one
 const usage = { inputTokens: { total: 8, noCache: 8, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 4, text: 4, reasoning: 0 } };
 const finish = (unified: "stop" | "tool-calls"): LanguageModelV4StreamPart => ({ type: "finish", finishReason: { unified, raw: unified }, usage });
 
-test("student route saves a historical original on follow-up and persists only the ordinary answer", async () => {
-  let writes = 0;
+for (const shared of [false, true]) test(`student route saves a historical original by ${shared ? 'reference' : 'bytes'} and persists only the ordinary answer`, async () => {
+  let writes = 0, conversationId = ''; const imageId = 'ce19d383-ada5-400f-b75f-374d1ae85fb6';
   const server = createServer(async (request, response) => {
-    assert.equal(request.method, "POST"); assert.equal(request.url, "/mistakes");
+    assert.equal(request.method, "POST");
     assert.equal(request.headers[LEARNING_TOKEN_HEADER.toLowerCase()], token); assert.equal(request.headers.authorization, undefined);
     const parts = []; for await (const part of request) parts.push(part);
-    assert.deepEqual(JSON.parse(Buffer.concat(parts).toString()), { image }); writes++;
-    response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(receipt));
+    const body = JSON.parse(Buffer.concat(parts).toString()); response.setHeader("Content-Type", "application/json");
+    if (shared && request.url === '/originals/attach') {
+      assert.deepEqual(body, { conversationId, image }); return response.end(JSON.stringify({ imageId }));
+    }
+    assert.equal(request.url, '/mistakes'); assert.deepEqual(body, shared ? { imageId, conversationId } : { image }); writes++;
+    response.end(JSON.stringify(receipt));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address(); assert.ok(address && typeof address !== "string");
@@ -90,10 +94,11 @@ test("student route saves a historical original on follow-up and persists only t
     } });
     const repository = new ConversationRepository(db);
     const original = repository.begin("student-fixture", { messages: [{ role: "user", content: "解答这道题", image }] });
-    original.complete("Original explanation"); original.release();
+    original.complete("Original explanation"); original.release(); conversationId = original.id;
     const app = new Hono().route("/api/v1/tutoring", tutoringRoutes(createTutoringService({ model: provider }), { conversations: repository, learningUrl: `http://127.0.0.1:${address.port}/` }));
     const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: {
       "Content-Type": "application/json", Accept: "text/event-stream", "X-Agent-Owner": "student-fixture", [LEARNING_TOKEN_HEADER]: token,
+      ...(shared && { 'X-Ruoyu-Shared-Originals': '1' }),
     }, body: JSON.stringify({ conversationId: original.id, messages: [{ role: "user", content: "把这道题存入错题本" }] }) });
     const body = await response.text(); assert.equal(response.status, 200, body); assert.ok(body.includes("event: done"), body); assert.equal(writes, 1);
     const stored = repository.detail("student-fixture", original.id);

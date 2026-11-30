@@ -52,6 +52,19 @@ provider before clients that send multi-image turns. Regression coverage is in
 
 受信任后端可以提交 `studentContext:{grade?,gradeName?,displayName?}`：年级为 0–12 整数，名称分别最多 40 / 100 码点。它只提供辅导背景，不用于归属判断或知识水平证明。身份归属不进入模型提示词；背景可能进入持久执行指令。
 
+## 共享原图（已授权学生会话）
+
+Portal 验证学生和会话归属后签发本次操作的 `X-Ruoyu-Learning-Token`，并仅为启用共享写入的学生注入 `X-Ruoyu-Shared-Originals: 1`；不透传浏览器提供的这两个头。ai-tutor 生成新会话 ID，或校验已有会话 owner，再通过 `RUOYU_LEARNING_URL` 的固定路径回调。两个回调均为 JSON POST，只带本次 learning capability，不跟随重定向、不自动重试：
+
+| 路径 | 请求 | 成功响应 |
+|---|---|---|
+| `originals/attach` | `{conversationId,image}`（原始 data URL） | `{imageId}`（UUID）；同一会话重复挂接幂等，成功表示原图可读 |
+| `originals/read` | `{conversationId,imageId}` | `{image}`（对应原始字节的 JPEG/PNG/WebP data URL，不是下载链接） |
+
+已有引用只读不要求功能头，但需要当前授权。Portal 对 chat、resume、会话/执行详情、stop 和单个题图详情提供对应会话的 capability；一个操作内同一 ID 只读一次，最多读取 80 个不同原图，独立于模型工具额度。会话和执行详情仍返回旧客户端可用的 data URL。回放和上下文校验使用还原后的图片；缺图、无授权、上游失败或超预算都返回错误，不删图、不退回内联。未启用共享写入时，新图片仍用旧格式，已识别的引用不会重新内联；无 owner 的无状态聊天不调用原图服务。
+
+SQLite 的图片字段保存 `original:<UUID>`；实际裁剪出的派生图保持原格式。durable 表保留原 SQL `format=1`：无引用时是旧写入数组，有引用时是 `{version:1,originalIds:[UUID,...],writes:[...]}`，仅替换 SDK 图片块的 `data`。未知 envelope 版本拒绝回放。**启用写入后只能回退到能读该格式的版本。** 不批量改旧历史；聊天软清空不释放共享原图。
+
 ## Mistake tools
 
 Set `RUOYU_LEARNING_URL` to the trusted Ruoyu User Portal `/api/ai-tutor/learning/` callback base. URL credentials, query strings, fragments and non-HTTP schemes are rejected. No callback origin is accepted from chat JSON or model arguments. A student-owned chat or explicit resume also needs a 64-character lowercase hexadecimal `X-Ruoyu-Learning-Token` header, issued by the BFF for that operation. Without both configuration and capability the model has no business tools and must not claim to have inspected learning records. Stateless callers do not receive these tools.
@@ -62,7 +75,7 @@ Each turn has a 12-callback / two-image-read limit and at most eight model steps
 
 The BFF owns current student authorization, rechecks account association on every callback, and returns only confirmed records for reads within the operation's selected student. It keeps the capability in memory until chat termination, with an upper bound of five minutes or earlier login expiry. It holds the user's credential locally for existing Ruoyu-to-Mistake pass-through; the Agent and provider never receive that credential. Multiple BFF instances need callback affinity to the originating process. Keep this connection on the trusted backend network.
 
-For an explicit current student save request, new student chat also offers `save_mistake({imageIndex})`. Indices select user-uploaded originals in chronological order from the owner-authorized complete conversation, including history; assistant images are excluded. Image bytes, URLs, student IDs and storage paths are not model arguments. The fixed callback is `POST mistakes` with JSON `{image}` (original JPEG/PNG/WebP data URL), capability and JSON Accept/content-type headers. The BFF validates the image and current student, computes its content hash and uses the existing Student staging/upload workflow. A validated 8 KiB receipt contains `status: submitted|already_submitted`, UUID `uploadId`, `processingStatus: PENDING|PROCESSING|UNDER_REVIEW|FAILED|RETURNED` and a note. Submission is pending recognition and review, never an immediately confirmed mistake. Upload IDs are not mistake references.
+For an explicit current student save request, new student chat also offers `save_mistake({imageIndex})`. Indices select user-uploaded originals in chronological order from the owner-authorized complete conversation, including history; assistant images are excluded. Image bytes, URLs, student IDs and storage paths are not model arguments. The fixed callback is `POST mistakes` with JSON `{conversationId,imageId}` for a shared original, otherwise `{image}` (original JPEG/PNG/WebP data URL), capability and JSON Accept/content-type headers. The BFF validates the current student, source ownership and submission permission before creating or reusing the Student upload record. A validated 8 KiB receipt contains `status: submitted|already_submitted`, UUID `uploadId`, `processingStatus: PENDING|PROCESSING|UNDER_REVIEW|FAILED|RETURNED` and a note. Submission is pending recognition and review, never an immediately confirmed mistake. Upload IDs are not mistake references.
 
 At most two distinct originals may be submitted per operation; repeated/concurrent calls reuse the same promise, including failed outcomes. Callbacks refuse redirects and time out after 15 seconds without retry. A lost response can follow a committed write: report outcome unknown, do not automatically retry, and ask the student to check pending uploads. Generation resume has read tools only; a new explicit save request can use Student's existing duplicate detection. No distributed exactly-once guarantee is introduced across independent operations. Save the whole original image; ask for a cropped photo when only one question on a multi-question sheet is requested, and for a photo for text-only questions. Saving does not change review decisions, mastery, grades or practice records. Receipts stay transient; only the ordinary final answer is saved.
 

@@ -5,6 +5,7 @@ import type {
   QuestionMeta,
 } from "@ai-tutor/shared/question-meta";
 import { questionMetaSchema } from "@ai-tutor/shared/question-meta";
+import type { SharedOriginals } from "./shared-originals";
 import { AppError } from "../../http/errors";
 
 /** Conversation attachments and completion-local metadata share the history transaction. */
@@ -61,6 +62,7 @@ export class QuestionRepository {
     position: number,
     meta: QuestionMeta,
     assets: QuestionAsset[],
+    originals?: SharedOriginals,
   ) {
     const parsed = questionMetaSchema.parse(meta);
     if (
@@ -92,7 +94,7 @@ export class QuestionRepository {
           conversationId,
           asset.sourcePosition,
           JSON.stringify(descriptor),
-          image,
+          originals?.stored(image) ?? image,
         );
     }
     this.db

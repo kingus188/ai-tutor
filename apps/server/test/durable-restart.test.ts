@@ -18,7 +18,7 @@ interface Result {
   interruptedInputs: number;
 }
 
-test("a new process restores saved sessions and resumes one admitted input after SIGKILL", { timeout: 30_000 }, async (t) => {
+for (const shared of [false, true]) test(`a new process restores ${shared ? 'shared' : 'inline'} originals and resumes one admitted input after SIGKILL`, { timeout: 30_000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "agent-durable-restart-"));
   const children = new Set<ReturnType<typeof fork>>();
   t.after(async () => {
@@ -28,7 +28,7 @@ test("a new process restores saved sessions and resumes one admitted input after
   async function worker(phase: string, id?: string, crash = false): Promise<Result> {
     const child = fork(new URL("./fixtures/durable-worker.ts", import.meta.url), [phase], {
       execArgv: ["--import", "tsx"], silent: true,
-      env: { ...process.env, DURABLE_TEST_DB: join(directory, "agent.sqlite"), DURABLE_TEST_CONVERSATION: id },
+      env: { ...process.env, DURABLE_TEST_DB: join(directory, "agent.sqlite"), DURABLE_TEST_CONVERSATION: id, DURABLE_SHARED: shared ? '1' : '0' },
     });
     children.add(child);
     let output = "";
@@ -61,6 +61,7 @@ test("a new process restores saved sessions and resumes one admitted input after
   assert.equal(resumed.after.messages.at(-2)!.content, "中断的追问");
   assert.equal(resumed.after.messages.at(-1)!.content, "answer:resume");
   assert.equal(resumed.text, "answer:resume");
+  assert.match(JSON.stringify(resumed.prompt), /iVBORw0KGgo=/);
   assert.equal(resumed.inputs, 3);
   assert.equal(resumed.pending, 0);
   assert.equal(resumed.interruptedInputs, 1);

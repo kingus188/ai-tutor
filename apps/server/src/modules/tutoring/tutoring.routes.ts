@@ -20,6 +20,27 @@ import { LEARNING_TOKEN_HEADER, learningTools } from "./learning-tools";
 import { mistakeWriter } from "./mistake-writer";
 import { QuestionDraft, questionTools } from "./question-tools";
 import { turnIdentity } from "./turn-identity";
+import { randomUUID } from "node:crypto";
+import {
+  operationOriginals,
+  restoredImage,
+  restoreImages,
+  type SharedOriginals,
+} from "./shared-originals";
+import type { ExecutionRepository } from "./execution.repository";
+
+async function restoreExecution(
+  execution: ReturnType<ExecutionRepository["detail"]>,
+  originals?: SharedOriginals,
+) {
+  return {
+    ...execution,
+    input:
+      execution.input && (await restoreImages([execution.input], originals))[0],
+    inputs:
+      execution.inputs && (await restoreImages(execution.inputs, originals)),
+  };
+}
 
 export function tutoringRoutes(
   tutoring: TutoringService,
@@ -54,26 +75,36 @@ export function tutoringRoutes(
       ),
     ),
   );
-  router.get("/conversations/:id", (c) => {
+  const originalsFor = (c: Context, id: string) =>
+    operationOriginals(c, options.learningUrl, id);
+  router.get("/conversations/:id", async (c) => {
     const scope = owner(c, true)!,
       id = c.req.param("id");
     const detail = repository().detail(scope, id);
-    return c.json(
-      c.req.query("execution") === "true"
-        ? { ...detail, execution: repository().executions.latest(scope, id) }
-        : detail,
-    );
+    const originals = originalsFor(c, id);
+    const latest =
+      c.req.query("execution") === "true" &&
+      repository().executions.latest(scope, id);
+    return c.json({
+      ...detail,
+      messages: await restoreImages(detail.messages, originals),
+      ...(latest && { execution: await restoreExecution(latest, originals) }),
+    });
   });
   const chat = async (
     c: Context,
     request: TutoringChatRequest,
     resumeId?: string,
+    resumeOriginals?: SharedOriginals,
   ) => {
     const scope = owner(c, request.conversationId !== undefined);
     if (!scope) return streamTutoringResponse(c, tutoring, request, options);
+    const originals =
+      resumeOriginals ??
+      originalsFor(c, request.conversationId ?? randomUUID());
     let turn: ConversationTurn;
     try {
-      turn = repository().begin(scope, request);
+      turn = await repository().beginOperation(scope, request, originals);
     } catch (error) {
       if (error instanceof AppError) throw error;
       console.error("Agent conversation: storage unavailable", error);
@@ -90,7 +121,14 @@ export function tutoringRoutes(
       executionId = executions.start(
         scope,
         turn.id,
-        request,
+        originals
+          ? {
+              ...request,
+              messages: request.messages.map((m) =>
+                m.image ? { ...m, image: originals.stored(m.image) } : m,
+              ),
+            }
+          : request,
         turn.revision,
         resumeId,
       );
@@ -107,26 +145,32 @@ export function tutoringRoutes(
       const initial = options.questionsEnabled
         ? repository().questions.draft(scope, turn.id, executionId, inputKey)
         : undefined;
-      if (initial)
+      const saveDraft = (state: NonNullable<typeof initial>) =>
         repository().questions.saveDraft(
           scope,
           turn.id,
           executionId,
-          initial,
+          {
+            ...state,
+            assets: state.assets.map((a) => ({
+              ...a,
+              image: originals?.stored(a.image) ?? a.image,
+            })),
+          },
           inputKey,
         );
+      if (initial) {
+        initial.assets = await restoreImages(initial.assets, originals);
+        saveDraft(initial);
+      }
       draft = options.questionsEnabled
         ? new QuestionDraft(
             turn.messages,
-            (id) => repository().questions.asset(scope, turn.id, id),
-            (state) =>
-              repository().questions.saveDraft(
-                scope,
-                turn.id,
-                executionId,
-                state,
-                inputKey,
-              ),
+            (id) => {
+              const asset = repository().questions.asset(scope, turn.id, id);
+              return { ...asset, image: restoredImage(asset.image, originals) };
+            },
+            saveDraft,
             initial,
           )
         : undefined;
@@ -159,6 +203,8 @@ export function tutoringRoutes(
                       options.learningUrl,
                       c.req.header(LEARNING_TOKEN_HEADER)!,
                       turn.messages,
+                      fetch,
+                      originals,
                     )
                   : {}),
                 ...(draft
@@ -215,20 +261,41 @@ export function tutoringRoutes(
       },
     );
   };
-  router.get("/executions/:id", (c) =>
-    c.json(repository().executions.detail(owner(c, true)!, c.req.param("id"))),
-  );
-  router.post("/executions/:id/stop", (c) =>
-    c.json(repository().executions.cancel(owner(c, true)!, c.req.param("id"))),
-  );
-  router.get("/conversations/:id/assets/:assetId", (c) => {
+  router.get("/executions/:id", async (c) => {
+    const execution = repository().executions.detail(
+      owner(c, true)!,
+      c.req.param("id"),
+    );
+    return c.json(
+      await restoreExecution(
+        execution,
+        originalsFor(c, execution.conversationId),
+      ),
+    );
+  });
+  router.post("/executions/:id/stop", async (c) => {
+    const execution = repository().executions.cancel(
+      owner(c, true)!,
+      c.req.param("id"),
+    );
+    return c.json(
+      await restoreExecution(
+        execution,
+        originalsFor(c, execution.conversationId),
+      ),
+    );
+  });
+  router.get("/conversations/:id/assets/:assetId", async (c) => {
     const id = z.uuid().safeParse(c.req.param("id")),
       assetId = z.uuid().safeParse(c.req.param("assetId"));
     if (!id.success || !assetId.success)
       throw new AppError(400, "INVALID_REQUEST", "无效的题图");
-    return c.json(
-      repository().questions.asset(owner(c, true)!, id.data, assetId.data),
+    const asset = repository().questions.asset(
+      owner(c, true)!,
+      id.data,
+      assetId.data,
     );
+    return c.json((await restoreImages([asset], originalsFor(c, id.data)))[0]);
   });
   router.get("/conversations/:id/questions", (c) =>
     c.json({
@@ -242,6 +309,11 @@ export function tutoringRoutes(
       z.object({ studentContext: studentContextSchema.optional() }),
     );
     const previous = repository().executions.resume(scope, c.req.param("id"));
+    const originals = originalsFor(c, previous.conversationId);
+    const request = {
+      ...previous.request,
+      messages: await restoreImages(previous.request.messages, originals),
+    };
     if (previous.status === "completed") {
       c.header("X-Conversation-Id", previous.conversationId);
       c.header("X-Execution-Id", previous.id);
@@ -253,19 +325,20 @@ export function tutoringRoutes(
               yield { type: "text" as const, text: previous.answer };
             })(),
         },
-        previous.request,
+        request,
         { conversationId: previous.conversationId, executionId: previous.id },
       );
     }
     return chat(
       c,
       {
-        ...previous.request,
+        ...request,
         ...(input.studentContext
           ? { studentContext: input.studentContext }
           : {}),
       },
       previous.id,
+      originals,
     );
   });
   return router.post("/chat", async (c) =>
