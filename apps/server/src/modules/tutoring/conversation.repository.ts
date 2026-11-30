@@ -130,7 +130,7 @@ export class ConversationRepository {
           "UPDATE agent_conversations SET deleted_at=? WHERE owner_id=? AND deleted_at IS NULL",
         )
         .run(Date.now(), owner);
-      this.memories.list(owner);
+      this.memories.invalidateDetached(owner);
       this.db.exec("COMMIT");
       return Number(result.changes);
     } catch (error) {

@@ -88,7 +88,8 @@ export class MemoryRepository {
       .get(owner, source.conversationId, source.position);
   }
 
-  list(owner: string): TutorMemory[] {
+  // Conversation memories outlive their source only while the quoted user message still exists.
+  invalidateDetached(owner: string): void {
     this.db
       .prepare(
         `UPDATE agent_memories SET status='invalid',version=version+1,updated_at=?
@@ -99,6 +100,10 @@ export class MemoryRepository {
       )`,
       )
       .run(Date.now(), owner);
+  }
+
+  list(owner: string): TutorMemory[] {
+    this.invalidateDetached(owner);
     return this.db
       .prepare(
         "SELECT * FROM agent_memories WHERE owner_id=? AND status='active' ORDER BY updated_at DESC,rowid DESC LIMIT 50",

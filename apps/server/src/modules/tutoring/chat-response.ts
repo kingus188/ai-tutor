@@ -38,6 +38,18 @@ const SSE = {
   error: (code: string, message: string) => sse("error", { code, message }),
 };
 
+// One negotiation for the SSE format decides both the output format and whether memory runs,
+// so `memoryStatus` and the stream can never disagree about the client's choice.
+export function acceptsEventStream(c: Context): boolean {
+  return (
+    c.req
+      .header("Accept")
+      ?.split(",")
+      .some((value) => value.trim().split(";")[0] === "text/event-stream") ??
+    false
+  );
+}
+
 // Every request owns its stream and cancellation lifecycle.
 export async function streamTutoringResponse(
   c: Context,
@@ -65,12 +77,7 @@ export async function streamTutoringResponse(
   requestSignal.addEventListener("abort", abortRequest, { once: true });
   if (requestSignal.aborted) abortRequest();
 
-  const acceptsSse =
-    c.req
-      .header("Accept")
-      ?.split(",")
-      .some((value) => value.trim().split(";")[0] === "text/event-stream") ??
-    false;
+  const acceptsSse = acceptsEventStream(c);
   const format = acceptsSse ? SSE : request.reasoning ? NDJSON : PLAIN;
   let chunks: AsyncIterable<StreamPiece> | undefined;
   let memoryStatus: MemoryStatus | undefined;

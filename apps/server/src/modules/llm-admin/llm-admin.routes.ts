@@ -1,6 +1,6 @@
 import type { LlmModelsView, LlmModelTestResult } from "@ai-tutor/shared";
 import { streamText } from "ai";
-import { type Context, Hono } from "hono";
+import { Hono } from "hono";
 import { z } from "zod";
 import type { ModelProfile } from "../../config";
 import { AppError, parseJsonBody } from "../../http/errors";
@@ -24,7 +24,7 @@ export interface LlmAdminModels {
   routed: RoutedModels;
   settings: ModelSettingsStore;
   usage: ModelUsage;
-  actor: (c: Context) => { id: string; name: string };
+  actor: { id: string; name: string };
 }
 
 const saveSettings = z
@@ -73,7 +73,7 @@ export function llmAdminRoutes(options: {
 
   router.get("/models", (c) => c.json(view()));
   router.put("/models/settings", async (c) => {
-    models.settings.save(await parseJsonBody(c, saveSettings), models.actor(c));
+    models.settings.save(await parseJsonBody(c, saveSettings), models.actor);
     return c.json(view());
   });
   // 只测这一个模型，不走兜底；会占用每日额度并写入调用记录（用途为后台测试）
