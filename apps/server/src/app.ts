@@ -29,7 +29,7 @@ export interface AppDeps {
   conversations?: ConversationRepository;
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
-  ndjsonFlushMs?: number;
+  streamEventFlushMs?: number;
   learningUrl?: string;
   questionsEnabled?: boolean;
   modelCatalog?: () => { id: string; label: string }[];
@@ -91,7 +91,7 @@ export function createApp(deps: AppDeps): Hono {
       memory: deps.conversations
         ? new MemoryService(deps.model, deps.conversations.memories)
         : undefined,
-      ndjsonFlushMs: deps.ndjsonFlushMs,
+      streamEventFlushMs: deps.streamEventFlushMs,
       learningUrl: deps.learningUrl,
       questionsEnabled: deps.questionsEnabled,
     }),

@@ -169,7 +169,7 @@ test("consumer return closes the source without leaking its pending read", async
   assert.equal(returned, 1);
 });
 
-function chatApp(deltas: string[], ndjsonFlushMs?: number) {
+function chatApp(deltas: string[], streamEventFlushMs?: number) {
   const model = new MockLanguageModelV4({ doStream: async () => ({ stream: simulateReadableStream({ chunks: [
     { type: "reasoning-start", id: "r" },
     ...deltas.map((delta) => ({ type: "reasoning-delta", id: "r", delta })),
@@ -179,7 +179,7 @@ function chatApp(deltas: string[], ndjsonFlushMs?: number) {
     { type: "text-end", id: "t" },
     { type: "finish", finishReason: { unified: "stop", raw: undefined }, logprobs: undefined, usage: USAGE },
   ] as never }) }) });
-  const app = createApp({ model, ndjsonFlushMs });
+  const app = createApp({ model, streamEventFlushMs });
   return () => app.request("/api/v1/tutoring/chat", {
     method: "POST", headers: JSON_HEADERS,
     body: JSON.stringify({ messages: [{ role: "user", content: "开始" }], reasoning: true }),

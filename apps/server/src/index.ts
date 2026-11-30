@@ -35,7 +35,7 @@ const dependencies = {
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,
   },
-  ndjsonFlushMs: config.NDJSON_FLUSH_MS,
+  streamEventFlushMs: config.NDJSON_FLUSH_MS,
   learningUrl: config.RUOYU_LEARNING_URL,
   questionsEnabled: config.RUOYU_QUESTIONS_ENABLED,
   imageAnalysis: {

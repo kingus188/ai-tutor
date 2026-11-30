@@ -4,7 +4,7 @@ import {
   isAllowedClientEntry,
   isLoopbackAddress,
 } from "./modules/integration/allowed-clients";
-import { DEFAULT_NDJSON_FLUSH_MS } from "./infra/llm/ai-sdk";
+import { DEFAULT_STREAM_EVENT_FLUSH_MS } from "./infra/llm/ai-sdk";
 import { learningBaseUrl } from "./modules/tutoring/learning-tools";
 
 const configSchema = z
@@ -44,13 +44,13 @@ const configSchema = z
       .positive()
       .max(100000)
       .default(4096),
-    // reasoning 模式下合并细碎的流式片段，减少 NDJSON 体积；0 表示每个片段单独一行
+    // NDJSON 和 SSE 都会合并同类型的短片段。设为 0 时逐个发送。
     NDJSON_FLUSH_MS: z.coerce
       .number()
       .int()
       .min(0)
       .max(1000)
-      .default(DEFAULT_NDJSON_FLUSH_MS),
+      .default(DEFAULT_STREAM_EVENT_FLUSH_MS),
     LLM_TRUST_PROXY: z
       .enum(["true", "false"])
       .default("false")

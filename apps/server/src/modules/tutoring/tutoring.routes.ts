@@ -46,7 +46,7 @@ export function tutoringRoutes(
   tutoring: TutoringService,
   options: {
     conversations?: ConversationRepository;
-    ndjsonFlushMs?: number;
+    streamEventFlushMs?: number;
     memory?: MemoryService;
     learningUrl?: string;
     questionsEnabled?: boolean;
@@ -185,7 +185,7 @@ export function tutoringRoutes(
       tutoring,
       { ...request, messages: turn.messages },
       {
-        ndjsonFlushMs: options.ndjsonFlushMs,
+        streamEventFlushMs: options.streamEventFlushMs,
         storage: turn.storage,
         // A fresh operation capability is never copied into saved request/checkpoint data.
         tools:
