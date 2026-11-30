@@ -144,24 +144,27 @@ function fixture(t: TestContext, path = ":memory:") {
 
 test("sessions save text/images, survive reopen and continue with only the new user message", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "agent-sessions-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "agent.sqlite");
-  const first = fixture(t, path);
-  const response = await first.chat();
+  let session = fixture(t, path);
+  t.after(() => {
+    session.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const response = await session.chat();
   const id = response.headers.get("X-Conversation-Id")!;
   assert.match(id, /^[0-9a-f-]{36}$/);
   assert.equal(await response.text(), "答案=2");
-  const before = await (await first.detail(id)).json();
+  const before = await (await session.detail(id)).json();
   assert.deepEqual(before.messages, [USER, { role: "assistant", content: "答案=2" }]);
-  assert.equal((await (await first.list()).json())[0].id, id);
-  first.close();
-  const second = fixture(t, path);
-  assert.deepEqual(await (await second.detail(id)).json(), before);
-  const followup = await second.chat([{ role: "user", content: "为什么" }], id);
+  assert.equal((await (await session.list()).json())[0].id, id);
+  session.close();
+  session = fixture(t, path);
+  assert.deepEqual(await (await session.detail(id)).json(), before);
+  const followup = await session.chat([{ role: "user", content: "为什么" }], id);
   assert.equal(await followup.text(), "答案=2");
-  assert.match(JSON.stringify(second.model.doStreamCalls[0].prompt), /image\/png/);
-  assert.match(JSON.stringify(second.model.doStreamCalls[0].prompt), /原题.*答案=2.*为什么/s);
-  assert.equal((await (await second.detail(id)).json()).messages.length, 4);
+  assert.match(JSON.stringify(session.model.doStreamCalls[0].prompt), /image\/png/);
+  assert.match(JSON.stringify(session.model.doStreamCalls[0].prompt), /原题.*答案=2.*为什么/s);
+  assert.equal((await (await session.detail(id)).json()).messages.length, 4);
 });
 
 test("owners isolate lists, reads and continuation before any model call", async (t) => {
