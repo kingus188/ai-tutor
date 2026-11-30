@@ -144,7 +144,6 @@ function fixture(t: TestContext, path = ":memory:") {
 
 test("shared originals survive database reopen, full-prefix resend and durable execution resume without persisting bytes", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agent-originals-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "agent.sqlite");
   const imageId = "171c07e8-323b-47c1-a521-49ea182958bc", token = "c".repeat(64);
   const headers = { "Content-Type": "application/json", "X-Agent-Owner": "student-a", "X-Ruoyu-Shared-Originals": "1", "X-Ruoyu-Learning-Token": token };
@@ -167,47 +166,51 @@ test("shared originals survive database reopen, full-prefix resend and durable e
     const post = (route: string, data: unknown) => app.request(PATH + route, { method: "POST", headers, body: JSON.stringify(data) });
     return { ...f, app, post };
   }
-  const first = open();
-  const seed = await first.post("/chat", { messages: [USER] });
+  let session = open();
+  t.after(() => {
+    session.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const seed = await session.post("/chat", { messages: [USER] });
   assert.equal(await seed.text(), "答案=2"); assert.equal(attaches, 1);
   assert.equal(seed.headers.get("X-Conversation-Id"), id);
-  function checkDisk(f: typeof first) {
+  function checkDisk(f: typeof session) {
     for (const table of ["agent_messages", "agent_executions", "agent_durable_commits"]) {
       const data = JSON.stringify(f.db.prepare(`SELECT * FROM ${table}`).all());
       assert.ok(!data.includes("QUJD"), table); assert.ok(data.includes(imageId), table);
       assert.ok(!data.includes(token), table);
     }
   }
-  checkDisk(first); first.close();
-  const next = open();
-  const detail = () => next.app.request(`${PATH}/conversations/${id}`, { headers });
-  const denied = await next.app.request(`${PATH}/conversations/${id}`, { headers: { "X-Agent-Owner": "student-a" } });
+  checkDisk(session); session.close();
+  session = open();
+  const detail = () => session.app.request(`${PATH}/conversations/${id}`, { headers });
+  const denied = await session.app.request(`${PATH}/conversations/${id}`, { headers: { "X-Agent-Owner": "student-a" } });
   assert.notEqual(denied.status, 200);
   const foreignReads = reads;
   for (const suffix of ['stop','resume']) {
-    const denied = await next.app.request(`${PATH}/executions/${seed.headers.get('X-Execution-Id')}/${suffix}`, { method:'POST', headers:{ ...headers, 'X-Agent-Owner':'another-owner' }, body:'{}' });
+    const denied = await session.app.request(`${PATH}/executions/${seed.headers.get('X-Execution-Id')}/${suffix}`, { method:'POST', headers:{ ...headers, 'X-Agent-Owner':'another-owner' }, body:'{}' });
     assert.equal(denied.status,404);
   }
   assert.equal(reads, foreignReads);
   const history = await (await detail()).json(); assert.equal(history.messages[0].image, IMAGE);
   const follow = { role: "user", content: "继续" };
   const before = reads;
-  next.mode("fail");
-  const failed = await next.post("/chat", { conversationId: id, messages: [...history.messages, follow] });
+  session.mode("fail");
+  const failed = await session.post("/chat", { conversationId: id, messages: [...history.messages, follow] });
   await failed.text(); assert.equal(attaches, 1); assert.equal(reads-before, 1);
   const execution = failed.headers.get("X-Execution-Id"); assert.ok(execution);
-  next.mode("ok");
-  const resumed = await next.post(`/executions/${execution}/resume`, {});
+  session.mode("ok");
+  const resumed = await session.post(`/executions/${execution}/resume`, {});
   assert.equal(await resumed.text(), "答案=2"); assert.equal(attaches, 1);
-  const prompt = next.model.doStreamCalls.at(-1)!.prompt;
+  const prompt = session.model.doStreamCalls.at(-1)!.prompt;
   assert.ok(JSON.stringify(prompt).includes('"data":"QUJD"')); assert.ok(!JSON.stringify(prompt).includes(token));
-  assert.equal((await (await detail()).json()).messages.length, 4); checkDisk(next);
+  assert.equal((await (await detail()).json()).messages.length, 4); checkDisk(session);
   const readOnly = { ...headers, "X-Ruoyu-Shared-Originals": "0" };
-  const viewed = await (await next.app.request(`${PATH}/conversations/${id}`, { headers: readOnly })).json();
+  const viewed = await (await session.app.request(`${PATH}/conversations/${id}`, { headers: readOnly })).json();
   assert.equal(viewed.messages[0].image, IMAGE);
-  const last = await next.app.request(`${PATH}/chat`, { method: 'POST', headers: readOnly, body: JSON.stringify({ conversationId: id, messages: [...viewed.messages, { role: 'user', content: '另一张', image: 'data:image/png;base64,REVG' }] }) });
-  assert.equal(await last.text(), '答案=2'); assert.equal(attaches, 1); checkDisk(next);
-  assert.equal(next.repository.detail('student-a', id!).messages.at(-2)?.image, 'data:image/png;base64,REVG');
+  const last = await session.app.request(`${PATH}/chat`, { method: 'POST', headers: readOnly, body: JSON.stringify({ conversationId: id, messages: [...viewed.messages, { role: 'user', content: '另一张', image: 'data:image/png;base64,REVG' }] }) });
+  assert.equal(await last.text(), '答案=2'); assert.equal(attaches, 1); checkDisk(session);
+  assert.equal(session.repository.detail('student-a', id!).messages.at(-2)?.image, 'data:image/png;base64,REVG');
 });
 
 test("shared writes compare a legacy prefix by original bytes and never re-inline its equivalent spelling", async t => {
