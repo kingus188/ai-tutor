@@ -8,3 +8,6 @@ data/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+
+# Python bytecode from local checks of .github/scripts
+__pycache__/
