@@ -319,18 +319,33 @@ test("saved history accepts an exact prefix and rejects attempts to rewrite it",
 });
 
 test("multi-image turns preserve every image through follow-ups, history and durable model input", async (t) => {
-  const f = fixture(t);
-  const first = await f.chat(); await first.text();
+  const directory = mkdtempSync(join(tmpdir(), "agent-multi-image-"));
+  const path = join(directory, "agent.sqlite");
+  let f = fixture(t, path);
+  t.after(() => { f.close(); rmSync(directory, { recursive: true, force: true }); });
+  const first = await f.chat([{ role: "user", content: "Start" }]); await first.text();
   const id = first.headers.get("X-Conversation-Id")!;
-  const images = [{ ...USER, content: "", image: IMAGE }, { ...USER, content: "Compare both", image: "data:image/png;base64,REVG" }];
+  // Two generated worksheets, in order: “1+1=?” and “2+1=?”.
+  const pages = [
+    "iVBORw0KGgoAAAANSUhEUgAAADwAAAAUAQAAAAD5eGOEAAAAS0lEQVR4nGP8zwAGH5kgNAMDFsYvhgt/wYw/DA/+N4AYHD8cYGr+q4BZfw++//f///8PDH+/v5MDMZgYGBgfQtRwMIBtYSTGLiIYAH8HHPYADmGWAAAAAElFTkSuQmCC",
+    "iVBORw0KGgoAAAANSUhEUgAAADwAAAAUAQAAAAD5eGOEAAAATUlEQVR4nGP8zwAGH5kgNAMDFsYvhgt/wYy/DA/+N4AYHD8cYGr+q4BZfw++//f///8PDL+/v5MDMZj+MDA+BKt5ycEAtoWRGLuIYAAAH0Qe2g5ebxEAAAAASUVORK5CYII=",
+  ];
+  const images = pages.map((page, i) => ({ ...USER, image: `data:image/png;base64,${page}`, content: i === 0 ? "" : "Compare both" }));
+  function assertPageOrder(prompt: unknown) {
+    const wire = JSON.stringify(prompt);
+    const first = wire.indexOf(pages[0]), second = wire.indexOf(pages[1]);
+    assert.ok(first >= 0 && second > first && wire.indexOf("Compare both") > second);
+  }
   const batch = await f.chat(images, id, "owner-a", false, 2);
-  assert.equal(batch.status, 200); await batch.text();
+  assert.equal(batch.status, 200); assert.equal(await batch.text(), "答案=2");
+  assert.equal(f.model.doStreamCalls.length, 2, "one model answer for the batch after the opening turn");
+  assertPageOrder(f.model.doStreamCalls[1].prompt);
+  f.close(); f = fixture(t, path);
   const messages = (await (await f.detail(id)).json()).messages;
-  assert.deepEqual(messages.slice(2, 4), images);
-  const modelInput = JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt);
-  assert.match(modelInput, /QUJD/); assert.match(modelInput, /REVG/);
+  assert.deepEqual(messages.slice(2), [...images, { role: "assistant", content: "答案=2" }]);
   const next = await f.chat([{ role: "user", content: "Why?" }], id);
   assert.equal(next.status, 200); await next.text();
+  assertPageOrder(f.model.doStreamCalls[0].prompt);
   assert.equal((await (await f.detail(id)).json()).messages.length, 7);
   const full = await f.chat([...messages, ...images], id, "owner-a", false, 2);
   assert.equal(full.status, 409, "a stale history prefix is still rejected");
