@@ -40,6 +40,23 @@ test("question preparation uses actual conversation bytes and memoizes the selec
   await assert.rejects(tools.prepare_question_images!.execute!({ imagePosition: 1, regions: [box] }, options), /actual user/);
 });
 
+test("preparing the second photo first retains both full-history source positions", async () => {
+  const second = "data:image/png;base64,AQ==";
+  const draft = new QuestionDraft([
+    { role: "user", content: "Start" }, { role: "assistant", content: "Go ahead" },
+    { role: "user", content: "", image: photo }, { role: "user", content: "Compare", image: second },
+  ], () => { throw new Error("No stored assets"); });
+  const sent: string[] = [];
+  const tools = questionTools("https://portal.fixture.test/", "a".repeat(64), draft, async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)).image);
+    return Response.json({ images: [{ box, width: 10, height: 10, image: "data:image/jpeg;base64,/9j/2Q==" }] });
+  });
+  for (const imagePosition of [3, 2])
+    await tools.prepare_question_images!.execute!({ imagePosition, regions: [box] }, options);
+  assert.deepEqual(sent, [second, photo]);
+  assert.deepEqual([...draft.assets.values()].map(asset => asset.sourcePosition), [3, 2]);
+});
+
 test("follow-up keeps the existing question identity and source asset; unanswered questions remain unknown", () => {
   const previous: QuestionAnnotation = { ...question, id: randomUUID() };
   const draft = new QuestionDraft([{ role: "user", content: "Explain", meta: { version: 1, status: "prepared", problems: [previous] } }, { role: "assistant", content: "x=2" }, { role: "user", content: "Why?" }], () => { throw new Error("No image"); });

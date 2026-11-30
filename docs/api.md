@@ -32,21 +32,11 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 
 默认响应是 UTF-8 `text/plain`。`reasoning:true` 使用 `application/x-ndjson`，每行一个 `{type:"reasoning"|"text",text:string}`；输出开始后失败返回 `type:"error",code:"STREAM_INTERRUPTED"` 事件。推理只转发可用内容，不保证所有供应商都支持。纯文本模式输出后失败追加中断提示。传输分块不等于事件或字符边界，调用方应使用流式 UTF-8 解码器。响应禁止缓存和变换。断连会取消对应执行并释放流；不会自动重放已输出的答案。
 
-Multi-image callers send consecutive `user` messages, one original `image` per
-message, with question text on the final message. Optional `turnSize` (integer
-1–9) declares the number of trailing user messages in the current turn. With a
-saved conversation, send only that batch or an exact saved-history prefix
-followed by the declared batch. Omitted `turnSize` retains the single-message
-continuation contract. Mixed roles, invalid counts and rewritten history are
-rejected before model dispatch. All images enter the existing durable transcript,
-source-image tools and atomic history commit. The existing 80-message and 8 MiB
-merged-history limits still apply; there is no database migration.
+**多图提问（#40）：保留方案 A，不新增 `images[]`。** 一次 POST、一次回答：按照片顺序发连续的 `user` 消息，每条一个 `image`，问题文字放最后一条。`turnSize` 是本轮末尾的 user 消息数（1–9）；省略时沿用单条续聊。已保存的会话可以只传本轮，也可以传未改动的完整前缀加本轮。未完成执行的多条输入返回有序 `inputs`，单条仍返回 `input`，恢复使用原请求。旧客户端、历史和题图都不用迁移。一次回答不等于带工具时只有一次模型调用。
 
-An unfinished execution with multiple current messages returns `inputs`, the
-ordered batch, instead of `input`. A single-message execution retains `input`.
-Resume uses the complete saved request, preserving every image. Deploy this
-provider before clients that send multi-image turns. Regression coverage is in
-`apps/server/test/conversations.test.ts`.
+门户 `useAiTutor.ts` 的 `imageTurns`、`serializeTutorRequest` 与 BFF `AiTutorJson.cs` 已按此协议发送和校验（Ruoyu.Study `e040f343`）。代价是九张图占九个消息名额，历史详情没有独立的提问组 ID；改成数组能直接表达分组，却不能省掉图片字节，还会改变门户展示、恢复输入、历史前缀比对及已存题图的定位方式。除非调用方确需持久分组，否则不为这一点引入第二套格式。
+
+引用要区分两种编号：`prepare_question_images.imagePosition` / 题图 `sourcePosition` 是全对话消息位置（包含 assistant，从 0 开始）；`save_mistake.imageIndex` 只数历次 user 原图（从 0 开始）。能问九张不等于能处理九张：每轮最多两次不同题图准备请求，每次最多十个区域、响应最多 8 MiB；每轮最多十个题图资源、合计 8 MiB；显式保存错题最多两张不同原图。题目元数据最多 128 KiB，question-operations 导出最多 20 MiB。见 `question-tools.ts`、`question.repository.ts`、`mistake-writer.ts` 和 `question-organizer.ts`。`conversations.test.ts` 与工具测试验证顺序、一次回答、重开续聊、恢复和取图；这些模拟调用不证明真实模型看对了图。
 
 请求 `Accept: text/event-stream` 时优先返回 SSE。`event` 为 `reasoning`、`text`、`done` 或 `error`；文字事件 `data` 是 `{text}`，完成事件是 `{conversationId,executionId}`，错误是安全的 `{code,message}`。`reasoning:true` 仍决定是否转发思路。拥有归属的流只有在历史与执行完成状态的事务提交后发送 `done`；无状态兼容流的完成事件只表示生成结束。EOF 不能替代 `done`，完成事件不证明答案正确。
 
