@@ -1,5 +1,6 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { readCallbackJson } from "./learning-response";
 
 export const LEARNING_TOKEN_HEADER = "X-Ruoyu-Learning-Token";
 const id = z.uuid();
@@ -102,37 +103,7 @@ export function learningTools(
           ...(signal ? [signal] : []),
         ]),
       });
-      if (
-        !response.ok ||
-        !/^application\/json(?:;|$)/i.test(
-          response.headers.get("Content-Type") ?? "",
-        )
-      )
-        throw new Error("Unavailable learning response");
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Missing learning response");
-      const parts: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.byteLength;
-          if (size > 2_100_000)
-            throw new Error("Learning response exceeds budget");
-          parts.push(chunk.value);
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-        reader.releaseLock();
-      }
-      const value = schema.parse(
-        JSON.parse(
-          new TextDecoder("utf-8", { fatal: true }).decode(
-            Buffer.concat(parts),
-          ),
-        ),
-      );
+      const value = schema.parse(await readCallbackJson(response, 2_100_000));
       signal?.throwIfAborted();
       return value;
     } catch {
