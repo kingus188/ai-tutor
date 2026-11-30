@@ -56,7 +56,7 @@ export interface StreamPiece {
 }
 
 const FLUSH = Symbol("flush");
-export const DEFAULT_NDJSON_FLUSH_MS = 50;
+export const DEFAULT_STREAM_EVENT_FLUSH_MS = 50;
 
 // Provider deltas are often 1-3 characters, so one event per delta makes NDJSON ~10x the text.
 // The first piece passes through so output starts at once; later same-type pieces merge until

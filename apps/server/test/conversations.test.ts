@@ -128,7 +128,7 @@ function fixture(t: TestContext, path = ":memory:") {
       controller.close();
     } }) };
   } });
-  const app = createApp({ model, conversations: repository, ndjsonFlushMs: 0 });
+  const app = createApp({ model, conversations: repository, streamEventFlushMs: 0 });
   const headers = (owner?: string) => ({ "Content-Type": "application/json", ...(owner === undefined ? {} : { "X-Agent-Owner": owner }) });
   let closed = false;
   const close = () => { if (!closed) { closed = true; db.close(); } };

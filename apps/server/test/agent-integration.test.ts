@@ -46,7 +46,7 @@ function fixture(t: TestContext) {
       }),
     }),
   });
-  const app = createApp({ model, conversations, ndjsonFlushMs: 0 });
+  const app = createApp({ model, conversations, streamEventFlushMs: 0 });
   const request = (
     path: string,
     method = "GET",

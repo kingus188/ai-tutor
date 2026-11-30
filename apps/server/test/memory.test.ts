@@ -157,7 +157,7 @@ function fixture(t: TestContext) {
     }),
   });
   const memory = new MemoryService(model, repo),
-    app = createApp({ model, conversations, ndjsonFlushMs: 0 });
+    app = createApp({ model, conversations, streamEventFlushMs: 0 });
   const request = (
     path: string,
     method = "GET",

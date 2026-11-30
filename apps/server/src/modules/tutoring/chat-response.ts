@@ -6,7 +6,7 @@ import { stream } from "hono/streaming";
 import { AppError } from "../../http/errors";
 import {
   coalescePieces,
-  DEFAULT_NDJSON_FLUSH_MS,
+  DEFAULT_STREAM_EVENT_FLUSH_MS,
   type StreamPiece,
 } from "../../infra/llm/ai-sdk";
 import type { TutoringService } from "./tutoring.service";
@@ -65,7 +65,7 @@ export async function streamTutoringResponse(
     progress?: (text: string) => void;
     failed?: (code: string) => void;
     registerAbort?: (abort: () => void) => void;
-    ndjsonFlushMs?: number;
+    streamEventFlushMs?: number;
     selectMemories?: (signal: AbortSignal) => Promise<TutorMemory[]>;
     learnMemories?: (signal: AbortSignal) => Promise<MemoryStatus>;
   } = {},
@@ -102,7 +102,7 @@ export async function streamTutoringResponse(
       throw new AppError(400, "REQUEST_CANCELLED", "已取消");
     if (format !== PLAIN)
       chunks = coalescePieces(chunks, {
-        flushMs: options.ndjsonFlushMs ?? DEFAULT_NDJSON_FLUSH_MS,
+        flushMs: options.streamEventFlushMs ?? DEFAULT_STREAM_EVENT_FLUSH_MS,
       });
   } catch (err) {
     options.failed?.(
