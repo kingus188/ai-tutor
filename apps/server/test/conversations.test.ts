@@ -142,6 +142,111 @@ function fixture(t: TestContext, path = ":memory:") {
   };
 }
 
+test("shared originals survive database reopen, full-prefix resend and durable execution resume without persisting bytes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-originals-"));
+  const path = join(dir, "agent.sqlite");
+  const imageId = "171c07e8-323b-47c1-a521-49ea182958bc", token = "c".repeat(64);
+  const headers = { "Content-Type": "application/json", "X-Agent-Owner": "student-a", "X-Ruoyu-Shared-Originals": "1", "X-Ruoyu-Learning-Token": token };
+  let id: string | undefined, attaches = 0, reads = 0;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("X-Ruoyu-Learning-Token"), token);
+    const input = JSON.parse(String(init.body));
+    if (url.pathname === "/learning/originals/attach") {
+      id ??= input.conversationId;
+      assert.deepEqual(input, { image: IMAGE, conversationId: id }); attaches++;
+      return Response.json({ imageId });
+    }
+    assert.equal(url.pathname, "/learning/originals/read");
+    assert.deepEqual(input, { imageId, conversationId: id }); reads++;
+    return Response.json({ image: IMAGE });
+  });
+  function open() {
+    const f = fixture(t, path);
+    const app = createApp({ model: f.model, conversations: f.repository, learningUrl: "http://fixture.test/learning/" });
+    const post = (route: string, data: unknown) => app.request(PATH + route, { method: "POST", headers, body: JSON.stringify(data) });
+    return { ...f, app, post };
+  }
+  let session = open();
+  t.after(() => {
+    session.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const seed = await session.post("/chat", { messages: [USER] });
+  assert.equal(await seed.text(), "答案=2"); assert.equal(attaches, 1);
+  assert.equal(seed.headers.get("X-Conversation-Id"), id);
+  function checkDisk(f: typeof session) {
+    for (const table of ["agent_messages", "agent_executions", "agent_durable_commits"]) {
+      const data = JSON.stringify(f.db.prepare(`SELECT * FROM ${table}`).all());
+      assert.ok(!data.includes("QUJD"), table); assert.ok(data.includes(imageId), table);
+      assert.ok(!data.includes(token), table);
+    }
+  }
+  checkDisk(session); session.close();
+  session = open();
+  const detail = () => session.app.request(`${PATH}/conversations/${id}`, { headers });
+  const denied = await session.app.request(`${PATH}/conversations/${id}`, { headers: { "X-Agent-Owner": "student-a" } });
+  assert.notEqual(denied.status, 200);
+  const foreignReads = reads;
+  for (const suffix of ['stop','resume']) {
+    const denied = await session.app.request(`${PATH}/executions/${seed.headers.get('X-Execution-Id')}/${suffix}`, { method:'POST', headers:{ ...headers, 'X-Agent-Owner':'another-owner' }, body:'{}' });
+    assert.equal(denied.status,404);
+  }
+  assert.equal(reads, foreignReads);
+  const history = await (await detail()).json(); assert.equal(history.messages[0].image, IMAGE);
+  const follow = { role: "user", content: "继续" };
+  const before = reads;
+  session.mode("fail");
+  const failed = await session.post("/chat", { conversationId: id, messages: [...history.messages, follow] });
+  await failed.text(); assert.equal(attaches, 1); assert.equal(reads-before, 1);
+  const execution = failed.headers.get("X-Execution-Id"); assert.ok(execution);
+  session.mode("ok");
+  const resumed = await session.post(`/executions/${execution}/resume`, {});
+  assert.equal(await resumed.text(), "答案=2"); assert.equal(attaches, 1);
+  const prompt = session.model.doStreamCalls.at(-1)!.prompt;
+  assert.ok(JSON.stringify(prompt).includes('"data":"QUJD"')); assert.ok(!JSON.stringify(prompt).includes(token));
+  assert.equal((await (await detail()).json()).messages.length, 4); checkDisk(session);
+  const readOnly = { ...headers, "X-Ruoyu-Shared-Originals": "0" };
+  const viewed = await (await session.app.request(`${PATH}/conversations/${id}`, { headers: readOnly })).json();
+  assert.equal(viewed.messages[0].image, IMAGE);
+  const last = await session.app.request(`${PATH}/chat`, { method: 'POST', headers: readOnly, body: JSON.stringify({ conversationId: id, messages: [...viewed.messages, { role: 'user', content: '另一张', image: 'data:image/png;base64,REVG' }] }) });
+  assert.equal(await last.text(), '答案=2'); assert.equal(attaches, 1); checkDisk(session);
+  assert.equal(session.repository.detail('student-a', id!).messages.at(-2)?.image, 'data:image/png;base64,REVG');
+});
+
+test("shared writes compare a legacy prefix by original bytes and never re-inline its equivalent spelling", async t => {
+  const f = fixture(t), raw = "data:image/png;base64,TQ==", alternate = "data:image/png;base64,TQ";
+  const turn = f.repository.begin("student", { messages: [{ ...USER, image: raw }] }); turn.complete("old"); turn.release();
+  const historical = await (await f.app.request(`${PATH}/conversations/${turn.id}?execution=true`, { headers: { 'X-Agent-Owner':'student' } })).json();
+  assert.equal(Object.hasOwn(historical, 'execution'), false);
+  const id = "022b3eac-f56a-456b-aa15-edf100c74ab6";
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(init.body)), { conversationId: turn.id, image: raw }); calls++;
+    return Response.json({ imageId: id });
+  });
+  const app = createApp({ model: f.model, conversations: f.repository, learningUrl: "http://fixture.test/" });
+  const r = await app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "student", "X-Ruoyu-Shared-Originals": "1", "X-Ruoyu-Learning-Token": "c".repeat(64) }, body: JSON.stringify({ conversationId: turn.id, messages: [{ ...USER, image: alternate }, { role: "assistant", content: "old" }, { role: "user", content: "继续" }] }) });
+  assert.equal(await r.text(), "答案=2"); assert.equal(calls, 1);
+  const request = String(f.db.prepare("SELECT request FROM agent_executions").get()!.request);
+  assert.ok(request.includes(id)); assert.ok(!request.includes("data:image"));
+});
+
+test("attach failure never dispatches or falls back to inline storage; restored bytes count towards the history limit", async t => {
+  const f = fixture(t), imageId = 'af714c14-65a6-4845-a19d-16bdbb2d66f0', image = 'data:image/png;base64,'+'A'.repeat(4_300_000);
+  const app = createApp({ model: f.model, conversations: f.repository, learningUrl: 'http://fixture.test/' });
+  const headers = { 'Content-Type': 'application/json', 'X-Agent-Owner': 'student', 'X-Ruoyu-Shared-Originals': '1', 'X-Ruoyu-Learning-Token': 'a'.repeat(64) };
+  const post = (conversationId?: string) => app.request(`${PATH}/chat`, { method:'POST', headers, body: JSON.stringify({ conversationId, messages:[{ ...USER, image }] }) });
+  let fail = true;
+  t.mock.method(globalThis, 'fetch', async (url: URL) => fail ? new Response('private upstream detail', {status: 403}) : Response.json(url.pathname.endsWith('/read') ? { image } : { imageId }));
+  const rejected = await post(); assert.equal(rejected.status, 503); assert.equal((await rejected.json()).error.code, 'SHARED_ORIGINAL_UNAVAILABLE');
+  assert.equal(f.model.doStreamCalls.length, 0); assert.deepEqual(f.repository.list('student', true), []);
+  fail = false;
+  const r = await post(); assert.equal(await r.text(), '答案=2'); const id = r.headers.get('X-Conversation-Id')!;
+  fail = true; const denied = await post(id); assert.equal(denied.status,503); assert.equal(f.model.doStreamCalls.length,1);
+  fail = false; const large = await post(id); assert.equal(large.status,413); assert.equal((await large.json()).error.code,'PAYLOAD_TOO_LARGE');
+  assert.equal(f.model.doStreamCalls.length,1); assert.equal(f.repository.detail('student',id).messages.length,2);
+});
+
 test("sessions save text/images, survive reopen and continue with only the new user message", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "agent-sessions-"));
   const path = join(directory, "agent.sqlite");

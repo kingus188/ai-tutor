@@ -4,12 +4,22 @@ import { ConversationRepository } from "../../src/modules/tutoring/conversation.
 import { MockLanguageModelV4 } from "ai/test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { TutoringStorage } from "../../src/modules/tutoring/durable-storage";
+import { SharedOriginals } from "../../src/modules/tutoring/shared-originals";
+import { randomBytes } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 
 const phase = process.argv[2];
 const dbPath = process.env.DURABLE_TEST_DB;
 if (!dbPath) throw new Error("Missing durable worker test database");
-const headers = { "Content-Type": "application/json", "X-Agent-Owner": "durable-test-owner" };
+const shared = process.env.DURABLE_SHARED === '1', token = randomBytes(32).toString('hex');
+const image = 'data:image/png;base64,iVBORw0KGgo=', imageId = '52edcf6d-da31-46e0-b093-3056bde79c54', base = 'http://fixture.test/';
+const headers = { "Content-Type": "application/json", "X-Agent-Owner": "durable-test-owner", ...(shared && { 'X-Ruoyu-Shared-Originals':'1', 'X-Ruoyu-Learning-Token': token }) };
+if (shared) globalThis.fetch = async (url, init) => {
+  const body = JSON.parse(String(init?.body)); assert.equal(new Headers(init?.headers).get('X-Ruoyu-Learning-Token'), token);
+  if (String(url) === base+'originals/attach') { assert.equal(phase, 'seed'); assert.equal(body.image,image); return Response.json({imageId}); }
+  assert.equal(String(url), base+'originals/read'); assert.equal(body.imageId,imageId); return Response.json({image});
+};
 const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
 const model = new MockLanguageModelV4({ doStream: async () => ({ stream: new ReadableStream({ start(controller) {
   controller.enqueue({ type: "text-start", id: "t" });
@@ -20,7 +30,7 @@ const model = new MockLanguageModelV4({ doStream: async () => ({ stream: new Rea
   controller.close();
 } }) }) });
 const db = openAgentDatabase(dbPath);
-const app = createApp({ model, conversations: new ConversationRepository(db) });
+const app = createApp({ model, conversations: new ConversationRepository(db), learningUrl: shared ? base : undefined });
 let id = process.env.DURABLE_TEST_CONVERSATION;
 let before: unknown;
 if (id) {
@@ -28,7 +38,7 @@ if (id) {
   if (response.status !== 200) throw new Error(`Restored detail failed: ${response.status}`);
   before = await response.json();
 }
-const message = phase === "seed" ? { role: "user", content: "原题", image: "data:image/png;base64,iVBORw0KGgo=" } : { role: "user", content: phase === "continue" ? "继续追问" : "中断的追问" };
+const message = phase === "seed" ? { role: "user", content: "原题", image } : { role: "user", content: phase === "continue" ? "继续追问" : "中断的追问" };
 const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers, body: JSON.stringify({ ...(id ? { conversationId: id } : {}), messages: [message] }) });
 if (response.status !== 200) throw new Error(`Worker chat failed: ${response.status} ${await response.text()}`);
 id = response.headers.get("X-Conversation-Id") ?? undefined;
@@ -40,7 +50,12 @@ if (phase === "crash") {
 } else {
   const text = await response.text();
   const after = await (await app.request(`/api/v1/tutoring/conversations/${id}`, { headers })).json();
-  const storage = new TutoringStorage(db, id);
+  const originals = shared ? new SharedOriginals(id, base, token, false, new AbortController().signal) : undefined;
+  if (originals) {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM agent_durable_commits WHERE writes LIKE '%iVBORw0KGgo=%'").get()!.n, 0);
+    await TutoringStorage.prepareReplay(db,id, originals);
+  }
+  const storage = new TutoringStorage(db, id, originals);
   const receipts = await storage.scanSubmissions({ conversationId: ROOT_CONVERSATION_ID, order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT);
   const entries = await storage.scanEntries({ conversationId: ROOT_CONVERSATION_ID, order: "ascending" }, 500, undefined, BACKGROUND_CONTEXT);
   process.send?.({ id, text, before, after, prompt: model.doStreamCalls[0]?.prompt, inputs: receipts.items.filter((record) => record.type === "input").length, pending: receipts.items.filter((record) => record.status === "queued" || record.status === "placed").length, interruptedInputs: entries.items.filter((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("中断的追问")).length });

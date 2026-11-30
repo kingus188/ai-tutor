@@ -1,6 +1,8 @@
 import { tool, type ToolSet } from "ai";
 import type { ChatMessage } from "@ai-tutor/shared/schemas";
 import { z } from "zod";
+import { imageIdOf, type SharedOriginals } from "./shared-originals";
+import { readCallbackJson } from "./learning-response";
 import { LEARNING_TOKEN_HEADER, learningBaseUrl } from "./learning-tools";
 
 const receipt = z.object({
@@ -22,6 +24,7 @@ export function mistakeWriter(
   token: string,
   messages: ChatMessage[],
   fetcher: typeof fetch = fetch,
+  originals?: SharedOriginals,
 ): ToolSet {
   const url = new URL("mistakes", learningBaseUrl(baseUrl));
   const images = messages
@@ -50,6 +53,7 @@ export function mistakeWriter(
         const pending = (async () => {
           let response: Response | undefined;
           try {
+            const imageId = originals && imageIdOf(originals.stored(image));
             response = await fetcher(url, {
               method: "POST",
               headers: {
@@ -57,43 +61,19 @@ export function mistakeWriter(
                 Accept: "application/json",
                 "Content-Type": "application/json",
               },
-              body: JSON.stringify({ image }),
+              body: JSON.stringify(
+                imageId
+                  ? { conversationId: originals!.conversationId, imageId }
+                  : { image },
+              ),
               redirect: "error",
               signal: AbortSignal.any([
                 AbortSignal.timeout(15_000),
                 ...(abortSignal ? [abortSignal] : []),
               ]),
             });
-            if (
-              !response.ok ||
-              !/^application\/json(?:;|$)/i.test(
-                response.headers.get("Content-Type") ?? "",
-              )
-            )
-              throw new Error("Unavailable submission response");
-            const reader = response.body?.getReader();
-            if (!reader) throw new Error("Missing submission response");
-            const parts: Uint8Array[] = [];
-            let size = 0;
-            try {
-              for (;;) {
-                const chunk = await reader.read();
-                if (chunk.done) break;
-                size += chunk.value.byteLength;
-                if (size > 8192)
-                  throw new Error("Submission response exceeds budget");
-                parts.push(chunk.value);
-              }
-            } finally {
-              await reader.cancel().catch(() => {});
-              reader.releaseLock();
-            }
             const result = receipt.parse(
-              JSON.parse(
-                new TextDecoder("utf-8", { fatal: true }).decode(
-                  Buffer.concat(parts),
-                ),
-              ),
+              await readCallbackJson(response, 8192),
             );
             abortSignal?.throwIfAborted();
             return result;

@@ -11,6 +11,12 @@ import {
 import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
 import type { Storage } from "@earendil-works/pi-durable";
 import { AppError } from "../../http/errors";
+import {
+  restoredImage,
+  restoreImages,
+  sameOriginal,
+  type SharedOriginals,
+} from "./shared-originals";
 import { TutoringStorage } from "./durable-storage";
 import { assertAnswerSize, ExecutionRepository } from "./execution.repository";
 import { MemoryRepository } from "./memory.repository";
@@ -160,8 +166,46 @@ export class ConversationRepository {
     return { ...summary(row), messages };
   }
 
-  begin(owner: string, request: TutoringChatRequest): ConversationTurn {
-    const id = request.conversationId ?? randomUUID();
+  async beginOperation(
+    owner: string,
+    request: TutoringChatRequest,
+    originals?: SharedOriginals,
+  ) {
+    if (originals && request.conversationId) {
+      // Verify owner and visibility before spending the scoped callback capability.
+      await restoreImages(
+        this.detail(owner, request.conversationId).messages,
+        originals,
+      );
+      await TutoringStorage.prepareReplay(
+        this.db,
+        request.conversationId,
+        originals,
+      );
+    }
+    const turn = this.begin(owner, request, originals);
+    try {
+      if (originals)
+        for (const message of turn.messages) {
+          if (message.image) {
+            await originals.register(message.image);
+            message.image = originals.modelImage(message.image);
+          }
+        }
+      return turn;
+    } catch (error) {
+      turn.release();
+      throw error;
+    }
+  }
+
+  begin(
+    owner: string,
+    request: TutoringChatRequest,
+    originals?: SharedOriginals,
+  ): ConversationTurn {
+    const id =
+      request.conversationId ?? originals?.conversationId ?? randomUUID();
     if (request.conversationId) this.row(owner, id);
     if (this.active.has(id))
       throw new AppError(
@@ -186,7 +230,11 @@ export class ConversationRepository {
         .run(id, owner, title, now, now);
     }
     const row = this.row(owner, id);
-    const persisted = this.detail(owner, id).messages;
+    const persisted = this.detail(owner, id).messages.map((message) =>
+      message.image
+        ? { ...message, image: restoredImage(message.image, originals) }
+        : message,
+    );
     let incoming = request.messages;
     if (persisted.length) {
       if (incoming.length > (request.turnSize ?? 1)) {
@@ -197,7 +245,9 @@ export class ConversationRepository {
             return (
               sent?.role === message.role &&
               sent.content === message.content &&
-              sent.image === message.image
+              (originals
+                ? sameOriginal(sent.image, message.image)
+                : sent.image === message.image)
             );
           });
         if (!matches)
@@ -230,7 +280,7 @@ export class ConversationRepository {
         "PAYLOAD_TOO_LARGE",
         "对话历史太大，请开启新对话",
       );
-    const storage = new TutoringStorage(this.db, id);
+    const storage = new TutoringStorage(this.db, id, originals);
     this.active.add(id);
     let released = false;
     return {
@@ -272,7 +322,9 @@ export class ConversationRepository {
               persisted.length + index,
               message.role,
               message.content,
-              message.image ?? null,
+              message.image
+                ? (originals?.stored(message.image) ?? message.image)
+                : null,
             );
           if (questions)
             this.questions.commit(
@@ -281,6 +333,7 @@ export class ConversationRepository {
               messages.map((message) => message.role).lastIndexOf("user"),
               questions.meta,
               questions.assets,
+              originals,
             );
           receipt?.();
           this.db.exec("COMMIT");
