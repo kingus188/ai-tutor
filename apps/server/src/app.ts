@@ -1,4 +1,5 @@
 import { API_PREFIX, REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import type { TutoringModelsResponse } from "@ai-tutor/shared";
 import type { LanguageModel } from "ai";
 import type { BlockList } from "node:net";
 import { Hono } from "hono";
@@ -32,7 +33,7 @@ export interface AppDeps {
   streamEventFlushMs?: number;
   learningUrl?: string;
   questionsEnabled?: boolean;
-  modelCatalog?: () => { id: string; label: string }[];
+  modelCatalog?: () => TutoringModelsResponse["models"];
   llmAdmin?: {
     log: CallLog;
     dailyCallLimit: number;
