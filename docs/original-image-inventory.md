@@ -12,6 +12,10 @@ node scripts/inventory-originals.mjs /path/to/pre-rollout-backup.sqlite
 - `originals` 对 Ruoyu 学生归属格式的会话，按**归属标识 + 原图字节 SHA-256**计算唯一数和字节量；独立部署等无法归属的图片次数在 `unmappedOccurrences` 单列。归属格式匹配不是实际学生存在或授权的证明。`decodedBytes - uniqueDecodedBytes` 是可避免的重复原图载荷，不是释放的 SQLite 文件大小。
 - `derivedOccurrenceBytes` 是题图资源和草稿中的派生图片，不计入原图去重收益；`byTable` 包含这两张表以及未映射记录。这里只统计 SQLite 已有载荷，**不声称已和学生服务或 Emenda 的在线对象对账**。
 
+`conversations.meanDecodedBytes` 是各表能归属到会话的图片载荷之和除以全部会话数（含纯文字及软删除会话）。`softDeletedByteFraction` 是其中属于软删除会话的字节比例，范围 0–1。分母为零时返回 `null`。找不到所属会话的载荷单列为 `unattributedDecodedBytes`，仍计入各表总数。以上均以解码后的图片字节计，不含 base64 膨胀、索引和空闲页，不等于 `.sqlite` 文件占用。
+
+清空会话仍是软删除。没有确认保留期限、是否追溯旧会话、以及学生服务和错题本的独立持有关系前，不释放图片或删除恢复日志。`VACUUM` 只能整理已释放的页，不能去重或决定哪些图片可删；不在应用启动或本盘点中执行。
+
 ## 对已有受管引用的离线转换
 
 只处理**学生服务已经核实对象可读并已为该会话登记 `chat` 持有关系**的原图。输入是受信运维侧从学生服务对账得到的 JSON 数组：每行包含 `studentId`、`conversationId`、`imageId`、`sha256`、`mimeType`、`byteLength`。不要用客户端数据、仅凭哈希匹配的 OSS 清单，或其他会话的持有关系代替。清单包含内部标识，应限权存放，不提交到仓库。

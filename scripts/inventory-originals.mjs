@@ -84,13 +84,25 @@ export function inventory(file) {
   const result = { originals, derivedOccurrenceBytes: 0, byTable: {} };
   try {
     db.exec("PRAGMA query_only=ON; BEGIN");
+    const counts = db
+      .prepare(
+        `SELECT count(*) AS count, count(deleted_at) AS softDeletedCount
+      FROM agent_conversations`,
+      )
+      .get();
+    const conversations = {
+      ...counts,
+      decodedBytes: 0,
+      softDeletedDecodedBytes: 0,
+      unattributedDecodedBytes: 0,
+    };
     for (const [table, [column, images]] of Object.entries(sources)) {
       const derived =
         table === "agent_question_assets" || table === "agent_question_drafts";
       const format = table === "agent_durable_commits" ? "t.format" : "NULL";
       // The identifiers above are constants. A missing table or unrecognized format is not an empty table.
       const rows =
-        db.prepare(`SELECT c.owner_id,c.deleted_at,t.${column} AS payload,${format} AS format
+        db.prepare(`SELECT c.id IS NOT NULL AS attributed,c.owner_id,c.deleted_at,t.${column} AS payload,${format} AS format
         FROM ${table} t LEFT JOIN agent_conversations c ON c.id=t.conversation_id WHERE t.${column} IS NOT NULL`);
       const stats = {
         occurrences: 0,
@@ -102,8 +114,12 @@ export function inventory(file) {
         for (const bytes of images(row.payload, row.format)) {
           stats.occurrences++;
           stats.decodedBytes += bytes.length;
-          if (row.deleted_at != null)
+          if (row.attributed) conversations.decodedBytes += bytes.length;
+          else conversations.unattributedDecodedBytes += bytes.length;
+          if (row.deleted_at != null) {
             stats.softDeletedOccurrenceBytes += bytes.length;
+            conversations.softDeletedDecodedBytes += bytes.length;
+          }
           if (derived) {
             result.derivedOccurrenceBytes += bytes.length;
             continue;
@@ -126,7 +142,18 @@ export function inventory(file) {
           originals.uniqueDecodedBytes += bytes.length;
         }
     }
-    return result;
+    return {
+      ...result,
+      conversations: {
+        ...conversations,
+        meanDecodedBytes: counts.count
+          ? conversations.decodedBytes / counts.count
+          : null,
+        softDeletedByteFraction: conversations.decodedBytes
+          ? conversations.softDeletedDecodedBytes / conversations.decodedBytes
+          : null,
+      },
+    };
   } finally {
     db.close();
   }

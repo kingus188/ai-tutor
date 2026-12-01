@@ -5,7 +5,7 @@ import { MESSAGE_MAX_CHARS } from "./constants";
 // 校验失败的提示会直接展示给学生，统一用中文
 z.config(z.locales.zhCN());
 
-// 前端把照片压缩到 1600px 以内，正常只有几百 KB，这个上限只用来挡住异常请求
+// 单图传输上限包含 data URL 前缀和 Base64；不代表像素或视觉 token 上限。
 const IMAGE_DATA_URL_MAX_CHARS = 6_000_000;
 const CONVERSATION_MAX_MESSAGES = 80;
 

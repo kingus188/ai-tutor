@@ -32,21 +32,11 @@ POST/PUT 使用 `Content-Type: application/json`；请求体上限 8 MiB。未�
 
 默认响应是 UTF-8 `text/plain`。`reasoning:true` 使用 `application/x-ndjson`，每行一个 `{type:"reasoning"|"text",text:string}`；输出开始后失败返回 `type:"error",code:"STREAM_INTERRUPTED"` 事件。推理只转发可用内容，不保证所有供应商都支持。纯文本模式输出后失败追加中断提示。传输分块不等于事件或字符边界，调用方应使用流式 UTF-8 解码器。响应禁止缓存和变换。断连会取消对应执行并释放流；不会自动重放已输出的答案。
 
-Multi-image callers send consecutive `user` messages, one original `image` per
-message, with question text on the final message. Optional `turnSize` (integer
-1–9) declares the number of trailing user messages in the current turn. With a
-saved conversation, send only that batch or an exact saved-history prefix
-followed by the declared batch. Omitted `turnSize` retains the single-message
-continuation contract. Mixed roles, invalid counts and rewritten history are
-rejected before model dispatch. All images enter the existing durable transcript,
-source-image tools and atomic history commit. The existing 80-message and 8 MiB
-merged-history limits still apply; there is no database migration.
+**多图提问（#40）：保留方案 A，不新增 `images[]`。** 一次 POST、一次回答：按照片顺序发连续的 `user` 消息，每条一个 `image`，问题文字放最后一条。`turnSize` 是本轮末尾的 user 消息数（1–9）；省略时沿用单条续聊。已保存的会话可以只传本轮，也可以传未改动的完整前缀加本轮。未完成执行的多条输入返回有序 `inputs`，单条仍返回 `input`，恢复使用原请求。旧客户端、历史和题图都不用迁移。一次回答不等于带工具时只有一次模型调用。
 
-An unfinished execution with multiple current messages returns `inputs`, the
-ordered batch, instead of `input`. A single-message execution retains `input`.
-Resume uses the complete saved request, preserving every image. Deploy this
-provider before clients that send multi-image turns. Regression coverage is in
-`apps/server/test/conversations.test.ts`.
+门户 `useAiTutor.ts` 的 `imageTurns`、`serializeTutorRequest` 与 BFF `AiTutorJson.cs` 已按此协议发送和校验（Ruoyu.Study `e040f343`）。代价是九张图占九个消息名额，历史详情没有独立的提问组 ID；改成数组能直接表达分组，却不能省掉图片字节，还会改变门户展示、恢复输入、历史前缀比对及已存题图的定位方式。除非调用方确需持久分组，否则不为这一点引入第二套格式。
+
+引用要区分两种编号：`prepare_question_images.imagePosition` / 题图 `sourcePosition` 是全对话消息位置（包含 assistant，从 0 开始）；`save_mistake.imageIndex` 只数历次 user 原图（从 0 开始）。能问九张不等于能处理九张：每轮最多两次不同题图准备请求，每次最多十个区域、响应最多 8 MiB；每轮最多十个题图资源、合计 8 MiB；显式保存错题最多两张不同原图。题目元数据最多 128 KiB，question-operations 导出最多 20 MiB。见 `question-tools.ts`、`question.repository.ts`、`mistake-writer.ts` 和 `question-organizer.ts`。`conversations.test.ts` 与工具测试验证顺序、一次回答、重开续聊、恢复和取图；这些模拟调用不证明真实模型看对了图。
 
 请求 `Accept: text/event-stream` 时优先返回 SSE。`event` 为 `reasoning`、`text`、`done` 或 `error`；文字事件 `data` 是 `{text}`，完成事件是 `{conversationId,executionId}`，错误是安全的 `{code,message}`。`reasoning:true` 仍决定是否转发思路。拥有归属的流只有在历史与执行完成状态的事务提交后发送 `done`；无状态兼容流的完成事件只表示生成结束。EOF 不能替代 `done`，完成事件不证明答案正确。
 
@@ -152,13 +142,29 @@ Background organization runs independently of the stream, preferring saved annot
 
 Ruoyu BFF history clear waits for Mistake to stop cleared-source tasks before reporting overall success; the Tutor DELETE alone covers Tutor history only. Already collected mistakes remain independent. Use the normal repository checks and `question-*` tests; controlled mock models do not establish real-model educational or crop quality.
 
+## 收图接口的容量口径（#41）
+
+| 接口 | 现行限制与决定 |
+| --- | --- |
+| `problems/recognize`、`problems/solve` | 单图 JPEG/PNG/WebP data URL 含前缀最多 6,000,000 字符；整个 JSON 最多 8 MiB。保留单图传输护栏，不把它解释为像素或 token 限额。 |
+| `tutoring/chat` | 单图同上；本次请求最多 80 条消息，多图一轮最多 9 条。拥有归属的续聊即使只上传新增消息，合并历史仍须通过 80 条与 8 MiB 的校验。历史原图仍进模型上下文；#46 的可选共享原图引用减少存储重复，不是模型输入压缩。不截断旧图，也不把引用的字节数当作原图大小。 |
+| `problems/analyze-images` | 最多 30 页 JPEG/PNG（不是 64 页），完整 JSON 仍为 8 MiB，页尺寸见下。没有聊天的 6,000,000 字符单图规则；也没有单独的全卷总像素配额。已知请求长度由中间件预检，未声明长度时在读流过程中计数，不能改为只在读完整个 JSON 后拦截。 |
+
+Base64 长度为 `4 × ceil(原图字节数 / 3)`。举例：两张各 3 MiB 的照片，仅 Base64 已占满 8 MiB，算上前缀和 JSON 必然超限，换成数组也一样。门户（Ruoyu.Study `e040f343`）只在预计单图超过 6,000,000 字符时尝试压到长边 2560px，并预检完整对话。Emenda `9831449` 的 `ExtractionService.Worker.cs` 则从 8 MiB 扣除元数据预算后按页平分；30 页时每页 JPEG 约 157 KiB。`QuestionImage.Preview` 先按长边 1600px、JPEG 质量 85 编码，装不下再降低质量和尺寸。它发送的是预览图，却声明原图宽高，所以接口不能贸然要求两者相等。
+
+**容量决定：不提高字节上限、不启用高分辨率、不改历史重发策略。** 字节数用于传输与内存保护，并不能测出视觉 token 或小字清晰度。若考虑 48 MiB、每页 262 万像素或历史图片窗口，先用无学生数据的分辨率/质量对照样张核对指定模型、请求参数、`llm_calls.input_tokens` 和跨图辨识效果；另测多页并发时的峰值内存、延迟及取消后的回收。历史窗口还要验证隔轮追问能否准确引用旧图，再决定由谁补取。未经这些验证，不把 Issue 中的建议值当作服务承诺。若以后变更容量，先验证并上线服务端读流护栏及代理，再同步门户/BFF、Emenda 客户端和集成补丁；当前协议 A 不要求调用方迁移。
+
 ## Emenda worksheet analysis
 
 Optional `revision:{instruction,scope,questions}` supplies a natural-language correction and the current complete groups for the selected scope (`questions`, `regions`, or explicitly `all`). Context groups carry stable Emenda GUIDs in hyphenated hexadecimal form, including hash-derived GUIDs without an RFC UUID version or variant. The model preserves supplied IDs and omits IDs for new groups, which Emenda assigns. Foreign question IDs or source references fail with 502; malformed request context fails with 400. Source IDs remain RFC UUIDs. All original-page images and the current grouping are sent together. This endpoint only proposes groups: Emenda owns candidate persistence, explicit adoption, storage, versions and review. In a revision, a group may carry `includedByRequest: true` when the instruction explicitly asks to collect a question the student answered correctly; the judgment and evidence stay as recognized, and Emenda decides whether the request is valid. Supplied groups may carry it as context. Automatic requests never return it. Existing automatic requests without `revision` retain their original behavior.
 
 `POST /api/v1/problems/analyze-images` is service-only on the existing private and allowlisted compatibility listeners. Browser Origin/Sec-Fetch headers remain rejected. Configure independent `EMENDA_ANALYSIS_KEY` (32–256 characters) and `QUESTION_INTAKE_MODEL` (an existing currently enabled vision profile); otherwise it returns 503. Send the key only through `X-Emenda-Analysis-Key`. Existing rate limits, model router, call metadata and quotas apply; the selected model has no alternate-model fallback and generation has no SDK retries. Request cancellation reaches the model.
 
-JSON is at most 8 MiB: `{images:[{sourceId:UUID,dataUrl:"data:image/png;base64,...",width:100,height:100,regions:[{sourceId,x0,y0,x1,y1}]}]}`. The optional request `grade` (1–12) describes the student, not the content. Supply 1–30 ordered, unique upright JPEG/PNG sources, dimensions 1–8192 and at most 16 million pixels each. Proposed boxes use the upright normalized display frame and must belong to their enclosing source.
+JSON is at most 8 MiB: `{images:[{sourceId:UUID,dataUrl:"data:image/png;base64,...",width:100,height:100,regions:[{sourceId,x0,y0,x1,y1}]}]}`. The optional request `grade` (1–12) describes the student, not the content. Supply 1–30 ordered, unique upright JPEG/PNG sources. Send the uploaded preview's width/height; existing callers that declare the original upright dimensions remain compatible. Each declared size and each encoded image must fit 1–8192 pixels per edge and 16,000,000 pixels **per page**, not per request. The server reads PNG IHDR / JPEG frame dimensions for the model, without decoding or resizing the raster. This is a size check, not full image validation. Regions stay normalized to the upright page; resizing does not change their `sourceId` or coordinates.
+
+请求体超限返回 `413 PAYLOAD_TOO_LARGE`；读不到与声明 MIME 匹配的尺寸头返回 `400 INVALID_ANALYSIS_IMAGE`；上传图片的边长或像素超限返回 `413 ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED`。无效的声明字段仍是 `400 INVALID_ANALYSIS_REQUEST`。上述校验均在派发模型前完成。
+
+本地验证基线为 ai-tutor `7e50e6a`。在旧实现上，声明 100×100、实际 3×2 的预览被按 100×100 告知模型；截断到只剩签名的 PNG 也会被派发。修复后的 `image-analysis.test.ts` 用 JPEG/PNG 和模拟模型覆盖这两种情况、来源/区域不变，以及恰好 8 MiB 和流式超限。另用 Pillow 独立生成图片核对边界：8192×1 和 4000×4000 的 PNG 通过，4001×4000 被拒；普通与渐进 JPEG 均识别正确，8193×2 的渐进 JPEG 被拒。这些结果不代表线上模型质量或并发容量已验收。
 
 The response is `{model,questions:[{questionNumber,subject,statement,studentAnswer,referenceAnswer,explanation,outcome,evidence,regions}]}`. `questionNumber` is an optional nullable printed label, 1–64 characters when present, with no leading/trailing whitespace or Unicode control characters; missing/null means unknown. Preserve composite labels such as `三、2（1）`. Labels may repeat and are not identities or grouping keys. Group continuations across any supplied pages using content/layout continuity, never the label alone; uncertain content or continuity remains unknown. Regions are authoritative reading order, not sorted by source UUID or label; downstream crops/Images must preserve that order (UI parts are 1-based, API indices zero-based). Subject is 1–9; outcome is `correct|incorrect|unknown`. Return all recognizable whole-question groups in worksheet reading order, including correct, incorrect and unknown groups, with no fixed worksheet count ceiling. Each group has 1–32 valid source-bound nonzero boxes. Statements/student answers are bounded to 8000 characters, other text to 16000. Confident judgments require a real student answer, independent reference and evidence; absent or unclear attempts remain unknown, never synthesized. Malformed/foreign-source model output fails with 502 rather than repaired data. No question identity is assigned here; Emenda assigns stable UUIDs distinct from printed labels after accepting the complete result. Responses are bounded to 2 MiB. A generation that does not finish normally (including an output-token cutoff) fails with 502 instead of accepting a partial worksheet. Validate the configured output token budget with a dense real worksheet before release. Model content and credentials must not be logged.
 
