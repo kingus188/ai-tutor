@@ -83,6 +83,8 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 
 首轮 POST chat 携带归属头和 messages，不传 conversationId。服务分配会话 ID，通过 `X-Conversation-Id` 响应头返回；历史只在正常完成后保存。续聊发送相同归属头、UUID conversationId 和一条新的 user 消息。也接受完整、逐字段一致的已保存前缀加新消息；不允许客户端替换或删除历史。整个合并历史仍受消息数、字段长度和 8 MiB 字节限制，超限明确失败，不截断。读取接口同样要求该归属头，返回 ISO 时间、标题和按顺序的消息；跨归属或不存在的 ID 均返回 404。
 
+新会话先用首轮所有图片的配文生成临时标题，没有配文时显示“图片提问”。首轮答案保存后，服务最多发起一次独立的模型请求，根据配文、已识别题干和老师的回答提炼题意，不再上传原图。列表和详情读取同一已保存标题；提炼超时或失败不影响回答，后续提问不会触发改名。此流程不回填历史会话。
+
 会话与执行日志保存在 AGENT_DATABASE_PATH 的 agent_* 表，不需要账号或额外密钥配置。空的失败首轮不出现在列表；失败、取消和未完整生成的回合不追加到历史，已有历史保持原样。取消后的资源释放是异步的，完成释放前同会话请求可返回 409 CONVERSATION_BUSY。推理内容不进入历史或 SDK 日志。
 
 流中保存失败通过 NDJSON `error` 事件返回 CONVERSATION_SAVE_FAILED 或版本冲突码；纯文本追加保存失败提示。此时不能把 HTTP 200 当作保存成功。SDK 已完成但历史投影失败时，用原 ID、同一输入重试可复用已完成结果；中断或取消的输入也不会污染下一轮历史。进程崩溃后需由调用方用原 ID 和原输入重试可恢复执行，不承诺后台自动续跑或上游模型调用严格只发生一次。
@@ -94,6 +96,12 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 归属会话会同时返回 UUID `X-Execution-Id`，包括已受理后在首次输出前失败的响应。`GET executions/:id`、`POST executions/:id/stop` 与 `POST executions/:id/resume` 均要求原归属；跨归属返回 404。执行包含 `id`、`conversationId`、`status`、`answer`、可选 `input`、`errorCode` 与 `updatedAt`。状态为 running、completed、interrupted、cancelled 或 failed。完成后答案和原图已在历史中，状态不重复返回 input，answer 为空；服务端内部仍保留完成结果供恢复请求复用。
 
 列表可用 `includeIncomplete=true` 包含已有执行的未完成首轮；详情可用 `execution=true` 读取最近一次启动/恢复的执行。旧列表和详情保持原响应。最近执行按单调启动次序选择，停止旧执行不改变当前执行选择。
+
+**Portal 对接：断线不等于停止。** 带归属的执行一旦受理，锁屏、刷新、断网或丢失响应头都只断开输出，不取消生成。服务端从受理起设置 5 分钟总上限；超时中止模型，未提交的执行记为 `failed / EXECUTION_TIMEOUT`。无归属请求仍随连接取消。服务进程重启不等同于手机断线，仍须显式恢复。
+
+- 发问前，Portal 为本次提交生成随机 UUID v4，并按当前学生保存。BFF 核实学生身份后将编号作为 `X-Client-Execution-Id` 请求头转给 `POST chat`。受理后它就是 `X-Execution-Id`，不是授权凭证。不传则兼容旧客户端，由服务端分配。非法编号返回 400，重复使用返回 409，不会再次执行。
+- 锁屏后回来，用原学生身份 `GET executions/:id`。`running` 可读部分回答；`completed` 用返回的 `conversationId` 读取会话历史。仅查看进度时不要重发问题或调用 `resume`。
+- 点“新对话”或“停止生成”时，立即对**被替换的执行 ID** 发 `POST executions/:id/stop`，不等待下一次提问，也不要用“最近执行”猜 ID。即使手机没收到响应头，也用发问前保存的 ID。若 stop 先于受理而返回 404，这不是停止回执；取消原提交连接，并在该提交确认受理或短暂重查可见后，仅对同一 ID 重发 stop。不要自动重提原题。
 
 停止会取消尚在运行的执行，保留合法部分内容但不提交完整历史。提交已先完成时返回 completed，调用方应重新读取历史，不应宣布该回合已被丢弃。停止和响应交付可以竞争，不能用客户端连接状态推断保存结果。
 

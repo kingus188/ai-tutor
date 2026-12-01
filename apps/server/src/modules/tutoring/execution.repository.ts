@@ -28,7 +28,8 @@ export function assertAnswerSize(answer: string) {
 }
 
 export class ExecutionRepository {
-  private readonly active = new Map<string, () => void>();
+  private readonly active = new Map<string, { abort: () => void; done: Promise<void>; release: () => void }>();
+  private closing = false;
 
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS agent_executions (
@@ -99,13 +100,20 @@ export class ExecutionRepository {
     };
   }
 
+  assertUnusedId(id: string): void {
+    if (this.db.prepare("SELECT 1 FROM agent_executions WHERE id=?").get(id))
+      throw new AppError(409, "EXECUTION_ID_IN_USE", "执行编号已使用");
+  }
+
   start(
     owner: string,
     conversationId: string,
     request: TutoringChatRequest,
     revision: number,
     resumeId?: string,
+    clientId?: string,
   ): string {
+    if (this.closing) throw new AppError(503, "SERVICE_STOPPING", "服务正在停止");
     const order = Number(
       this.db
         .prepare(
@@ -134,7 +142,9 @@ export class ExecutionRepository {
         throw new AppError(409, "EXECUTION_BUSY", "执行状态已改变，请重新查询");
       return resumeId;
     }
-    const id = randomUUID();
+    // Preparation may have awaited image I/O since the early duplicate check.
+    if (clientId) this.assertUnusedId(clientId);
+    const id = clientId ?? randomUUID();
     this.db
       .prepare(
         "INSERT INTO agent_executions(id,owner_id,conversation_id,status,request,base_revision,process_key,updated_at,start_order) VALUES(?,?,?,'running',?,?,?,?,?)",
@@ -154,7 +164,11 @@ export class ExecutionRepository {
 
   register(owner: string, id: string, abort: () => void) {
     if (this.row(owner, id).status !== "running") abort();
-    else this.active.set(id, abort);
+    else {
+      let release!: () => void;
+      const done = new Promise<void>(resolve => { release = resolve; });
+      this.active.set(id, { abort, done, release });
+    }
   }
 
   progress(owner: string, id: string, answer: string) {
@@ -193,7 +207,6 @@ export class ExecutionRepository {
         id,
         owner,
       );
-    this.active.delete(id);
   }
 
   cancel(owner: string, id: string) {
@@ -204,13 +217,20 @@ export class ExecutionRepository {
           "UPDATE agent_executions SET status='cancelled',error_code='REQUEST_CANCELLED',updated_at=? WHERE id=? AND owner_id=? AND status IN ('running','interrupted')",
         )
         .run(Date.now(), id, owner);
-      this.active.get(id)?.();
-      this.active.delete(id);
+      this.active.get(id)?.abort();
     }
     return this.detail(owner, id);
   }
 
-  release(id: string) {
+  release(id: string): void {
+    this.active.get(id)?.release();
     this.active.delete(id);
+  }
+
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    const pending = [...this.active.values()];
+    for (const execution of pending) execution.abort();
+    await Promise.all(pending.map(execution => execution.done));
   }
 }
