@@ -12,16 +12,16 @@ export function memoryRoutes(repository: MemoryRepository): Hono {
     return value;
   };
   const router = new Hono();
-  router.get("/", (c) => c.json(repository.list(agentOwner(c, true)!)));
+  router.get("/", (c) => c.json(repository.list(agentOwner(c, true))));
   router.put("/:id", async (c) => {
-    const owner = agentOwner(c, true)!;
+    const owner = agentOwner(c, true);
     const id = memoryId(c.req.param("id"));
     return c.json(
       repository.correct(owner, id, await parseJsonBody(c, memoryEditSchema)),
     );
   });
   router.delete("/:id", async (c) => {
-    const owner = agentOwner(c, true)!;
+    const owner = agentOwner(c, true);
     const id = memoryId(c.req.param("id"));
     const { version } = await parseJsonBody(c, memoryDeleteSchema);
     repository.remove(owner, id, version);
