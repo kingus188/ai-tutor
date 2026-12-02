@@ -15,6 +15,8 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
+  APICallError,
+  wrapLanguageModel,
   streamText,
   stepCountIs,
   type ToolSet,
@@ -22,6 +24,7 @@ import {
   type LanguageModelUsage,
   type ModelMessage,
 } from "ai";
+import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../http/errors";
 import { callLabel } from "./call-log";
 
@@ -146,6 +149,12 @@ function appError(error: unknown): AppError | undefined {
   const visited = new Set<unknown>();
   while (error && typeof error === "object" && !visited.has(error)) {
     if (error instanceof AppError) return error;
+    if (APICallError.isInstance(error) && error.statusCode === 503)
+      return new AppError(
+        503,
+        "UPSTREAM_BUSY",
+        "答疑服务繁忙，请稍后重试这道题",
+      );
     visited.add(error);
     error =
       "lastError" in error
@@ -198,6 +207,59 @@ function cancelOnReturn(
   return stream;
 }
 
+// The SDK owns the retry count and exponential backoff, but ignores Retry-After
+// values of 60s or more. Apply the provider's minimum on the next actual attempt.
+function respectBusyDelay(model: LanguageModel): LanguageModel {
+  if (typeof model === "string" || model.specificationVersion !== "v4")
+    return model;
+  let notBefore = 0;
+  let jitterOnRetry = false;
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      specificationVersion: "v4",
+      async wrapStream({ doStream, params }) {
+        if (jitterOnRetry) {
+          jitterOnRetry = false;
+          await delay(Math.random() * 1000, undefined, {
+            signal: params.abortSignal,
+          });
+        }
+        while (notBefore > Date.now()) {
+          await delay(Math.min(notBefore - Date.now(), 60_000), undefined, {
+            signal: params.abortSignal,
+          });
+        }
+        try {
+          return await doStream();
+        } catch (error) {
+          if (APICallError.isInstance(error) && error.statusCode === 503) {
+            const headers = error.responseHeaders;
+            const milliseconds = headers?.["retry-after-ms"];
+            const value = headers?.["retry-after"];
+            const seconds =
+              value && /^\d+(?:\.\d+)?$/.test(value)
+                ? Number(value)
+                : undefined;
+            const wait =
+              milliseconds && Number.isFinite(Number(milliseconds))
+                ? Number(milliseconds)
+                : seconds !== undefined
+                  ? seconds * 1000
+                  : value
+                    ? Date.parse(value) - Date.now()
+                    : 0;
+            jitterOnRetry = !milliseconds && !value;
+            notBefore =
+              Date.now() + (Number.isFinite(wait) ? Math.max(0, wait) : 0);
+          }
+          throw error;
+        }
+      },
+    },
+  });
+}
+
 function streamModel(
   model: LanguageModel,
   requestedModel: string | undefined,
@@ -205,6 +267,7 @@ function streamModel(
   context: TranscriptContext,
   options?: StreamOptions,
   tools?: ToolSet,
+  onRetry?: () => void,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const message = initialMessage(ref);
@@ -245,17 +308,26 @@ function streamModel(
   async function run() {
     try {
       const messages = toMessages(context);
+      let calledThisStep = false;
       const result = streamText({
-        model,
+        model: respectBusyDelay(model),
         messages,
         ...(tools
           ? {
               tools,
               stopWhen: stepCountIs(8),
-              prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber >= 7 ? { toolChoice: "none" as const } : {},
             }
           : {}),
+        prepareStep: ({ stepNumber }) => {
+          calledThisStep = false;
+          return tools && stepNumber >= 7
+            ? { toolChoice: "none" as const }
+            : {};
+        },
+        onLanguageModelCallStart: () => {
+          if (calledThisStep) onRetry?.();
+          calledThisStep = true;
+        },
         allowSystemInMessages: true,
         abortSignal: controller.signal,
         providerOptions: callLabel("chat", requestedModel),
@@ -369,9 +441,10 @@ export function createTutoringModels(
   model: LanguageModel,
   requestedModel?: string,
   tools?: ToolSet,
+  onRetry?: () => void,
 ): Models {
   const providerStream: ProviderStreams["stream"] = (ref, context, options) =>
-    streamModel(model, requestedModel, ref, context, options, tools);
+    streamModel(model, requestedModel, ref, context, options, tools, onRetry);
   const models = createModels();
   models.setProvider(
     createProvider({

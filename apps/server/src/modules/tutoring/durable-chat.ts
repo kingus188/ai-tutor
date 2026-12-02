@@ -71,6 +71,7 @@ export async function durableChat(
   storage: Storage = new MemoryStorage(),
   memories: TutorMemory[] = [],
   tools?: ToolSet,
+  onRetry?: () => void,
 ): Promise<AsyncIterableIterator<StreamPiece>> {
   signal?.throwIfAborted();
   const queue: StreamPiece[] = [];
@@ -85,7 +86,7 @@ export async function durableChat(
   const history = (
     continuation ? request.messages : request.messages.slice(0, -1)
   ).map(toDurableMessage);
-  const models = createTutoringModels(model, request.model, tools);
+  const models = createTutoringModels(model, request.model, tools, onRetry);
   observeModel(
     models,
     controller.signal,

@@ -347,6 +347,10 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
       assert.equal((await get(execution + "/stop", "POST", "other")).status, 404);
       const duplicate = await fetch(base + "/chat", { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": owner, "X-Client-Execution-Id": id }, body: JSON.stringify(s.body) });
       assert.equal(duplicate.status, 409); assert.equal((await duplicate.json()).error.code, "EXECUTION_ID_IN_USE");
+      assert.equal((await get(execution + "/events", "GET", "other")).status, 404);
+      const feed = phase === "during answer" ? await get(execution + "/events") : undefined;
+      const viewer = feed?.body?.getReader();
+      if (viewer) assert.match(new TextDecoder().decode((await bounded(viewer.read())).value), /event: snapshot[\s\S]*第一步/);
       let expected = "completed";
       if (phase === "stop offline" || phase === "stop before headers") {
         expected = "cancelled";
@@ -357,6 +361,17 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
         const stop = phase === "finish races stop" ? get(execution + "/stop", "POST") : undefined;
         call.text("答案"); call.finish();
         if (stop) { expected = (await (await stop).json()).status; assert.ok(["completed", "cancelled"].includes(expected)); }
+      }
+      if (viewer) {
+        let tail = "";
+        while (true) {
+          const part = await bounded(viewer.read());
+          if (part.done) break;
+          tail += new TextDecoder().decode(part.value);
+        }
+        assert.match(tail, /event: text[\s\S]*"text":"答案"/);
+        assert.match(tail, /event: terminal[\s\S]*completed/);
+        assert.doesNotMatch(tail, /第一步/);
       }
       await bounded(call.released.promise);
       await t.waitFor(async () => assert.equal((await (await get(execution)).json()).status, expected));

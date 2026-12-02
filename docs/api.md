@@ -13,6 +13,7 @@
 | GET | `/api/v1/tutoring/conversations/:id` | 按归属和 ID 读取历史（含原图） |
 | GET | `/api/v1/tutoring/executions/:id` | 按归属读取执行状态与未完成输入/部分回答 |
 | POST | `/api/v1/tutoring/executions/:id/stop` | 停止指定执行；已完成则返回真实状态 |
+| GET | `/api/v1/tutoring/executions/:id/events` | 按原学生归属接回执行中的回答（SSE） |
 | POST | `/api/v1/tutoring/executions/:id/resume` | 显式恢复原输入或复用已完成结果 |
 | GET | `/api/v1/tutoring/memories` | 按归属读取有效辅导记忆 |
 | PUT | `/api/v1/tutoring/memories/:id` | 版本化更正内容和事实/推断性质 |
@@ -100,6 +101,8 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 **Portal 对接：断线不等于停止。** 带归属的执行一旦受理，锁屏、刷新、断网或丢失响应头都只断开输出，不取消生成。服务端从受理起设置 5 分钟总上限；超时中止模型，未提交的执行记为 `failed / EXECUTION_TIMEOUT`。无归属请求仍随连接取消。服务进程重启不等同于手机断线，仍须显式恢复。
 
 - 发问前，Portal 为本次提交生成随机 UUID v4，并按当前学生保存。BFF 核实学生身份后将编号作为 `X-Client-Execution-Id` 请求头转给 `POST chat`。受理后它就是 `X-Execution-Id`，不是授权凭证。不传则兼容旧客户端，由服务端分配。非法编号返回 400，重复使用返回 409，不会再次执行。
+- 已受理的答疑遇到模型 503，沿用 SDK 的首个输出前重试。用尽尝试仍过载时，返回 HTTP 503 和 `UPSTREAM_BUSY`，执行记录保留原题与题图供显式恢复。
+- `GET executions/:id/events` 返回 SSE，响应头给出会话及执行 ID。每次接回先收到 `snapshot {text}`（替换已显示正文），之后的 `text {text}` 追加显示；`status {retrying}` 表示模型调用是否正在重试，并作为保活。收到 `terminal {status,errorCode}` 后读会话详情核对最终结果。关闭此只读连接不会停止模型。
 - 锁屏后回来，用原学生身份 `GET executions/:id`。`running` 可读部分回答；`completed` 用返回的 `conversationId` 读取会话历史。仅查看进度时不要重发问题或调用 `resume`。
 - 点“新对话”或“停止生成”时，立即对**被替换的执行 ID** 发 `POST executions/:id/stop`，不等待下一次提问，也不要用“最近执行”猜 ID。即使手机没收到响应头，也用发问前保存的 ID。若 stop 先于受理而返回 404，这不是停止回执；取消原提交连接，并在该提交确认受理或短暂重查可见后，仅对同一 ID 重发 stop。不要自动重提原题。
 

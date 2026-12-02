@@ -18,6 +18,7 @@ export interface TutoringService {
     storage?: Storage,
     memories?: TutorMemory[],
     tools?: ToolSet,
+    onRetry?: () => void,
   ): Promise<AsyncIterable<StreamPiece>>;
 }
 
@@ -25,7 +26,7 @@ export function createTutoringService({
   model,
 }: TutoringServiceDeps): TutoringService {
   return {
-    async chat(request, signal, storage, memories, tools) {
+    async chat(request, signal, storage, memories, tools, onRetry) {
       try {
         return await durableChat(
           model,
@@ -34,11 +35,16 @@ export function createTutoringService({
           storage,
           memories,
           tools,
+          onRetry,
         );
       } catch (err) {
         if (signal?.aborted)
           throw new AppError(400, "REQUEST_CANCELLED", "已取消");
-        rethrowModelAppError(err);
+        if (
+          storage ||
+          !(err instanceof AppError && err.code === "UPSTREAM_BUSY")
+        )
+          rethrowModelAppError(err);
         console.error("tutoring chat: llm call failed", err);
         throw new AppError(
           502,

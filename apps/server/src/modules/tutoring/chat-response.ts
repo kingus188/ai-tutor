@@ -71,6 +71,7 @@ export async function streamTutoringResponse(
     executionId?: string;
     conversationId?: string;
     progress?: (text: string) => void;
+    onRetry?: () => void;
     failed?: (code: string) => void;
     execution?: AbortController;
     streamEventFlushMs?: number;
@@ -112,6 +113,7 @@ export async function streamTutoringResponse(
       options.storage,
       memories,
       options.tools,
+      options.onRetry,
     );
     if (operation.signal.aborted)
       throw new AppError(400, "REQUEST_CANCELLED", "已取消");
@@ -121,7 +123,11 @@ export async function streamTutoringResponse(
       });
   } catch (err) {
     options.failed?.(
-      operation.signal.aborted ? interruption() : "GENERATION_FAILED",
+      operation.signal.aborted
+        ? interruption()
+        : err instanceof AppError && err.code === "UPSTREAM_BUSY"
+          ? err.code
+          : "GENERATION_FAILED",
     );
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
