@@ -95,6 +95,7 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
     [request.images[0].dataUrl.replace('image/png', 'image/jpeg'), 400, 'INVALID_ANALYSIS_IMAGE'],
     [header(8193, 1), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
     [header(4001, 4000), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
+    [header(1921, 2560), 413, 'ANALYSIS_PIXEL_BUDGET_EXCEEDED'],
   ] as const) {
     const response = await app.request('/api/v1/problems/analyze-images', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Emenda-Analysis-Key': key },
@@ -103,6 +104,27 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
     assert.equal(response.status, status); assert.equal((await response.json()).error.code, code);
   }
   assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("worksheet model pixels depend on encoded dimensions and page count independently of wire size", async () => {
+  const { app, model } = setup();
+  async function analyze(width: number, height: number, count: number) {
+    const bytes = Buffer.from(request.images[0].dataUrl.split(",")[1], "base64");
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    const images = Array.from({ length: count }, (_, i) => ({
+      ...request.images[0], regions: [], sourceId: i === 0 ? source : "22222222-2222-4222-8222-" + i.toString().padStart(12, "0"),
+      dataUrl: "data:image/png;base64," + bytes.toString("base64"),
+    }));
+    return app.request("/api/v1/problems/analyze-images", { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key }, body: JSON.stringify({ images }) });
+  }
+  assert.equal((await analyze(1920, 2560, 1)).status, 200);
+  assert.equal((await analyze(1280, 1707, 30)).status, 200);
+  const over = await analyze(1280, 1708, 30);
+  assert.equal(over.status, 413);
+  assert.equal((await over.json()).error.code, "ANALYSIS_PIXEL_BUDGET_EXCEEDED");
+  assert.equal(model.doGenerateCalls.length, 2);
 });
 
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {

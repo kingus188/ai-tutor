@@ -276,7 +276,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
           images: request.images.map(({ sourceId, regions, dataUrl }) => ({
             sourceId,
             regions,
-            ...worksheetImageDimensions(dataUrl),
+            ...worksheetImageDimensions(dataUrl, request.images.length),
           })),
         }),
       },

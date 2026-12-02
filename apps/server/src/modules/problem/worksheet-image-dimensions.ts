@@ -2,6 +2,9 @@ import { AppError } from "../../http/errors";
 
 export const MAX_IMAGE_EDGE = 8192;
 export const MAX_IMAGE_PIXELS = 16_000_000;
+// GPT-6.2 Sol measurements: one 1920×2560 page; thirty 1280×1707 pages.
+const SINGLE_PAGE_MODEL_PIXELS = 1920 * 2560;
+const WORKSHEET_MODEL_PIXELS = 30 * 1280 * 1707;
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 
 // The caller supplies upright previews. Read their encoded grid without allocating a raster.
@@ -33,7 +36,7 @@ function jpegDimensions(bytes: Buffer) {
   }
 }
 
-export function worksheetImageDimensions(dataUrl: string) {
+export function worksheetImageDimensions(dataUrl: string, pageCount: number) {
   const start = dataUrl.indexOf(",") + 1;
   let size;
   if (dataUrl.startsWith("data:image/png;")) {
@@ -68,6 +71,16 @@ export function worksheetImageDimensions(dataUrl: string) {
       413,
       "ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED",
       "上传的分析图片尺寸超限",
+    );
+  const maxPixels = Math.min(
+    SINGLE_PAGE_MODEL_PIXELS,
+    Math.floor(WORKSHEET_MODEL_PIXELS / pageCount),
+  );
+  if (size.width * size.height > maxPixels)
+    throw new AppError(
+      413,
+      "ANALYSIS_PIXEL_BUDGET_EXCEEDED",
+      "分析图片超过本次页数对应的像素预算",
     );
   return size;
 }
