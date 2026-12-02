@@ -62,6 +62,10 @@ export class SharedOriginals {
     private signal: AbortSignal,
   ) {}
 
+  useExecutionSignal(signal: AbortSignal): void {
+    this.signal = signal;
+  }
+
   private async post(
     action: "attach" | "read",
     input: { image: string } | { imageId: string },

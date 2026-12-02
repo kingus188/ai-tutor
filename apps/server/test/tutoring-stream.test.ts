@@ -8,6 +8,9 @@ import type { TextStreamPart, ToolSet } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp, JSON_HEADERS } from "./test-app";
+import { randomUUID } from "node:crypto";
+import { openAgentDatabase } from "../src/infra/db/agent.database";
+import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { handleError } from "../src/http/errors";
 import type { StreamPiece } from "../src/infra/llm/ai-sdk";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
@@ -306,6 +309,110 @@ test("actual Node HTTP disconnect aborts the model before and during output", as
     }
   }
   assert.equal(errors.calls.length, 0);
+});
+
+test("a disconnected owned HTTP turn completes once, or stops only on explicit replacement", { timeout: 15000 }, async t => {
+  for (const phase of ["before headers", "during answer", "stop before headers", "stop offline", "fail offline", "finish races stop"] as const) {
+    await t.test(phase, async t => {
+      const db = openAgentDatabase(":memory:");
+      const repo = new ConversationRepository(db);
+      const s = setup(), id = randomUUID(), owner = "student-a";
+      const app = createApp({ model: s.model, conversations: repo, streamEventFlushMs: 0 });
+      const detached = deferred();
+      const server = serve({ hostname: "127.0.0.1", port: 0, fetch: (req, env) => {
+        if (new URL(req.url).pathname === PATH) req.signal.addEventListener("abort", () => detached.resolve(), { once: true });
+        return app.fetch(req, env);
+      } });
+      await bounded(new Promise<void>(resolve => server.listening ? resolve() : server.once("listening", resolve)));
+      const address = server.address(); assert.ok(address && typeof address !== "string");
+      const base = `http://127.0.0.1:${address.port}${PATH.slice(0, -5)}`;
+      const get = (path: string, method = "GET", who = owner) => fetch(base + path, { method, headers: { ...JSON_HEADERS, "X-Agent-Owner": who } });
+      const first = deferred();
+      const started = s.nextCall();
+      const req = httpRequest(base + "/chat", { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": owner, "X-Client-Execution-Id": id } }, res => {
+        res.on("data", () => first.resolve()); res.on("error", () => {});
+      });
+      req.on("error", () => {});
+      t.after(async () => { req.destroy(); if ("closeAllConnections" in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
+      req.end(JSON.stringify(s.body));
+      const call = await started;
+      const mid = phase !== "before headers" && phase !== "stop before headers";
+      if (mid) { call.text("第一步"); await bounded(first.promise); }
+      req.destroy(); await bounded(detached.promise);
+      assert.equal(call.signal.aborted, false);
+      const execution = `/executions/${id}`;
+      const status = await get(execution); assert.equal(status.status, 200);
+      const running = await status.json(); assert.equal(running.status, "running");
+      assert.equal(running.answer, mid ? "第一步" : "");
+      assert.equal((await get(execution + "/stop", "POST", "other")).status, 404);
+      const duplicate = await fetch(base + "/chat", { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": owner, "X-Client-Execution-Id": id }, body: JSON.stringify(s.body) });
+      assert.equal(duplicate.status, 409); assert.equal((await duplicate.json()).error.code, "EXECUTION_ID_IN_USE");
+      let expected = "completed";
+      if (phase === "stop offline" || phase === "stop before headers") {
+        expected = "cancelled";
+        assert.equal((await (await get(execution + "/stop", "POST")).json()).status, "cancelled");
+        await bounded(call.aborted.promise);
+      } else if (phase === "fail offline") { expected = "failed"; call.fail(new Error("provider failure")); }
+      else {
+        const stop = phase === "finish races stop" ? get(execution + "/stop", "POST") : undefined;
+        call.text("答案"); call.finish();
+        if (stop) { expected = (await (await stop).json()).status; assert.ok(["completed", "cancelled"].includes(expected)); }
+      }
+      await bounded(call.released.promise);
+      await t.waitFor(async () => assert.equal((await (await get(execution)).json()).status, expected));
+      const history = await (await get(`/conversations/${running.conversationId}?execution=true`)).json();
+      if (expected === "completed") assert.deepEqual(history.messages.map((m: {content: string}) => m.content), ["开始", mid ? "第一步答案" : "答案"]);
+      else {
+        assert.deepEqual(history.messages, []);
+        if (phase === "finish races stop") assert.ok(["第一步", "第一步答案"].includes(history.execution.answer));
+        else assert.equal(history.execution.answer, mid ? "第一步" : "");
+      }
+      assert.equal((await (await get(execution + "/stop", "POST")).json()).status, expected);
+      assert.equal(s.calls.length, 1);
+    });
+  }
+});
+
+test("an invalid client execution ID is rejected before a conversation or model call", async t => {
+  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
+  const repo = new ConversationRepository(db), s = setup();
+  const app = createApp({ model: s.model, conversations: repo });
+  const res = await app.request(PATH, { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": "a", "X-Client-Execution-Id": "not-a-uuid" }, body: JSON.stringify(s.body) });
+  assert.equal(res.status, 400); assert.equal(s.calls.length, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agent_conversations").get()!.n, 0);
+});
+
+test("shutdown interrupts detached work and waits for its final database writes", async t => {
+  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
+  const repo = new ConversationRepository(db), s = setup(), id = randomUUID();
+  const app = createApp({ model: s.model, conversations: repo });
+  const started = s.nextCall();
+  const controller = new AbortController();
+  const pending = app.request(PATH, { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": "a", "X-Client-Execution-Id": id }, body: JSON.stringify(s.body), signal: controller.signal });
+  const call = await started; controller.abort();
+  await bounded(repo.executions.shutdown());
+  assert.equal(call.signal.aborted, true);
+  assert.equal(repo.executions.detail("a", id).status, "interrupted");
+  assert.equal(repo.clear("a"), 1);
+  await pending;
+});
+
+test("an offline execution still times out before its first answer and releases the turn", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
+  const repo = new ConversationRepository(db), s = setup(), id = randomUUID();
+  const app = createApp({ model: s.model, conversations: repo });
+  const controller = new AbortController();
+  const started = s.nextCall();
+  const pending = app.request(PATH, { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": "a", "X-Client-Execution-Id": id }, body: JSON.stringify(s.body), signal: controller.signal });
+  const call = await started; controller.abort();
+  t.mock.timers.tick(5 * 60_000);
+  const res = await pending; assert.equal(res.status, 504);
+  assert.equal(call.signal.aborted, true);
+  const saved = repo.executions.detail("a", id);
+  assert.equal(saved.status, "failed"); assert.equal(saved.errorCode, "EXECUTION_TIMEOUT");
+  assert.deepEqual(repo.detail("a", saved.conversationId).messages, []);
+  assert.equal(repo.clear("a"), 1);
 });
 
 test("genuine upstream errors retain JSON-before-text and notice-after-text behavior", async (t) => {

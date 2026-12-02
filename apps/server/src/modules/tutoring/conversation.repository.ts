@@ -1,3 +1,4 @@
+import { provisionalTitle } from "./conversation-title";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -110,6 +111,14 @@ export class ConversationRepository {
     return rows.map(summary);
   }
 
+  saveFirstTurnTitle(owner: string, id: string, title: string): void {
+    this.db
+      .prepare(
+        "UPDATE agent_conversations SET title=? WHERE id=? AND owner_id=? AND deleted_at IS NULL AND revision>0",
+      )
+      .run(title, id, owner);
+  }
+
   clear(owner: string): number {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -214,13 +223,7 @@ export class ConversationRepository {
         "这段对话正在回答中，请稍后重试",
       );
     if (!request.conversationId) {
-      const first = request.messages.find((message) => message.role === "user");
-      const title = Array.from(
-        first?.content.trim().replace(/\s+/g, " ") ||
-          (first?.image ? "图片提问" : "新对话"),
-      )
-        .slice(0, 80)
-        .join("");
+      const title = provisionalTitle(request.messages);
       const now = Date.now();
       // Empty first-turn shells remain retryable but never appear in history lists.
       this.db

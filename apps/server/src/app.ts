@@ -26,6 +26,7 @@ import {
 
 export interface AppDeps {
   model: LanguageModel;
+  titleModel?: LanguageModel;
   imageAnalysis?: Omit<ImageAnalysisDeps, "model">;
   conversations?: ConversationRepository;
   allowedClients?: BlockList;
@@ -89,6 +90,7 @@ export function createApp(deps: AppDeps): Hono {
     `${API_PREFIX}/tutoring`,
     tutoringRoutes(createTutoringService({ model: deps.model }), {
       conversations: deps.conversations,
+      titleModel: deps.titleModel,
       memory: deps.conversations
         ? new MemoryService(deps.model, deps.conversations.memories)
         : undefined,

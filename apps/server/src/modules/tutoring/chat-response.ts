@@ -58,7 +58,7 @@ export function acceptsEventStream(c: Context): boolean {
   );
 }
 
-// Every request owns its stream and cancellation lifecycle.
+// Stateless generation follows its viewer. An admitted execution only loses its output sink.
 export async function streamTutoringResponse(
   c: Context,
   tutoring: TutoringService,
@@ -72,16 +72,23 @@ export async function streamTutoringResponse(
     conversationId?: string;
     progress?: (text: string) => void;
     failed?: (code: string) => void;
-    registerAbort?: (abort: () => void) => void;
+    execution?: AbortController;
     streamEventFlushMs?: number;
     selectMemories?: (signal: AbortSignal) => Promise<TutorMemory[]>;
     learnMemories?: (signal: AbortSignal) => Promise<MemoryStatus>;
   } = {},
 ): Promise<Response> {
-  const operation = new AbortController();
-  options.registerAbort?.(() => operation.abort());
+  const operation = options.execution ?? new AbortController();
+  const interruption = () =>
+    operation.signal.reason instanceof AppError
+      ? operation.signal.reason.code
+      : "EXECUTION_INTERRUPTED";
   const requestSignal = c.req.raw.signal;
-  const abortRequest = () => operation.abort(requestSignal.reason);
+  let detach: (() => void) | undefined;
+  const abortRequest = () => {
+    if (options.execution) detach?.();
+    else operation.abort(requestSignal.reason);
+  };
   requestSignal.addEventListener("abort", abortRequest, { once: true });
   if (requestSignal.aborted) abortRequest();
 
@@ -114,7 +121,7 @@ export async function streamTutoringResponse(
       });
   } catch (err) {
     options.failed?.(
-      operation.signal.aborted ? "EXECUTION_INTERRUPTED" : "GENERATION_FAILED",
+      operation.signal.aborted ? interruption() : "GENERATION_FAILED",
     );
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
@@ -122,15 +129,21 @@ export async function streamTutoringResponse(
       options.release?.();
       requestSignal.removeEventListener("abort", abortRequest);
     }
-    throw err;
+    throw operation.signal.reason instanceof AppError
+      ? operation.signal.reason
+      : err;
   }
 
   c.header("Content-Type", format.contentType);
   c.header("Cache-Control", "no-store, no-transform");
   return stream(c, async (out) => {
-    out.onAbort(() => operation.abort());
+    if (options.execution) {
+      detach = () => out.abort();
+      if (requestSignal.aborted) detach();
+    } else out.onAbort(() => operation.abort());
     // Finish Harness cleanup before ending a cancelled response.
     const write = async (text: string) => {
+      if (out.aborted) return;
       let cancelWrite!: () => void;
       const cancelled = new Promise<void>((resolve) => {
         cancelWrite = resolve;
@@ -178,7 +191,7 @@ export async function streamTutoringResponse(
     } catch (err) {
       options.failed?.(
         operation.signal.aborted
-          ? "EXECUTION_INTERRUPTED"
+          ? interruption()
           : saving
             ? "CONVERSATION_SAVE_FAILED"
             : "GENERATION_FAILED",
@@ -196,7 +209,7 @@ export async function streamTutoringResponse(
         } else await write(format.interrupted);
       }
     } finally {
-      if (operation.signal.aborted) options.failed?.("EXECUTION_INTERRUPTED");
+      if (operation.signal.aborted) options.failed?.(interruption());
       options.release?.();
       requestSignal.removeEventListener("abort", abortRequest);
       if (operation.signal.aborted) out.abort();

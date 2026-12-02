@@ -30,6 +30,7 @@ const models = createModels({
 const dependencies = {
   conversations: new ConversationRepository(db),
   model: models.model,
+  titleModel: models.model,
   modelCatalog: models.catalog,
   rateLimit: {
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
@@ -86,11 +87,14 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     if (closing) return;
     closing = true;
+    const executionsStopped = dependencies.conversations.executions.shutdown();
     let remaining = servers.length;
     for (const server of servers) {
       server.close(() => {
         if (--remaining === 0)
-          void Promise.allSettled([organizer?.stop()]).then(() => db.close());
+          void Promise.allSettled([organizer?.stop(), executionsStopped]).then(
+            () => db.close(),
+          );
       });
       if ("closeAllConnections" in server) server.closeAllConnections();
     }

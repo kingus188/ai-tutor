@@ -105,7 +105,7 @@ test("existing conversation databases gain the deletion marker without dropping 
 
 const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
 
-function fixture(t: TestContext, path = ":memory:") {
+function fixture(t: TestContext, path = ":memory:", answer = "答案=2") {
   const db = openAgentDatabase(path);
   const repository = new ConversationRepository(db);
   let mode: "ok" | "fail" | "empty" | "wait" = "ok";
@@ -120,7 +120,7 @@ function fixture(t: TestContext, path = ":memory:") {
       controller.enqueue({ type: "reasoning-end", id: "r" });
       if (current !== "empty") {
         controller.enqueue({ type: "text-start", id: "t" });
-        controller.enqueue({ type: "text-delta", id: "t", delta: current === "wait" ? "partial" : "答案=2" });
+        controller.enqueue({ type: "text-delta", id: "t", delta: current === "wait" ? "partial" : answer });
         if (current === "wait") return;
         controller.enqueue({ type: "text-end", id: "t" });
       }
@@ -141,6 +141,53 @@ function fixture(t: TestContext, path = ":memory:") {
     detail: (id: string, owner = "owner-a") => app.request(`${PATH}/conversations/${id}`, { headers: headers(owner) }),
   };
 }
+
+test("a multi-photo title uses the whole first turn, without delaying or renaming a follow-up", { timeout: 5000 }, async t => {
+  const answer = "两张图都是一元二次方程，可以用求根公式。";
+  const f = fixture(t, ":memory:", answer);
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const topic = "一元二次方程的求根公式";
+  const titleModel = new MockLanguageModelV4({ doGenerate: async () => {
+    await gate;
+    return { content: [{ type: "text", text: JSON.stringify({ title: topic }) }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] };
+  } });
+  const app = createApp({ model: f.model, titleModel, conversations: f.repository });
+  const chat = (body: unknown) => app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "owner-a" }, body: JSON.stringify(body) });
+  const messages = [{ ...USER, content: "" }, { ...USER, content: "两张图里的方程怎么解？" }];
+  const first = await chat({ turnSize: 2, messages });
+  const id = first.headers.get("X-Conversation-Id")!;
+  assert.equal(await first.text(), answer);
+  assert.equal(f.repository.detail("owner-a", id).title, messages[1]!.content);
+  const next = await chat({ conversationId: id, messages: [{ role: "user", content: "换个话题" }] });
+  assert.equal(await next.text(), answer);
+  let stopped = false;
+  const shutdown = f.repository.executions.shutdown().then(() => { stopped = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(stopped, false, "shutdown waits for the detached title write");
+  finish();
+  await shutdown;
+  assert.equal(f.repository.list("owner-a")[0]!.title, topic);
+  assert.equal(titleModel.doGenerateCalls.length, 1);
+  const prompt = JSON.stringify(titleModel.doGenerateCalls[0]!.prompt);
+  assert.ok(prompt.includes(messages[1]!.content) && prompt.includes(answer));
+  assert.ok(!prompt.includes("QUJD") && !prompt.includes("换个话题"));
+});
+
+test("unknown photo topics stay neutral; title failures preserve the saved question and answer", async t => {
+  const f = fixture(t, ":memory:", "请补充清晰的题目。");
+  for (const [caption, result, expected] of [["帮我看看", '{"title":null}', "图片提问"], ["如何求三角形面积？", "malformed", "如何求三角形面积？"]] as const) {
+    const titleModel = new MockLanguageModelV4({ doGenerate: async () => ({ content: [{ type: "text", text: result }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] }) });
+    const app = createApp({ model: f.model, titleModel, conversations: f.repository });
+    const res = await app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "owner-a" }, body: JSON.stringify({ messages: [{ ...USER, content: caption }] }) });
+    assert.equal(await res.text(), "请补充清晰的题目。");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const saved = f.repository.detail("owner-a", res.headers.get("X-Conversation-Id")!);
+    assert.equal(saved.title, expected);
+    assert.equal(saved.messages.at(-1)?.content, "请补充清晰的题目。");
+    assert.equal(titleModel.doGenerateCalls.length, 1);
+  }
+});
 
 test("shared originals survive database reopen, full-prefix resend and durable execution resume without persisting bytes", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "agent-originals-"));
@@ -441,6 +488,8 @@ test("cancelling a saved follow-up retains completed history and releases the se
   const reader = response.body!.getReader();
   assert.match(new TextDecoder().decode((await reader.read()).value), /partial/);
   await reader.cancel();
+  const stop = await f.app.request(`${PATH}/executions/${response.headers.get("X-Execution-Id")}/stop`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "owner-a" } });
+  assert.equal((await stop.json()).status, "cancelled");
   await released;
   assert.deepEqual(await (await f.detail(id)).json(), before);
   f.mode("ok");

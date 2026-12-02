@@ -4,6 +4,8 @@ import {
 } from "@ai-tutor/shared/schemas";
 import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { z } from "zod";
+import type { LanguageModel } from "ai";
+import { firstQuestion, generateConversationTitle } from "./conversation-title";
 import { Hono, type Context } from "hono";
 import { AppError, parseJsonBody } from "../../http/errors";
 import { acceptsEventStream, streamTutoringResponse } from "./chat-response";
@@ -46,6 +48,7 @@ export function tutoringRoutes(
   tutoring: TutoringService,
   options: {
     conversations?: ConversationRepository;
+    titleModel?: LanguageModel;
     streamEventFlushMs?: number;
     memory?: MemoryService;
     learningUrl?: string;
@@ -99,6 +102,19 @@ export function tutoringRoutes(
   ) => {
     const scope = owner(c, request.conversationId !== undefined);
     if (!scope) return streamTutoringResponse(c, tutoring, request, options);
+    const executions = repository().executions;
+    const clientId = resumeId
+      ? undefined
+      : c.req.header("X-Client-Execution-Id")?.toLowerCase();
+    if (clientId !== undefined) {
+      if (!z.uuidv4().safeParse(clientId).success)
+        throw new AppError(
+          400,
+          "INVALID_REQUEST",
+          "执行编号必须是随机 UUID v4",
+        );
+      executions.assertUnusedId(clientId);
+    }
     const originals =
       resumeOriginals ??
       originalsFor(c, request.conversationId ?? randomUUID());
@@ -115,9 +131,10 @@ export function tutoringRoutes(
       );
     }
     c.header("X-Conversation-Id", turn.id);
-    const executions = repository().executions;
     let executionId: string;
     try {
+      if (c.req.raw.signal.aborted)
+        throw new AppError(400, "REQUEST_CANCELLED", "已取消");
       executionId = executions.start(
         scope,
         turn.id,
@@ -131,12 +148,31 @@ export function tutoringRoutes(
           : request,
         turn.revision,
         resumeId,
+        clientId,
       );
     } catch (error) {
       turn.release();
       throw error;
     }
     c.header("X-Execution-Id", executionId);
+    const operation = new AbortController();
+    const deadline = setTimeout(
+      () =>
+        operation.abort(new AppError(504, "EXECUTION_TIMEOUT", "回答生成超时")),
+      5 * 60_000,
+    );
+    deadline.unref();
+    executions.register(scope, executionId, () => operation.abort());
+    originals?.useExecutionSignal(operation.signal);
+    let titleSaved: Promise<void> | undefined;
+    const release = () => {
+      clearTimeout(deadline);
+      turn.release();
+      // Allow follow-up turns immediately, but keep the database open at shutdown.
+      if (titleSaved)
+        void titleSaved.then(() => executions.release(executionId));
+      else executions.release(executionId);
+    };
     const memory = acceptsEventStream(c) ? options.memory : undefined;
     const sourcePosition = turn.messages.length - 1;
     let draft: QuestionDraft | undefined;
@@ -175,8 +211,14 @@ export function tutoringRoutes(
           )
         : undefined;
     } catch (error) {
-      executions.fail(scope, executionId, "QUESTION_PREPARATION_FAILED");
-      turn.release();
+      executions.fail(
+        scope,
+        executionId,
+        operation.signal.reason instanceof AppError
+          ? operation.signal.reason.code
+          : "QUESTION_PREPARATION_FAILED",
+      );
+      release();
       throw error;
     }
     let memorySnapshot: MemorySnapshot | undefined;
@@ -241,23 +283,39 @@ export function tutoringRoutes(
               memorySnapshot,
             );
           }),
-        registerAbort: (abort) =>
-          executions.register(scope, executionId, abort),
+        execution: operation,
         progress: (answer) => executions.progress(scope, executionId, answer),
         failed: (code) => executions.fail(scope, executionId, code),
-        complete: (answer) =>
+        complete: (answer) => {
+          const questions = draft?.finish();
           turn.complete(
             answer,
             () => {
               executions.complete(scope, executionId, answer);
               repository().questions.forgetDraft(scope, executionId);
             },
-            draft?.finish(),
-          ),
-        release: () => {
-          executions.release(executionId);
-          turn.release();
+            questions,
+          );
+          if (turn.revision === 0 && options.titleModel) {
+            const id = turn.id;
+            titleSaved = generateConversationTitle(
+              options.titleModel,
+              firstQuestion(turn.messages),
+              answer,
+              questions?.meta.problems.map((p) => p.statement) ?? [],
+              request.model,
+            )
+              .then((title) => {
+                if (title) repository().saveFirstTurnTitle(scope, id, title);
+              })
+              .catch(() =>
+                console.warn(
+                  "Conversation title unavailable; retaining fallback",
+                ),
+              );
+          }
         },
+        release,
       },
     );
   };
