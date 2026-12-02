@@ -95,7 +95,6 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
     [request.images[0].dataUrl.replace('image/png', 'image/jpeg'), 400, 'INVALID_ANALYSIS_IMAGE'],
     [header(8193, 1), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
     [header(4001, 4000), 413, 'ANALYSIS_IMAGE_DIMENSIONS_EXCEEDED'],
-    [header(1921, 2560), 413, 'ANALYSIS_PIXEL_BUDGET_EXCEEDED'],
   ] as const) {
     const response = await app.request('/api/v1/problems/analyze-images', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Emenda-Analysis-Key': key },
@@ -108,23 +107,26 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
 
 test("worksheet model pixels depend on encoded dimensions and page count independently of wire size", async () => {
   const { app, model } = setup();
-  async function analyze(width: number, height: number, count: number) {
+  async function analyze(width: number, height: number, count: number, lastWidth = width, lastHeight = height) {
     const bytes = Buffer.from(request.images[0].dataUrl.split(",")[1], "base64");
-    bytes.writeUInt32BE(width, 16);
-    bytes.writeUInt32BE(height, 20);
-    const images = Array.from({ length: count }, (_, i) => ({
-      ...request.images[0], regions: [], sourceId: i === 0 ? source : "22222222-2222-4222-8222-" + i.toString().padStart(12, "0"),
-      dataUrl: "data:image/png;base64," + bytes.toString("base64"),
-    }));
+    const images = Array.from({ length: count }, (_, i) => {
+      bytes.writeUInt32BE(i === count - 1 ? lastWidth : width, 16);
+      bytes.writeUInt32BE(i === count - 1 ? lastHeight : height, 20);
+      return {
+        ...request.images[0], regions: [], sourceId: i === 0 ? source : "22222222-2222-4222-8222-" + i.toString().padStart(12, "0"),
+        dataUrl: "data:image/png;base64," + bytes.toString("base64"),
+      };
+    });
     return app.request("/api/v1/problems/analyze-images", { method: "POST",
       headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key }, body: JSON.stringify({ images }) });
   }
-  assert.equal((await analyze(1920, 2560, 1)).status, 200);
-  assert.equal((await analyze(1280, 1707, 30)).status, 200);
-  const over = await analyze(1280, 1708, 30);
+  assert.equal((await analyze(4000, 4000, 1)).status, 200);
+  assert.equal((await analyze(1920, 2560, 30)).status, 200);
+  assert.equal((await analyze(1280, 1707, 30, 4000, 4000)).status, 200);
+  const over = await analyze(1920, 2560, 30, 1920, 2561);
   assert.equal(over.status, 413);
   assert.equal((await over.json()).error.code, "ANALYSIS_PIXEL_BUDGET_EXCEEDED");
-  assert.equal(model.doGenerateCalls.length, 2);
+  assert.equal(model.doGenerateCalls.length, 3);
 });
 
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
@@ -505,7 +507,7 @@ test("validates large base64 images without regex stack overflow and rejects mal
   for (const body of ["AAAA", "AA==", "AAA="])
     assert.equal(validate("data:image/png;base64," + body), true);
 });
-test("worksheet JSON accepts exactly 16 MiB and stops reading an oversized stream before parsing it", async () => {
+test("worksheet JSON accepts exactly 64 MiB and stops reading an oversized stream before parsing it", async () => {
   const { app, model } = setup();
   const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
   const limit = WORKSHEET_REQUEST_MAX_BYTES;
@@ -561,9 +563,10 @@ test("chunked worksheet upload receives JSON 413 before the client finishes send
   assert.equal(model.doGenerateCalls.length, 0);
 });
 
-test("worksheet admissions are shared by listeners and released after a failed upload", async () => {
+for (const mode of ["count", "bytes"] as const)
+test(`worksheet admissions by ${mode} are shared by listeners and released after a failed upload`, async () => {
   const { model } = setup();
-  const imageAnalysis = { key, modelId: "vision", enabledModels: () => [{ id: "vision" }], admission: worksheetAdmission(1) };
+  const imageAnalysis = { key, modelId: "vision", enabledModels: () => [{ id: "vision" }], admission: worksheetAdmission(mode === "count" ? 1 : 2) };
   const first = createApp({ model, imageAnalysis });
   const second = createApp({ model, imageAnalysis });
   const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
@@ -577,7 +580,8 @@ test("worksheet admissions are shared by listeners and released after a failed u
       return new Promise<void>(resolve => { finish = () => { controller.close(); resolve(); }; });
     },
   }, { highWaterMark: 0 });
-  const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body: stream, duplex: "half" };
+  const initialHeaders = mode === "bytes" ? { ...headers, "Content-Length": String(WORKSHEET_REQUEST_MAX_BYTES) } : headers;
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers: initialHeaders, body: stream, duplex: "half" };
   const pending = first.request(path, init);
   await reading;
   const valid = { method: "POST", headers, body: JSON.stringify(request) };
