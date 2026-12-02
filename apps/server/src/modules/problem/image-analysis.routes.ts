@@ -170,7 +170,9 @@ export interface ImageAnalysisDeps {
   admission?: MiddlewareHandler<WorksheetEnv>;
 }
 
-export function worksheetAdmission(maxConcurrent: number): MiddlewareHandler<WorksheetEnv> {
+export function worksheetAdmission(
+  maxConcurrent: number,
+): MiddlewareHandler<WorksheetEnv> {
   let active = 0;
   let inFlightBytes = 0;
   return async (c, next) => {
@@ -207,7 +209,10 @@ export function worksheetAdmission(maxConcurrent: number): MiddlewareHandler<Wor
   };
 }
 
-async function readWorksheetBody(request: Request, reserveBytes: (bytes: number) => void) {
+async function readWorksheetBody(
+  request: Request,
+  reserveBytes: (bytes: number) => void,
+) {
   const tooLarge = () => new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
   if (!request.body) return "";
   const reader = request.body.getReader();
@@ -273,10 +278,19 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       throw new AppError(400, "INVALID_ANALYSIS_REQUEST", "题目分析请求无效");
     }
     const images = request.images.map(({ sourceId, regions, dataUrl }) => ({
-      sourceId, regions, ...worksheetImageDimensions(dataUrl),
+      sourceId,
+      regions,
+      ...worksheetImageDimensions(dataUrl),
     }));
-    if (images.reduce((sum, image) => sum + image.width * image.height, 0) > WORKSHEET_MODEL_PIXELS)
-      throw new AppError(413, "ANALYSIS_PIXEL_BUDGET_EXCEEDED", "整卷图片总像素超限");
+    if (
+      images.reduce((sum, image) => sum + image.width * image.height, 0) >
+      WORKSHEET_MODEL_PIXELS
+    )
+      throw new AppError(
+        413,
+        "ANALYSIS_PIXEL_BUDGET_EXCEEDED",
+        "整卷图片总像素超限",
+      );
     const content: UserContent = [
       {
         type: "text",
