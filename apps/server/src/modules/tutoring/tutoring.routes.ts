@@ -164,10 +164,14 @@ export function tutoringRoutes(
     deadline.unref();
     executions.register(scope, executionId, () => operation.abort());
     originals?.useExecutionSignal(operation.signal);
+    let titleSaved: Promise<void> | undefined;
     const release = () => {
       clearTimeout(deadline);
-      executions.release(executionId);
       turn.release();
+      // Allow follow-up turns immediately, but keep the database open at shutdown.
+      if (titleSaved)
+        void titleSaved.then(() => executions.release(executionId));
+      else executions.release(executionId);
     };
     const memory = acceptsEventStream(c) ? options.memory : undefined;
     const sourcePosition = turn.messages.length - 1;
@@ -294,7 +298,7 @@ export function tutoringRoutes(
           );
           if (turn.revision === 0 && options.titleModel) {
             const id = turn.id;
-            void generateConversationTitle(
+            titleSaved = generateConversationTitle(
               options.titleModel,
               firstQuestion(turn.messages),
               answer,

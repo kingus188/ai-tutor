@@ -161,8 +161,12 @@ test("a multi-photo title uses the whole first turn, without delaying or renamin
   assert.equal(f.repository.detail("owner-a", id).title, messages[1]!.content);
   const next = await chat({ conversationId: id, messages: [{ role: "user", content: "换个话题" }] });
   assert.equal(await next.text(), answer);
-  finish();
+  let stopped = false;
+  const shutdown = f.repository.executions.shutdown().then(() => { stopped = true; });
   await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(stopped, false, "shutdown waits for the detached title write");
+  finish();
+  await shutdown;
   assert.equal(f.repository.list("owner-a")[0]!.title, topic);
   assert.equal(titleModel.doGenerateCalls.length, 1);
   const prompt = JSON.stringify(titleModel.doGenerateCalls[0]!.prompt);

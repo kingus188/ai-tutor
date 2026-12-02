@@ -28,7 +28,10 @@ export function assertAnswerSize(answer: string) {
 }
 
 export class ExecutionRepository {
-  private readonly active = new Map<string, { abort: () => void; done: Promise<void>; release: () => void }>();
+  private readonly active = new Map<
+    string,
+    { abort: () => void; done: Promise<void>; release: () => void }
+  >();
   private closing = false;
 
   constructor(private readonly db: DatabaseSync) {
@@ -113,7 +116,8 @@ export class ExecutionRepository {
     resumeId?: string,
     clientId?: string,
   ): string {
-    if (this.closing) throw new AppError(503, "SERVICE_STOPPING", "服务正在停止");
+    if (this.closing)
+      throw new AppError(503, "SERVICE_STOPPING", "服务正在停止");
     const order = Number(
       this.db
         .prepare(
@@ -166,7 +170,9 @@ export class ExecutionRepository {
     if (this.row(owner, id).status !== "running") abort();
     else {
       let release!: () => void;
-      const done = new Promise<void>(resolve => { release = resolve; });
+      const done = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       this.active.set(id, { abort, done, release });
     }
   }
@@ -231,6 +237,6 @@ export class ExecutionRepository {
     this.closing = true;
     const pending = [...this.active.values()];
     for (const execution of pending) execution.abort();
-    await Promise.all(pending.map(execution => execution.done));
+    await Promise.all(pending.map((execution) => execution.done));
   }
 }
