@@ -370,18 +370,14 @@ export function createTutoringModels(
   requestedModel?: string,
   tools?: ToolSet,
 ): Models {
-  const api: ProviderStreams = {
-    stream: (ref, context, options) =>
-      streamModel(model, requestedModel, ref, context, options, tools),
-    streamSimple: (ref, context, options) =>
-      streamModel(model, requestedModel, ref, context, options, tools),
-  };
+  const providerStream: ProviderStreams["stream"] = (ref, context, options) =>
+    streamModel(model, requestedModel, ref, context, options, tools);
   const models = createModels();
   models.setProvider(
     createProvider({
       id: MODEL_REF.provider,
       models: [TUTOR_MODEL],
-      api,
+      api: { stream: providerStream, streamSimple: providerStream },
       auth: {
         apiKey: {
           name: "Existing AI SDK router",
