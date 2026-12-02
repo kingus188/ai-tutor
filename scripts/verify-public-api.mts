@@ -16,6 +16,8 @@ let calls = 0;
 let cancellations = 0;
 let continueReply!: () => void;
 const replyGate = new Promise<void>((resolve) => { continueReply = resolve; });
+const dailyCallLimit = 7; // Two problem calls, four chat calls and one first-turn title.
+const savedTitle = "Saved equation";
 const solved = "<subject>数学</subject><question>x+1=3</question><answer>x=2</answer><steps>两边减1</steps><points>方程</points>";
 const upstream = createServer(async (req, res) => {
   let raw = "";
@@ -24,7 +26,8 @@ const upstream = createServer(async (req, res) => {
   calls++;
   if (!body.stream) {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ id: "synthetic", object: "chat.completion", created: 0, model: "synthetic", choices: [{ index: 0, message: { role: "assistant", content: solved }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+    const content = JSON.stringify(body.messages).includes("saved-question") ? JSON.stringify({ title: savedTitle }) : solved;
+    res.end(JSON.stringify({ id: "synthetic", object: "chat.completion", created: 0, model: "synthetic", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
     return;
   }
   const cancelled = JSON.stringify(body.messages).includes("cancel-this-request");
@@ -64,7 +67,7 @@ try {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
-      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: "6", LLM_REQUESTS_PER_MINUTE: "1000" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: String(dailyCallLimit), LLM_REQUESTS_PER_MINUTE: "1000" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.on("error", (error) => { diagnostics = error.message; });
@@ -123,18 +126,20 @@ try {
     await followed.text();
     assert.equal((await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "other-owner" } })).status, 404);
     const cancelled = await post("tutoring/chat", { messages: [{ role: "user", content: "cancel-this-request" }] }, compatBase);
+    assert.equal(cancelled.status, 200);
     const cancelledReader = cancelled.body!.getReader();
     await cancelledReader.read();
     await cancelledReader.cancel();
     for (let attempt = 0; attempt < 100 && !cancellations; attempt++) await delay(20);
     assert.equal(cancellations, 1);
     assert.equal((await post("problems/recognize", { text: "quota" })).status, 429);
-    assert.equal(calls, 6);
+    assert.equal(calls, dailyCallLimit);
     await stop();
     await start(true);
     assert.equal((await post("problems/recognize", { text: "still-exhausted" })).status, 429);
-    assert.equal(calls, 6);
+    assert.equal(calls, dailyCallLimit);
     const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
+    assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
     assert.equal(restored.messages[0].image, "data:image/png;base64,QUJD");
     const db = new DatabaseSync(database);
