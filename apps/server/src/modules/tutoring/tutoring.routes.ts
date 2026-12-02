@@ -66,14 +66,14 @@ export function tutoringRoutes(
   };
   const router = new Hono();
   router.delete("/conversations", (c) =>
-    c.json({ deletedCount: repository().clear(owner(c, true)!) }),
+    c.json({ deletedCount: repository().clear(owner(c, true)) }),
   );
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
   router.get("/conversations", (c) =>
     c.json(
       repository().list(
-        owner(c, true)!,
+        owner(c, true),
         c.req.query("includeIncomplete") === "true",
       ),
     ),
@@ -81,7 +81,7 @@ export function tutoringRoutes(
   const originalsFor = (c: Context, id: string) =>
     operationOriginals(c, options.learningUrl, id);
   router.get("/conversations/:id", async (c) => {
-    const scope = owner(c, true)!,
+    const scope = owner(c, true),
       id = c.req.param("id");
     const detail = repository().detail(scope, id);
     const originals = originalsFor(c, id);
@@ -317,7 +317,7 @@ export function tutoringRoutes(
   };
   router.get("/executions/:id", async (c) => {
     const execution = repository().executions.detail(
-      owner(c, true)!,
+      owner(c, true),
       c.req.param("id"),
     );
     return c.json(
@@ -329,7 +329,7 @@ export function tutoringRoutes(
   });
   router.post("/executions/:id/stop", async (c) => {
     const execution = repository().executions.cancel(
-      owner(c, true)!,
+      owner(c, true),
       c.req.param("id"),
     );
     return c.json(
@@ -345,7 +345,7 @@ export function tutoringRoutes(
     if (!id.success || !assetId.success)
       throw new AppError(400, "INVALID_REQUEST", "无效的题图");
     const asset = repository().questions.asset(
-      owner(c, true)!,
+      owner(c, true),
       id.data,
       assetId.data,
     );
@@ -353,11 +353,11 @@ export function tutoringRoutes(
   });
   router.get("/conversations/:id/questions", (c) =>
     c.json({
-      jobs: repository().questions.status(owner(c, true)!, c.req.param("id")),
+      jobs: repository().questions.status(owner(c, true), c.req.param("id")),
     }),
   );
   router.post("/executions/:id/resume", async (c) => {
-    const scope = owner(c, true)!;
+    const scope = owner(c, true);
     const input = await parseJsonBody(
       c,
       z.object({ studentContext: studentContextSchema.optional() }),

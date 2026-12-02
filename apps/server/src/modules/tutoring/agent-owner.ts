@@ -1,6 +1,8 @@
 import type { Context } from "hono";
 import { AppError } from "../../http/errors";
 
+export function agentOwner(c: Context, required: true): string;
+export function agentOwner(c: Context, required?: boolean): string | undefined;
 export function agentOwner(c: Context, required = false): string | undefined {
   const raw = c.req.header("X-Agent-Owner");
   if (raw === undefined && !required) return;

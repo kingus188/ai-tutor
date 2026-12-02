@@ -1,4 +1,7 @@
-import type { TutoringChatRequest } from "@ai-tutor/shared";
+import type {
+  TutoringChatRequest,
+  TutoringStreamEvent,
+} from "@ai-tutor/shared";
 import type { ToolSet } from "ai";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { Context } from "hono";
@@ -19,12 +22,17 @@ const PLAIN = {
   interrupted: "\n\n（连接中断了，请再发一次）",
   error: (_code: string, message: string) => `\n\n（${message}）`,
 };
+const ndjson = (event: TutoringStreamEvent) => `${JSON.stringify(event)}\n`;
 const NDJSON = {
   contentType: "application/x-ndjson; charset=utf-8",
-  piece: (piece: StreamPiece) => `${JSON.stringify(piece)}\n`,
-  interrupted: `${JSON.stringify({ type: "error", code: "STREAM_INTERRUPTED", message: "连接中断了，请再发一次" })}\n`,
+  piece: (piece: StreamPiece) => ndjson(piece),
+  interrupted: ndjson({
+    type: "error",
+    code: "STREAM_INTERRUPTED",
+    message: "连接中断了，请再发一次",
+  }),
   error: (code: string, message: string) =>
-    `${JSON.stringify({ type: "error", code, message })}\n`,
+    ndjson({ type: "error", code, message }),
 };
 const sse = (event: string, data: unknown) =>
   `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
