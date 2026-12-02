@@ -1,10 +1,10 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { generateText, type LanguageModel, type UserContent } from "ai";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
-import { AppError } from "../../http/errors";
+import { AppError, errorBody } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
 import { callLabel } from "../../infra/llm/call-log";
 import {
@@ -165,10 +165,67 @@ export interface ImageAnalysisDeps {
   key?: string;
   modelId?: string;
   enabledModels?: () => { id: string }[];
+  admission?: MiddlewareHandler;
+}
+
+export function worksheetAdmission(maxConcurrent: number): MiddlewareHandler {
+  let active = 0;
+  return async (c, next) => {
+    if (active >= maxConcurrent) {
+      c.header("Retry-After", "5");
+      return c.json(
+        errorBody("ANALYSIS_BUSY", "整卷分析繁忙，请稍后重试"),
+        429,
+      );
+    }
+    active++;
+    try {
+      await next();
+    } finally {
+      active--;
+    }
+  };
+}
+
+async function readWorksheetBody(request: Request) {
+  const tooLarge = () => new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
+  if (
+    Number(request.headers.get("content-length")) > WORKSHEET_REQUEST_MAX_BYTES
+  )
+    throw tooLarge();
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  let buffer = Buffer.alloc(0);
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const end = bytes + value.byteLength;
+      if (end > WORKSHEET_REQUEST_MAX_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      if (end > buffer.length) {
+        const capacity = Math.min(
+          WORKSHEET_REQUEST_MAX_BYTES,
+          Math.max(end, buffer.length * 2),
+        );
+        const grown = Buffer.allocUnsafe(capacity);
+        buffer.copy(grown, 0, 0, bytes);
+        buffer = grown;
+      }
+      buffer.set(value, bytes);
+      bytes = end;
+    }
+    return new TextDecoder().decode(buffer.subarray(0, bytes));
+  } finally {
+    reader.releaseLock();
+  }
 }
 export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
   const routes = new Hono();
-  routes.post("/analyze-images", async (c) => {
+  routes.post("/analyze-images", async (c, next) => {
     const { key, modelId } = deps;
     if (
       !key ||
@@ -186,9 +243,12 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       )
     )
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
-    const raw = await c.req.text();
-    if (Buffer.byteLength(raw) > REQUEST_MAX_BYTES)
-      throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
+    return next();
+  });
+  routes.post("/analyze-images", deps.admission ?? worksheetAdmission(2));
+  routes.post("/analyze-images", async (c) => {
+    const { modelId } = deps;
+    const raw = await readWorksheetBody(c.req.raw);
     let request: z.infer<typeof analysisRequestSchema>;
     try {
       request = analysisRequestSchema.parse(JSON.parse(raw));
@@ -235,7 +295,9 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         messages: [{ role: "user", content }],
         abortSignal: c.req.raw.signal,
         maxRetries: 0,
-        providerOptions: callLabel("solve", modelId),
+        providerOptions: {
+          aiTutor: { ...callLabel("solve", modelId).aiTutor, worksheet: true },
+        },
       });
     } catch (error) {
       if (c.req.raw.signal.aborted)

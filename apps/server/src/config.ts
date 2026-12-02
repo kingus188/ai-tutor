@@ -103,6 +103,13 @@ const configSchema = z
     QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
     EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
     QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
+    WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
+    WORKSHEET_MAX_OUTPUT_TOKENS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(100000)
+      .optional(),
     // Keep the former file location so existing quotas and model order survive.
     AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
+import { worksheetAdmission } from "./modules/problem/image-analysis.routes";
 import { loadConfig } from "./config";
 import { openAgentDatabase } from "./infra/db/agent.database";
 import { createCallLog } from "./infra/llm/call-log";
@@ -26,6 +27,8 @@ const models = createModels({
   log,
   dailyCalls: config.LLM_DAILY_CALL_LIMIT,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
+  worksheetModelId: config.QUESTION_INTAKE_MODEL,
+  worksheetMaxOutputTokens: config.WORKSHEET_MAX_OUTPUT_TOKENS,
 });
 const dependencies = {
   conversations: new ConversationRepository(db),
@@ -43,6 +46,7 @@ const dependencies = {
     key: config.EMENDA_ANALYSIS_KEY,
     modelId: config.QUESTION_INTAKE_MODEL,
     enabledModels: models.catalog,
+    admission: worksheetAdmission(config.WORKSHEET_MAX_CONCURRENT),
   },
 };
 const app = createApp({

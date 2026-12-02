@@ -58,14 +58,20 @@ export function createApp(deps: AppDeps): Hono {
     return next();
   });
   app.use(`${API_PREFIX}/*`, llmRateLimit(deps.rateLimit));
-  app.use(
-    `${API_PREFIX}/*`,
-    bodyLimit({
-      maxSize: REQUEST_MAX_BYTES,
-      onError: (c) =>
-        c.json(errorBody("PAYLOAD_TOO_LARGE", "请求体超过大小限制"), 413),
-    }),
-  );
+  const limitBody = bodyLimit({
+    maxSize: REQUEST_MAX_BYTES,
+    onError: (c) =>
+      c.json(errorBody("PAYLOAD_TOO_LARGE", "请求体超过大小限制"), 413),
+  });
+  app.use(`${API_PREFIX}/*`, (c, next) => {
+    // The worksheet handler counts bytes as it reads its larger, authenticated upload.
+    if (
+      c.req.method === "POST" &&
+      c.req.path === `${API_PREFIX}/problems/analyze-images`
+    )
+      return next();
+    return limitBody(c, next);
+  });
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     if (
       (c.req.method === "POST" || c.req.method === "PUT") &&
