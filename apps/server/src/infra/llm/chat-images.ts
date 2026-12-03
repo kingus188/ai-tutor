@@ -2,8 +2,8 @@ import { tool, type ModelMessage } from "ai";
 import { z } from "zod";
 import { modelImage } from "./model-image";
 
-const bytesPerPhoto = 4 * 1024 * 1024;
-const pixels = 2560 * 1920;
+export const chatPhotoBytes = 4 * 1024 * 1024;
+export const chatPhotoPixels = 2560 * 1920;
 const coordinate = z.number().int().min(0).max(1000);
 export async function prepareChatImages(
   messages: ModelMessage[],
@@ -15,12 +15,12 @@ export async function prepareChatImages(
       : [],
   );
   const limit = Math.min(
-    pixels,
-    Math.floor((9 * pixels) / Math.max(1, photos.length)),
+    chatPhotoPixels,
+    Math.floor((9 * chatPhotoPixels) / Math.max(1, photos.length)),
   );
   const byteLimit = Math.min(
-    bytesPerPhoto,
-    Math.floor((9 * bytesPerPhoto) / Math.max(1, photos.length)),
+    chatPhotoBytes,
+    Math.floor((9 * chatPhotoBytes) / Math.max(1, photos.length)),
   );
   const originals = new Map<number, { data: Buffer; mime: string }>();
   for (const [index, photo] of photos.entries()) {
@@ -64,9 +64,9 @@ export async function prepareChatImages(
       const result = await modelImage(
         source.data,
         source.mime,
-        pixels,
+        chatPhotoPixels,
         box,
-        bytesPerPhoto,
+        chatPhotoBytes,
       );
       return { data: result.data, mediaType: result.mime };
     },

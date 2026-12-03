@@ -129,6 +129,22 @@ test("rotates EXIF originals before cropping and removes private metadata from m
   assert.deepEqual([detail.width,detail.height],[20,10]);
 });
 
+test("chat detail reads come from the source raster and are bounded per answer",async()=>{
+  const {prepareChatImages}=await import("../src/infra/llm/chat-images");
+  const {modelImage}=await import("../src/infra/llm/model-image");
+  const source="iVBORw0KGgoAAAANSUhEUgAAC7gAAAfQAQAAAAB6aS+XAAAC8ElEQVR42u3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4NcAeiUAAdZyeS4AAAAASUVORK5CYII=";
+  const photo={type:"file" as const,data:source,mediaType:"image/png"};
+  const tool=await prepareChatImages([{role:"user",content:[photo]}],new AbortController().signal);
+  assert.ok(tool?.execute);
+  assert.notEqual(photo.data,source);
+  const read=()=>tool.execute!({photo:1,box:[0,0,500,500]},{toolCallId:"detail",messages:[],context:{}});
+  const result=await read() as {data:string,mediaType:string};
+  const crop=await modelImage(Buffer.from(result.data,"base64"),result.mediaType,16000000);
+  assert.deepEqual([crop.width,crop.height],[1500,1000]);
+  await read();
+  await assert.rejects(async()=>{await read();},/unavailable/);
+});
+
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
   const id = "33333333-3333-eeee-eeee-333333333333";
   const current = { ...question, id };

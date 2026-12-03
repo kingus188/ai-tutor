@@ -118,6 +118,11 @@ export async function modelImage(
     )
       throw new AppError(413, "IMAGE_DIMENSIONS_EXCEEDED", "图片尺寸超过上限");
     return ImageMagick.read(data, settings, (image) => {
+      const source = {
+        width: image.width,
+        height: image.height,
+        orientation: image.orientation,
+      };
       if (
         !box &&
         data.length <= maxBytes &&
@@ -126,6 +131,7 @@ export async function modelImage(
         plainPng(data)
       )
         return {
+          source,
           mime,
           reduced: false,
           width: image.width,
@@ -142,6 +148,7 @@ export async function modelImage(
         const clean = cleanJpeg(data);
         if (clean && clean.length <= maxBytes)
           return {
+            source,
             mime,
             reduced: false,
             width: image.width,
@@ -199,6 +206,7 @@ export async function modelImage(
         }
       }
       return {
+        source,
         mime: outputMime,
         reduced:
           scale < 1 ||

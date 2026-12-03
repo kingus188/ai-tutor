@@ -297,6 +297,15 @@ async function prepareWorksheet(
     );
     const byteShare = 3 * Math.floor((modelChars - retained) / (4 * pagesLeft));
     const result = await modelImage(raw, mime, limit, undefined, byteShare);
+    if (streamed) {
+      const source = result.source,
+        swapped = source.orientation >= 5;
+      if (
+        page.width !== (swapped ? source.height : source.width) ||
+        page.height !== (swapped ? source.width : source.height)
+      )
+        throw invalid();
+    }
     retained += result.data.length;
     if (retained > WORKSHEET_REQUEST_MAX_BYTES)
       throw new AppError(413, "MODEL_IMAGES_TOO_LARGE", "试卷分析图片过大");
