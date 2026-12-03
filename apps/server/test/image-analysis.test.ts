@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { once } from "node:events";
+import { request as httpRequest } from "node:http";
+import { serve } from "@hono/node-server";
+import { REQUEST_MAX_BYTES, WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import {
   analysisRequestSchema,
   parseAnalysisOutput,
+  worksheetAdmission,
 } from "../src/modules/problem/image-analysis.routes";
 const source = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
@@ -98,6 +103,30 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
     assert.equal(response.status, status); assert.equal((await response.json()).error.code, code);
   }
   assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("worksheet model pixels depend on encoded dimensions and page count independently of wire size", async () => {
+  const { app, model } = setup();
+  async function analyze(width: number, height: number, count: number, lastWidth = width, lastHeight = height) {
+    const bytes = Buffer.from(request.images[0].dataUrl.split(",")[1], "base64");
+    const images = Array.from({ length: count }, (_, i) => {
+      bytes.writeUInt32BE(i === count - 1 ? lastWidth : width, 16);
+      bytes.writeUInt32BE(i === count - 1 ? lastHeight : height, 20);
+      return {
+        ...request.images[0], regions: [], sourceId: i === 0 ? source : "22222222-2222-4222-8222-" + i.toString().padStart(12, "0"),
+        dataUrl: "data:image/png;base64," + bytes.toString("base64"),
+      };
+    });
+    return app.request("/api/v1/problems/analyze-images", { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key }, body: JSON.stringify({ images }) });
+  }
+  assert.equal((await analyze(4000, 4000, 1)).status, 200);
+  assert.equal((await analyze(1920, 2560, 30)).status, 200);
+  assert.equal((await analyze(1280, 1707, 30, 4000, 4000)).status, 200);
+  const over = await analyze(1920, 2560, 30, 1920, 2561);
+  assert.equal(over.status, 413);
+  assert.equal((await over.json()).error.code, "ANALYSIS_PIXEL_BUDGET_EXCEEDED");
+  assert.equal(model.doGenerateCalls.length, 3);
 });
 
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
@@ -478,10 +507,10 @@ test("validates large base64 images without regex stack overflow and rejects mal
   for (const body of ["AAAA", "AA==", "AAA="])
     assert.equal(validate("data:image/png;base64," + body), true);
 });
-test("worksheet JSON accepts exactly 8 MiB and stops reading an oversized stream before parsing it", async () => {
+test("worksheet JSON accepts exactly 64 MiB and stops reading an oversized stream before parsing it", async () => {
   const { app, model } = setup();
   const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
-  const limit = 8 * 1024 * 1024;
+  const limit = WORKSHEET_REQUEST_MAX_BYTES;
   const body = JSON.stringify(request).padEnd(limit, " "); // ASCII fixture: one byte per character
   const path = "/api/v1/problems/analyze-images";
   const exact = await app.request(path, { method: "POST", headers: { ...headers, "Content-Length": String(limit) }, body });
@@ -492,11 +521,78 @@ test("worksheet JSON accepts exactly 8 MiB and stops reading an oversized stream
     if (chunks > 2) throw new Error("read past the byte limit");
     controller.enqueue(new Uint8Array(chunks === 1 ? limit : 1));
   } }, { highWaterMark: 0 });
-  const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body: stream, duplex: "half" };
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers: { ...headers, "Content-Length": "1" }, body: stream, duplex: "half" };
   const over = await app.request(path, init);
   assert.equal(over.status, 413);
   assert.equal((await over.json()).error.code, "PAYLOAD_TOO_LARGE");
   assert.equal(model.doGenerateCalls.length, 1);
+});
+
+test("single-image and chat routes retain the 8 MiB budget", async () => {
+  const { app, model } = setup();
+  for (const route of ["problems/recognize", "problems/solve", "tutoring/chat"]) {
+    const response = await app.request("/api/v1/" + route, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: " ".repeat(REQUEST_MAX_BYTES + 1),
+    });
+    assert.equal(response.status, 413);
+    assert.equal((await response.json()).error.code, "PAYLOAD_TOO_LARGE");
+  }
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+test("chunked worksheet upload receives JSON 413 before the client finishes sending", async (t) => {
+  const { app, model } = setup();
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+  t.after(() => { server.close(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const upload = httpRequest({
+    hostname: "127.0.0.1", port: address.port, path: "/api/v1/problems/analyze-images", method: "POST",
+    headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key },
+  });
+  t.after(() => upload.destroy());
+  const response = once(upload, "response", { signal: AbortSignal.timeout(10_000) });
+  upload.write(Buffer.alloc(WORKSHEET_REQUEST_MAX_BYTES + 1, 32));
+  const [incoming] = await response;
+  let body = "";
+  for await (const chunk of incoming) body += chunk;
+  assert.equal(incoming.statusCode, 413);
+  assert.equal(JSON.parse(body).error.code, "PAYLOAD_TOO_LARGE");
+  assert.equal(model.doGenerateCalls.length, 0);
+});
+
+for (const mode of ["count", "bytes"] as const)
+test(`worksheet admissions by ${mode} are shared by listeners and released after a failed upload`, async () => {
+  const { model } = setup();
+  const imageAnalysis = { key, modelId: "vision", enabledModels: () => [{ id: "vision" }], admission: worksheetAdmission(mode === "count" ? 1 : 2) };
+  const first = createApp({ model, imageAnalysis });
+  const second = createApp({ model, imageAnalysis });
+  const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
+  const path = "/api/v1/problems/analyze-images";
+  let started!: () => void;
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  let finish!: () => void;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      started();
+      return new Promise<void>(resolve => { finish = () => { controller.close(); resolve(); }; });
+    },
+  }, { highWaterMark: 0 });
+  const initialHeaders = mode === "bytes" ? { ...headers, "Content-Length": String(WORKSHEET_REQUEST_MAX_BYTES) } : headers;
+  const init: RequestInit & { duplex: "half" } = { method: "POST", headers: initialHeaders, body: stream, duplex: "half" };
+  const pending = first.request(path, init);
+  await reading;
+  const valid = { method: "POST", headers, body: JSON.stringify(request) };
+  const busy = await second.request(path, valid);
+  assert.equal(busy.status, 429);
+  assert.ok(busy.headers.get("Retry-After"));
+  assert.equal((await busy.json()).error.code, "ANALYSIS_BUSY");
+  assert.equal(model.doGenerateCalls.length, 0);
+  finish();
+  assert.equal((await pending).status, 400);
+  assert.equal((await second.request(path, valid)).status, 200);
 });
 
 test("requires service key, rejects browser access and oversized payloads without a model call", async () => {
@@ -514,7 +610,7 @@ test("requires service key, rejects browser access and oversized payloads withou
     ],
     [
       { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key },
-      "x".repeat(8 * 1024 * 1024 + 1),
+      "x".repeat(WORKSHEET_REQUEST_MAX_BYTES + 1),
       413,
     ],
   ] as const)
@@ -548,6 +644,7 @@ test("returns validated contract and rejects malformed provider response", async
     assert.equal(model.doGenerateCalls.length, 1);
     assert.deepEqual(model.doGenerateCalls[0].providerOptions?.aiTutor, {
       operation: "solve",
+      worksheet: true,
       attempt: 1,
       model: "vision",
     });

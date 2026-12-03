@@ -2,6 +2,8 @@ import { AppError } from "../../http/errors";
 
 export const MAX_IMAGE_EDGE = 8192;
 export const MAX_IMAGE_PIXELS = 16_000_000;
+// Fine-print accuracy and context comparison in docs/worksheet-budget.md.
+export const WORKSHEET_MODEL_PIXELS = 30 * 1920 * 2560;
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 
 // The caller supplies upright previews. Read their encoded grid without allocating a raster.

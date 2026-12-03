@@ -1,4 +1,5 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { getGlobalDispatcher } from "undici";
 import { RetryError } from "ai";
 import type { FilePart } from "ai";
 import { AppError } from "../../http/errors";
@@ -13,6 +14,7 @@ interface ChatModelOptions {
   baseURL: string;
   model: string;
   requestOverrides?: Record<string, unknown>;
+  responseTimeoutMs?: number;
 }
 
 // 用标准的 chat completions 协议接入：阿里云百炼、豆包、智谱、New API 等网关都支持。
@@ -22,11 +24,33 @@ export function createChatModel({
   baseURL,
   model,
   requestOverrides,
+  responseTimeoutMs,
 }: ChatModelOptions) {
+  // Preserve the process's transport and proxy. A full worksheet can take more
+  // than Node fetch's default five minutes before the provider sends headers.
+  const dispatcher = responseTimeoutMs
+    ? getGlobalDispatcher().compose(
+        (dispatch) => (options, handler) =>
+          dispatch(
+            {
+              ...options,
+              headersTimeout: responseTimeoutMs,
+              bodyTimeout: responseTimeoutMs,
+            },
+            handler,
+          ),
+      )
+    : undefined;
   return createOpenAICompatible({
     name: "llm",
     apiKey,
     baseURL,
+    ...(dispatcher && {
+      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+        const options = { ...init, dispatcher };
+        return fetch(input, options);
+      },
+    }),
     transformRequestBody: (body) => {
       // OpenAI reasoning models reject the legacy cap used by compatible providers.
       let next = body;

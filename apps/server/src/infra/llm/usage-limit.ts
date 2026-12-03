@@ -6,6 +6,7 @@ export function llmUsageLimit(options: {
   db: DatabaseSync;
   dailyCalls: number;
   maxOutputTokens: number;
+  worksheetMaxOutputTokens?: number;
   now?: () => number;
 }): LanguageModelMiddleware {
   const { db, dailyCalls, maxOutputTokens } = options;
@@ -34,12 +35,13 @@ export function llmUsageLimit(options: {
           "今日 AI 用量已达上限，请明天再试",
         );
       }
+      const limit =
+        params.providerOptions?.aiTutor?.worksheet === true
+          ? (options.worksheetMaxOutputTokens ?? maxOutputTokens)
+          : maxOutputTokens;
       return {
         ...params,
-        maxOutputTokens: Math.min(
-          params.maxOutputTokens ?? maxOutputTokens,
-          maxOutputTokens,
-        ),
+        maxOutputTokens: Math.min(params.maxOutputTokens ?? limit, limit),
       };
     },
   };

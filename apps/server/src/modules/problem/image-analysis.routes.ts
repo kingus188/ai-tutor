@@ -1,15 +1,16 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import { generateText, type LanguageModel, type UserContent } from "ai";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
-import { AppError } from "../../http/errors";
+import { AppError, errorBody } from "../../http/errors";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
 import { callLabel } from "../../infra/llm/call-log";
 import {
   MAX_IMAGE_EDGE,
   MAX_IMAGE_PIXELS,
+  WORKSHEET_MODEL_PIXELS,
   worksheetImageDimensions,
 } from "./worksheet-image-dimensions";
 
@@ -160,15 +161,93 @@ Put each question's regions in actual reading order across the supplied photos; 
 Solve each question independently before comparing the student's actual visible attempt. Do not mistake printed examples, answer keys, teacher marks or your own solution for a student attempt. No actual attempt, missing reliable reference, illegible or ambiguous content => outcome unknown. correct/incorrect require a genuine visible student attempt, independently verified referenceAnswer and specific visual comparison evidence. Never invent an attempt, reference or evidence to satisfy the schema. Uncertain continuity or content must remain unknown; do not manufacture a confident grouping or judgment. Return ONLY JSON {"questions":[{"questionNumber":null,"subject":1,"statement":"...","studentAnswer":null,"referenceAnswer":"","explanation":"","outcome":"unknown","evidence":"","regions":[{"sourceId":"provided UUID","x0":0,"y0":0,"x1":1,"y1":1}]}]}. Subject codes: ${SUBJECT_CODES_DESCRIPTION}. Return every recognizable whole-question group in worksheet reading order, including correct, incorrect and unknown outcomes. Use at most 32 nonzero normalized [0,1] regions per group, only supplied sourceIds. Statement and studentAnswer <=8000 characters, referenceAnswer/explanation/evidence <=16000. Empty questions allowed if no question can be identified. Group regions in display-upright coordinates. Do not emit IDs.`;
 const GRADE_PROMPT =
   "For each question, infer its content grade independently from curriculum, wording and required knowledge. Include a grade integer 1–12 in each question; use null when no single grade is reasonably supported. Mixed grades are valid. Optional studentGrade is background only, never a default or constraint. Correct and unknown outcomes may omit explanation. Keep evidence concise, but include specific comparison evidence for both correct and incorrect outcomes; unknown may omit evidence.";
+type WorksheetEnv = { Variables: { reserveBytes: (bytes: number) => void } };
 export interface ImageAnalysisDeps {
   model: LanguageModel;
   key?: string;
   modelId?: string;
   enabledModels?: () => { id: string }[];
+  admission?: MiddlewareHandler<WorksheetEnv>;
+}
+
+export function worksheetAdmission(
+  maxConcurrent: number,
+): MiddlewareHandler<WorksheetEnv> {
+  let active = 0;
+  let inFlightBytes = 0;
+  return async (c, next) => {
+    const declared = Number(c.req.header("Content-Length"));
+    if (declared > WORKSHEET_REQUEST_MAX_BYTES)
+      throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
+    if (active >= maxConcurrent) {
+      c.header("Retry-After", "5");
+      return c.json(
+        errorBody("ANALYSIS_BUSY", "整卷分析繁忙，请稍后重试"),
+        429,
+      );
+    }
+    active++;
+    let reserved = 0;
+    const reserveBytes = (bytes: number) => {
+      if (!(bytes > reserved)) return;
+      const delta = bytes - reserved;
+      if (inFlightBytes + delta > WORKSHEET_REQUEST_MAX_BYTES) {
+        c.header("Retry-After", "5");
+        throw new AppError(429, "ANALYSIS_BUSY", "整卷分析繁忙，请稍后重试");
+      }
+      inFlightBytes += delta;
+      reserved = bytes;
+    };
+    try {
+      reserveBytes(declared);
+      c.set("reserveBytes", reserveBytes);
+      await next();
+    } finally {
+      inFlightBytes -= reserved;
+      active--;
+    }
+  };
+}
+
+async function readWorksheetBody(
+  request: Request,
+  reserveBytes: (bytes: number) => void,
+) {
+  const tooLarge = () => new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  let buffer = Buffer.alloc(0);
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const end = bytes + value.byteLength;
+      if (end > WORKSHEET_REQUEST_MAX_BYTES) throw tooLarge();
+      reserveBytes(end);
+      if (end > buffer.length) {
+        const capacity = Math.min(
+          WORKSHEET_REQUEST_MAX_BYTES,
+          Math.max(end, buffer.length * 2),
+        );
+        const grown = Buffer.allocUnsafe(capacity);
+        buffer.copy(grown, 0, 0, bytes);
+        buffer = grown;
+      }
+      buffer.set(value, bytes);
+      bytes = end;
+    }
+    return new TextDecoder().decode(buffer.subarray(0, bytes));
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
-  const routes = new Hono();
-  routes.post("/analyze-images", async (c) => {
+  const routes = new Hono<WorksheetEnv>();
+  routes.post("/analyze-images", async (c, next) => {
     const { key, modelId } = deps;
     if (
       !key ||
@@ -186,15 +265,32 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       )
     )
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
-    const raw = await c.req.text();
-    if (Buffer.byteLength(raw) > REQUEST_MAX_BYTES)
-      throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
+    return next();
+  });
+  routes.post("/analyze-images", deps.admission ?? worksheetAdmission(2));
+  routes.post("/analyze-images", async (c) => {
+    const { modelId } = deps;
+    const raw = await readWorksheetBody(c.req.raw, c.var.reserveBytes);
     let request: z.infer<typeof analysisRequestSchema>;
     try {
       request = analysisRequestSchema.parse(JSON.parse(raw));
     } catch {
       throw new AppError(400, "INVALID_ANALYSIS_REQUEST", "题目分析请求无效");
     }
+    const images = request.images.map(({ sourceId, regions, dataUrl }) => ({
+      sourceId,
+      regions,
+      ...worksheetImageDimensions(dataUrl),
+    }));
+    if (
+      images.reduce((sum, image) => sum + image.width * image.height, 0) >
+      WORKSHEET_MODEL_PIXELS
+    )
+      throw new AppError(
+        413,
+        "ANALYSIS_PIXEL_BUDGET_EXCEEDED",
+        "整卷图片总像素超限",
+      );
     const content: UserContent = [
       {
         type: "text",
@@ -213,11 +309,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
           studentGrade: request.grade,
           ...(request.revision ? { revision: request.revision } : {}),
           // Emenda may declare original dimensions for a resized, upright preview.
-          images: request.images.map(({ sourceId, regions, dataUrl }) => ({
-            sourceId,
-            regions,
-            ...worksheetImageDimensions(dataUrl),
-          })),
+          images,
         }),
       },
     ];
@@ -235,7 +327,9 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         messages: [{ role: "user", content }],
         abortSignal: c.req.raw.signal,
         maxRetries: 0,
-        providerOptions: callLabel("solve", modelId),
+        providerOptions: {
+          aiTutor: { ...callLabel("solve", modelId).aiTutor, worksheet: true },
+        },
       });
     } catch (error) {
       if (c.req.raw.signal.aborted)

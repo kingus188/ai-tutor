@@ -17,6 +17,8 @@ export function createModels(options: {
   log: CallLog;
   dailyCalls: number;
   maxOutputTokens: number;
+  worksheetModelId?: string;
+  worksheetMaxOutputTokens?: number;
   now?: () => number;
   // 测试用：替换真正的服务商模型
   provider?: (profile: ModelProfile) => ProviderModel;
@@ -27,6 +29,8 @@ export function createModels(options: {
     ((profile: ModelProfile) =>
       createChatModel({
         apiKey: profile.apiKey,
+        responseTimeoutMs:
+          profile.id === options.worksheetModelId ? 600_000 : undefined,
         baseURL: profile.baseURL,
         model: profile.model,
         ...(profile.requestOverrides
@@ -38,6 +42,7 @@ export function createModels(options: {
     db,
     dailyCalls: options.dailyCalls,
     maxOutputTokens: options.maxOutputTokens,
+    worksheetMaxOutputTokens: options.worksheetMaxOutputTokens,
     now,
   });
   const routed: RoutedModels = new Map(

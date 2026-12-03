@@ -163,6 +163,21 @@ test("output caps preserve lower limits, aborted calls consume nothing, and fail
   } finally { db.close(); }
 });
 
+test("a configured worksheet output budget only applies to tagged analysis calls", async () => {
+  const db = new DatabaseSync(":memory:");
+  const mock = mockModel();
+  const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({
+    db, dailyCalls: 3, maxOutputTokens: 4096, worksheetMaxOutputTokens: 24000,
+  }) });
+  try {
+    const providerOptions = { aiTutor: { operation: "solve", worksheet: true } };
+    await generateText({ model, prompt: "whole exam", providerOptions });
+    await generateText({ model, prompt: "short exam", providerOptions, maxOutputTokens: 128 });
+    await generateText({ model, prompt: "single problem", providerOptions: { aiTutor: { operation: "solve" } } });
+    assert.deepEqual(mock.doGenerateCalls.map(call => call.maxOutputTokens), [24000, 128, 4096]);
+  } finally { db.close(); }
+});
+
 test("SDK retries reserve another attempt and cannot pass an exhausted daily quota", async () => {
   for (const path of ["/problems/recognize", "/tutoring/chat"]) {
     const db = new DatabaseSync(":memory:");
