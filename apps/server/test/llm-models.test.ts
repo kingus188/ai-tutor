@@ -107,6 +107,30 @@ test("settings normalise removed and new models, validate saves and keep an audi
   assert.deepEqual(onlyA.candidates(), ["a"]);
 });
 
+test("an audit write failure rolls back the model settings", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const ids = ["a", "b"];
+    const settings = createModelSettings({ db, ids });
+    const actor = { id: "operator", name: "operator" };
+    const original = settings.save({ order: ids, disabled: [], fallbackAfterSeconds: 60 }, actor);
+    db.exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON llm_model_settings_audit
+      BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+
+    const change = { order: ["b", "a"], disabled: ["a"], fallbackAfterSeconds: 30 };
+    assert.throws(() => settings.save(change, actor), /audit unavailable/);
+    assert.deepEqual(settings.get(), original);
+    assert.deepEqual(createModelSettings({ db, ids }).get(), original);
+    assert.equal(settings.audit().length, 1);
+
+    db.exec("DROP TRIGGER reject_audit");
+    assert.deepEqual(settings.save(change, actor).order, change.order);
+    assert.equal(settings.audit().length, 2);
+  } finally {
+    db.close();
+  }
+});
+
 test("generate falls back on provider errors in priority order and logs each attempt", async () => {
   const f = fixture(["qwen", "doubao", "glm"], { qwen: () => ({ kind: "throw" }), doubao: () => ({ kind: "throw", status: 429 }), glm: () => ({ kind: "ok" }) });
   const result = await generateText({ model: f.models.model, prompt: "x", maxRetries: 0, providerOptions: callLabel("recognize") });

@@ -76,13 +76,20 @@ export function createModelSettings(options: {
       const time = now();
       const before = JSON.stringify(current);
       const after = JSON.stringify(next);
-      db.prepare(
-        `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,?,?,?)
-         ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-      ).run(after, time, actor.name);
-      db.prepare(
-        "INSERT INTO llm_model_settings_audit(at,actor_id,actor_name,before,after) VALUES (?,?,?,?,?)",
-      ).run(time, actor.id, actor.name, before, after);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(
+          `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+        ).run(after, time, actor.name);
+        db.prepare(
+          "INSERT INTO llm_model_settings_audit(at,actor_id,actor_name,before,after) VALUES (?,?,?,?,?)",
+        ).run(time, actor.id, actor.name, before, after);
+        db.exec("COMMIT");
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
       current = next;
       updatedAt = new Date(time).toISOString();
       updatedBy = actor.name;
