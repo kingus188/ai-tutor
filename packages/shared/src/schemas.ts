@@ -1,6 +1,6 @@
 // 请求校验规则，只给后端用。前端只引用这里推导出的类型，避免把 zod 打进前端包。
 import { z } from "zod";
-import { MESSAGE_MAX_CHARS } from "./constants";
+import { CHAT_IMAGE_MAX_CHARS, MESSAGE_MAX_CHARS } from "./constants";
 
 // 校验失败的提示会直接展示给学生，统一用中文
 z.config(z.locales.zhCN());
@@ -43,16 +43,25 @@ export const solveProblemRequestSchema = z.object({
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
 // 完整解答可能较长，历史中的老师回复使用更大的上限。
+export const chatImageSchema = z.string().max(CHAT_IMAGE_MAX_CHARS)
+  .regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/)
+  .refine(value => {
+    const start = value.indexOf(",") + 1;
+    let end = value.length;
+    while (end > start && value[end - 1] === "=") end--;
+    const chars = end - start;
+    return chars % 4 !== 1 && Math.floor(chars * 3 / 4) <= 10 * 1024 * 1024;
+  }, "聊天图片超过单张限制或编码无效");
 export const chatMessageSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("user"),
     content: z.string().max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`),
-    image: imageDataUrlSchema.optional(),
+    image: chatImageSchema.optional(),
   }),
   z.object({
     role: z.literal("assistant"),
     content: z.string().max(20_000, "老师回复太长了，请开启新对话"),
-    image: imageDataUrlSchema.optional(),
+    image: chatImageSchema.optional(),
   }),
 ]);
 export type ChatMessage = z.infer<typeof chatMessageSchema>;

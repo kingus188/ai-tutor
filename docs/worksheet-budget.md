@@ -1,5 +1,7 @@
 # 整卷分析的传输和图像预算
 
+This report records the pre-migration Emenda sender and its measured resolution baseline. The current provider and transport contract is documented in [the API reference](api.md).
+
 一次考试使用一个 `POST /api/v1/problems/analyze-images` 请求，试卷、答题卡和续页共用一次模型分析。接收上限为 **30 张、64 MiB 完整 UTF-8 JSON**。每张图的每边最多 8192 像素，面积最多 1600 万像素。单图识题、单图解题和聊天仍使用 8 MiB。只有整卷实验出现了超过 8 MiB 的有效输入。
 
 ## 分辨率选择与验收（2026-12-02 至 03）

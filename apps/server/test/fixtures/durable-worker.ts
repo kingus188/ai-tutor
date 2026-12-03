@@ -13,7 +13,7 @@ const phase = process.argv[2];
 const dbPath = process.env.DURABLE_TEST_DB;
 if (!dbPath) throw new Error("Missing durable worker test database");
 const shared = process.env.DURABLE_SHARED === '1', token = randomBytes(32).toString('hex');
-const image = 'data:image/png;base64,iVBORw0KGgo=', imageId = '52edcf6d-da31-46e0-b093-3056bde79c54', base = 'http://fixture.test/';
+const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==', imageId = '52edcf6d-da31-46e0-b093-3056bde79c54', base = 'http://fixture.test/';
 const headers = { "Content-Type": "application/json", "X-Agent-Owner": "durable-test-owner", ...(shared && { 'X-Ruoyu-Shared-Originals':'1', 'X-Ruoyu-Learning-Token': token }) };
 if (shared) globalThis.fetch = async (url, init) => {
   const body = JSON.parse(String(init?.body)); assert.equal(new Headers(init?.headers).get('X-Ruoyu-Learning-Token'), token);
@@ -52,7 +52,7 @@ if (phase === "crash") {
   const after = await (await app.request(`/api/v1/tutoring/conversations/${id}`, { headers })).json();
   const originals = shared ? new SharedOriginals(id, base, token, false, new AbortController().signal) : undefined;
   if (originals) {
-    assert.equal(db.prepare("SELECT count(*) AS n FROM agent_durable_commits WHERE writes LIKE '%iVBORw0KGgo=%'").get()!.n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM agent_durable_commits WHERE writes LIKE '%iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==%'").get()!.n, 0);
     await TutoringStorage.prepareReplay(db,id, originals);
   }
   const storage = new TutoringStorage(db, id, originals);

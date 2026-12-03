@@ -61,7 +61,7 @@ for (const shared of [false, true]) test(`a new process restores ${shared ? 'sha
   assert.equal(resumed.after.messages.at(-2)!.content, "中断的追问");
   assert.equal(resumed.after.messages.at(-1)!.content, "answer:resume");
   assert.equal(resumed.text, "answer:resume");
-  assert.match(JSON.stringify(resumed.prompt), /iVBORw0KGgo=/);
+  assert.ok(JSON.stringify(resumed.prompt).includes("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg=="));
   assert.equal(resumed.inputs, 3);
   assert.equal(resumed.pending, 0);
   assert.equal(resumed.interruptedInputs, 1);

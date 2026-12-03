@@ -213,7 +213,7 @@ test("a stopped execution cannot be resumed against a newer conversation revisio
 
 test("completed execution metadata does not duplicate a valid large image or answer in history", async (t) => {
   const f = fixture(t);
-  const image = "data:image/png;base64," + "A".repeat(5_000_000);
+  const image = "data:image/png;base64," + Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==","base64"), Buffer.alloc(3_750_000)]).toString("base64");
   const response = await f.request("/chat", "POST", {
     messages: [{ role: "user", content: "photo", image }],
   });
@@ -342,12 +342,9 @@ test("a near-limit image history remains readable after adding the final answer"
   };
   const request = { conversationId: initial.id, messages: [...previous, user] };
   user.image += "B".repeat(
-    REQUEST_MAX_BYTES - 20 - Buffer.byteLength(JSON.stringify(request)),
+    4 * Math.floor((REQUEST_MAX_BYTES - 20 - Buffer.byteLength(JSON.stringify(request))) / 4),
   );
-  assert.equal(
-    Buffer.byteLength(JSON.stringify(request)),
-    REQUEST_MAX_BYTES - 20,
-  );
+  assert.ok(Math.abs(REQUEST_MAX_BYTES - 20 - Buffer.byteLength(JSON.stringify(request))) < 4);
   const next = f.conversations.begin(owner, request);
   const id = f.conversations.executions.start(
     owner,

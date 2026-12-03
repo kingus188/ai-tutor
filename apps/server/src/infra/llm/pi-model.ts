@@ -26,6 +26,7 @@ import {
 } from "ai";
 import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../http/errors";
+import { prepareChatImages } from "./chat-images";
 import { callLabel } from "./call-log";
 
 export const MODEL_REF = { provider: "ai-tutor", modelId: "tutor" } as const;
@@ -308,19 +309,23 @@ function streamModel(
   async function run() {
     try {
       const messages = toMessages(context);
+      const detail = await prepareChatImages(messages, controller.signal);
+      const availableTools = detail
+        ? { ...tools, inspect_chat_photo: detail }
+        : tools;
       let calledThisStep = false;
       const result = streamText({
         model: respectBusyDelay(model),
         messages,
-        ...(tools
+        ...(availableTools
           ? {
-              tools,
+              tools: availableTools,
               stopWhen: stepCountIs(8),
             }
           : {}),
         prepareStep: ({ stepNumber }) => {
           calledThisStep = false;
-          return tools && stepNumber >= 7
+          return availableTools && stepNumber >= 7
             ? { toolChoice: "none" as const }
             : {};
         },

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -11,7 +12,7 @@ import { openAgentDatabase } from "../src/infra/db/agent.database";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 
 const PATH = "/api/v1/tutoring";
-const IMAGE = "data:image/png;base64,QUJD";
+const IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
 const USER = { role: "user", content: "原题", image: IMAGE } as const;
 const THINKING = "private-reasoning-must-not-persist";
 
@@ -195,7 +196,7 @@ test("a multi-photo title uses the whole first turn, without delaying or renamin
   assert.equal(titleModel.doGenerateCalls.length, 1);
   const prompt = JSON.stringify(titleModel.doGenerateCalls[0]!.prompt);
   assert.ok(prompt.includes(messages[1]!.content) && prompt.includes(answer));
-  assert.ok(!prompt.includes("QUJD") && !prompt.includes("换个话题"));
+  assert.ok(!prompt.includes("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==") && !prompt.includes("换个话题"));
 });
 
 test("unknown photo topics stay neutral; title failures preserve the saved question and answer", async t => {
@@ -248,7 +249,7 @@ test("shared originals survive database reopen, full-prefix resend and durable e
   function checkDisk(f: typeof session) {
     for (const table of ["agent_messages", "agent_executions", "agent_durable_commits"]) {
       const data = JSON.stringify(f.db.prepare(`SELECT * FROM ${table}`).all());
-      assert.ok(!data.includes("QUJD"), table); assert.ok(data.includes(imageId), table);
+      assert.ok(!data.includes("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg=="), table); assert.ok(data.includes(imageId), table);
       assert.ok(!data.includes(token), table);
     }
   }
@@ -274,18 +275,18 @@ test("shared originals survive database reopen, full-prefix resend and durable e
   const resumed = await session.post(`/executions/${execution}/resume`, {});
   assert.equal(await resumed.text(), "答案=2"); assert.equal(attaches, 1);
   const prompt = session.model.doStreamCalls.at(-1)!.prompt;
-  assert.ok(JSON.stringify(prompt).includes('"data":"QUJD"')); assert.ok(!JSON.stringify(prompt).includes(token));
+  assert.ok(JSON.stringify(prompt).includes('"data":"iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg=="')); assert.ok(!JSON.stringify(prompt).includes(token));
   assert.equal((await (await detail()).json()).messages.length, 4); checkDisk(session);
   const readOnly = { ...headers, "X-Ruoyu-Shared-Originals": "0" };
   const viewed = await (await session.app.request(`${PATH}/conversations/${id}`, { headers: readOnly })).json();
   assert.equal(viewed.messages[0].image, IMAGE);
-  const last = await session.app.request(`${PATH}/chat`, { method: 'POST', headers: readOnly, body: JSON.stringify({ conversationId: id, messages: [...viewed.messages, { role: 'user', content: '另一张', image: 'data:image/png;base64,REVG' }] }) });
+  const last = await session.app.request(`${PATH}/chat`, { method: 'POST', headers: readOnly, body: JSON.stringify({ conversationId: id, messages: [...viewed.messages, { role: 'user', content: '另一张', image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' }] }) });
   assert.equal(await last.text(), '答案=2'); assert.equal(attaches, 1); checkDisk(session);
-  assert.equal(session.repository.detail('student-a', id!).messages.at(-2)?.image, 'data:image/png;base64,REVG');
+  assert.equal(session.repository.detail('student-a', id!).messages.at(-2)?.image, 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC');
 });
 
 test("shared writes compare a legacy prefix by original bytes and never re-inline its equivalent spelling", async t => {
-  const f = fixture(t), raw = "data:image/png;base64,TQ==", alternate = "data:image/png;base64,TQ";
+  const f = fixture(t), raw = IMAGE, alternate = IMAGE.replace(/=+$/, "");
   const turn = f.repository.begin("student", { messages: [{ ...USER, image: raw }] }); turn.complete("old"); turn.release();
   const historical = await (await f.app.request(`${PATH}/conversations/${turn.id}?execution=true`, { headers: { 'X-Agent-Owner':'student' } })).json();
   assert.equal(Object.hasOwn(historical, 'execution'), false);
@@ -302,8 +303,8 @@ test("shared writes compare a legacy prefix by original bytes and never re-inlin
   assert.ok(request.includes(id)); assert.ok(!request.includes("data:image"));
 });
 
-test("attach failure never dispatches or falls back to inline storage; restored bytes count towards the history limit", async t => {
-  const f = fixture(t), imageId = 'af714c14-65a6-4845-a19d-16bdbb2d66f0', image = 'data:image/png;base64,'+'A'.repeat(4_300_000);
+test("attach failure never dispatches or falls back to inline storage; restored originals survive follow-ups above the former upload limit", async t => {
+  const f = fixture(t), imageId = 'af714c14-65a6-4845-a19d-16bdbb2d66f0', image =  'data:image/png;base64,'+Buffer.concat([Buffer.from(IMAGE.split(',')[1], 'base64'), Buffer.alloc(3_225_000)]).toString('base64');
   const app = createApp({ model: f.model, conversations: f.repository, learningUrl: 'http://fixture.test/' });
   const headers = { 'Content-Type': 'application/json', 'X-Agent-Owner': 'student', 'X-Ruoyu-Shared-Originals': '1', 'X-Ruoyu-Learning-Token': 'a'.repeat(64) };
   const post = (conversationId?: string) => app.request(`${PATH}/chat`, { method:'POST', headers, body: JSON.stringify({ conversationId, messages:[{ ...USER, image }] }) });
@@ -314,8 +315,8 @@ test("attach failure never dispatches or falls back to inline storage; restored 
   fail = false;
   const r = await post(); assert.equal(await r.text(), '答案=2'); const id = r.headers.get('X-Conversation-Id')!;
   fail = true; const denied = await post(id); assert.equal(denied.status,503); assert.equal(f.model.doStreamCalls.length,1);
-  fail = false; const large = await post(id); assert.equal(large.status,413); assert.equal((await large.json()).error.code,'PAYLOAD_TOO_LARGE');
-  assert.equal(f.model.doStreamCalls.length,1); assert.equal(f.repository.detail('student',id).messages.length,2);
+  fail = false; const large = await post(id); assert.equal(large.status,200); await large.text();
+  assert.equal(f.model.doStreamCalls.length,2); assert.equal(f.repository.detail('student',id).messages.length,4);
 });
 
 test("sessions save text/images, survive reopen and continue with only the new user message", async (t) => {
@@ -422,9 +423,53 @@ test("multi-image turns preserve every image through follow-ups, history and dur
   assert.equal(full.status, 409, "a stale history prefix is still rejected");
 });
 
+test("nine originals exceeding the former upload limit survive reopening and a text-only question about page one", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "nine-chat-photos-"));
+  const path = join(directory, "agent.sqlite");
+  let f = fixture(t, path);
+  t.after(() => { f.close(); rmSync(directory, {recursive:true, force:true}); });
+  function chunk(type: string, bytes: Buffer) {
+    const name = Buffer.from(type);
+    const length = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    checksum.writeUInt32BE(crc32(bytes, crc32(name)));
+    return Buffer.concat([length, name, bytes, checksum]);
+  }
+  // Deterministic RGB noise produces real, distinct, incompressible PNG pages.
+  const header = Buffer.from("00000258000002000802000000", "hex");
+  const images = Array.from({length:9}, (_, index) => {
+    const raw = Buffer.alloc(512 * 1801);
+    let state = index + 1;
+    for (let y=0; y<512; y++) for (let x=1; x<=1800; x++) {
+      state = (Math.imul(state,1664525) + 1013904223) >>> 0;
+      raw[y*1801+x] = state >>> 24;
+    }
+    const png = Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),chunk("IHDR",header),chunk("IDAT",deflateSync(raw)),chunk("IEND",Buffer.alloc(0))]);
+    return {...USER,content:"Page " + (index+1),image:"data:image/png;base64,"+png.toString("base64")};
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(images)) > 8*1024*1024);
+  const start = await f.chat(images,undefined,"owner-a",false,9);
+  assert.equal(start.status,200);
+  await start.text();
+  const id=start.headers.get("X-Conversation-Id")!;
+  f.close(); f=fixture(t,path);
+  const saved=await (await f.detail(id)).json();
+  assert.deepEqual(saved.messages.slice(0,9),images);
+  const follow=await f.chat([{role:"user",content:"Please explain the first picture again."}],id);
+  assert.equal(follow.status,200);
+  assert.equal(await follow.text(),"答案=2");
+  const prompt=JSON.stringify(f.model.doStreamCalls.at(-1)!.prompt);
+  let position=-1;
+  for (const original of images) {
+    const next=prompt.indexOf(original.image.split(",")[1]!,position+1);
+    assert.ok(next>position,"each original reaches the model in order");
+    position=next;
+  }
+});
+
 test("multi-image execution recovery returns the full pending batch without duplicating the last image", (t) => {
   const f = fixture(t);
-  const messages = [{ ...USER, content: "" }, { ...USER, content: "Both", image: "data:image/png;base64,REVG" }];
+  const messages = [{ ...USER, content: "" }, { ...USER, content: "Both", image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC" }];
   const request: TutoringChatRequest = { messages, turnSize: 2 };
   const turn = f.repository.begin("owner-a", request);
   const id = f.repository.executions.start("owner-a", turn.id, request, turn.revision);
@@ -542,7 +587,7 @@ test("accumulated images are bounded without silently dropping saved history", a
   const turn = f.repository.begin("owner-a", { messages: [{ role: "user", content: "one", image }] });
   turn.complete("answer"); turn.release();
   const before = f.repository.detail("owner-a", turn.id);
-  assert.throws(() => f.repository.begin("owner-a", { conversationId: turn.id, messages: [{ role: "user", content: "two", image }] }), /对话历史太大/);
+  assert.throws(() => f.repository.begin("owner-a", { messages: Array.from({length: 27}, () => ({ role: "user", content: "two", image })), turnSize: 1 }), /图片已满/);
   assert.deepEqual(f.repository.detail("owner-a", turn.id), before);
   assert.equal(f.model.doStreamCalls.length, 0);
 });

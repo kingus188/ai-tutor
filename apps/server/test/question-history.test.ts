@@ -75,7 +75,7 @@ for (const recovery of ["chat", "resume", "shared-resume"]) test(`real SDK ${rec
   t.mock.method(console, "error", () => {});
   let crops = 0;
   const shared = recovery === "shared-resume", imageId = randomUUID();
-  const crop = "data:image/jpeg;base64,/9j/2Q==", submitted = shared ? crop.replace(/=+$/, '') : image;
+  const crop = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAACAAMBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z", submitted = shared ? crop.replace(/=+$/, '') : image;
   const box = { x1: 0, y1: 0, x2: 1000, y2: 1000 };
   const server = createServer(async (request, response) => {
     let body = ""; for await (const chunk of request) body += chunk;

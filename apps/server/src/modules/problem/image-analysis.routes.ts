@@ -5,6 +5,13 @@ import { z } from "zod";
 import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
 import { AppError, errorBody } from "../../http/errors";
+import {
+  worksheetLines,
+  originalStreamMedia,
+  originalStreamLimit,
+  pageLineLimit,
+} from "./worksheet-originals";
+import { modelImage, pagePixelLimit } from "../../infra/llm/model-image";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
 import { callLabel } from "../../infra/llm/call-log";
 import {
@@ -177,7 +184,12 @@ export function worksheetAdmission(
   let inFlightBytes = 0;
   return async (c, next) => {
     const declared = Number(c.req.header("Content-Length"));
-    if (declared > WORKSHEET_REQUEST_MAX_BYTES)
+    const streamed = originalStreamMedia.test(
+      c.req.header("Content-Type") ?? "",
+    );
+    if (
+      declared > (streamed ? originalStreamLimit : WORKSHEET_REQUEST_MAX_BYTES)
+    )
       throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
     if (active >= maxConcurrent) {
       c.header("Retry-After", "5");
@@ -199,7 +211,7 @@ export function worksheetAdmission(
       reserved = bytes;
     };
     try {
-      reserveBytes(declared);
+      if (!streamed) reserveBytes(declared);
       c.set("reserveBytes", reserveBytes);
       await next();
     } finally {
@@ -245,6 +257,131 @@ async function readWorksheetBody(
     reader.releaseLock();
   }
 }
+type Worksheet = z.infer<typeof analysisRequestSchema>;
+type Page = Worksheet["images"][number];
+const manifestSchema = z
+  .object({
+    grade: z.number().int().min(1).max(12).nullish(),
+    revision: analysisRequestSchema.shape.revision.nullish(),
+    pages: z
+      .array(
+        z.object({
+          width: z.number().int().min(1).max(MAX_IMAGE_EDGE),
+          height: z.number().int().min(1).max(MAX_IMAGE_EDGE),
+        }),
+      )
+      .min(1)
+      .max(30),
+  })
+  .strict();
+
+async function prepareWorksheet(
+  request: Request,
+  reserve: (n: number) => void,
+): Promise<Worksheet> {
+  const invalid = () =>
+    new AppError(400, "INVALID_ANALYSIS_REQUEST", "题目分析请求无效");
+  let retained = 0;
+  const streamed = originalStreamMedia.test(
+    request.headers.get("Content-Type") ?? "",
+  );
+  const modelChars =
+    WORKSHEET_REQUEST_MAX_BYTES - (streamed ? pageLineLimit : 0);
+  async function prepare(page: Page, limit: number, pagesLeft: number) {
+    if (request.signal.aborted)
+      throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+    const mime = page.dataUrl.slice(5, page.dataUrl.indexOf(";"));
+    const raw = Buffer.from(
+      page.dataUrl.slice(page.dataUrl.indexOf(",") + 1),
+      "base64",
+    );
+    const byteShare = 3 * Math.floor((modelChars - retained) / (4 * pagesLeft));
+    const result = await modelImage(raw, mime, limit, undefined, byteShare);
+    if (streamed) {
+      const source = result.source,
+        swapped = source.orientation >= 5;
+      if (
+        page.width !== (swapped ? source.height : source.width) ||
+        page.height !== (swapped ? source.width : source.height)
+      )
+        throw invalid();
+    }
+    retained += result.data.length;
+    if (retained > WORKSHEET_REQUEST_MAX_BYTES)
+      throw new AppError(413, "MODEL_IMAGES_TOO_LARGE", "试卷分析图片过大");
+    reserve(retained);
+    return {
+      ...page,
+      width: result.width,
+      height: result.height,
+      dataUrl: "data:" + result.mime + ";base64," + result.data,
+    };
+  }
+  try {
+    if (!streamed) {
+      const input = analysisRequestSchema.parse(
+        JSON.parse(await readWorksheetBody(request, reserve)),
+      );
+      const areas = input.images.map((page) => {
+        const size = worksheetImageDimensions(page.dataUrl);
+        return size.width * size.height;
+      });
+      const limit = pagePixelLimit(
+        areas,
+        WORKSHEET_MODEL_PIXELS,
+        MAX_IMAGE_PIXELS,
+      );
+      for (const [i, page] of input.images.entries())
+        input.images[i] = await prepare(page, limit, input.images.length - i);
+      return input;
+    }
+    let manifest: z.infer<typeof manifestSchema> | undefined;
+    let limit = 0;
+    const pages: Page[] = [];
+    for await (const line of worksheetLines(request, (bytes) =>
+      reserve(retained + bytes),
+    )) {
+      if (!manifest) {
+        manifest = manifestSchema.parse(JSON.parse(line));
+        limit = pagePixelLimit(
+          manifest.pages.map((p) => p.width * p.height),
+          WORKSHEET_MODEL_PIXELS,
+          MAX_IMAGE_PIXELS,
+        );
+        continue;
+      }
+      const expected = manifest.pages[pages.length];
+      if (!expected) throw invalid();
+      const page = image.parse(JSON.parse(line));
+      const payloadLength = page.dataUrl.length - page.dataUrl.indexOf(",") - 1;
+      if (payloadLength > 20 * 1024 * 1024)
+        throw new AppError(413, "PAYLOAD_TOO_LARGE", "单页超过 15 MiB");
+      const actual = worksheetImageDimensions(page.dataUrl);
+      if (
+        page.width !== expected.width ||
+        page.height !== expected.height ||
+        !(
+          (actual.width === expected.width &&
+            actual.height === expected.height) ||
+          (actual.height === expected.width && actual.width === expected.height)
+        )
+      )
+        throw invalid();
+      pages.push(
+        await prepare(page, limit, manifest.pages.length - pages.length),
+      );
+    }
+    if (!manifest || pages.length !== manifest.pages.length) throw invalid();
+    return analysisRequestSchema.parse({
+      grade: manifest.grade ?? undefined,
+      revision: manifest.revision ?? undefined,
+      images: pages,
+    });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw invalid();
+  }
+}
 export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
   const routes = new Hono<WorksheetEnv>();
   routes.post("/analyze-images", async (c, next) => {
@@ -270,27 +407,15 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
   routes.post("/analyze-images", deps.admission ?? worksheetAdmission(2));
   routes.post("/analyze-images", async (c) => {
     const { modelId } = deps;
-    const raw = await readWorksheetBody(c.req.raw, c.var.reserveBytes);
-    let request: z.infer<typeof analysisRequestSchema>;
-    try {
-      request = analysisRequestSchema.parse(JSON.parse(raw));
-    } catch {
-      throw new AppError(400, "INVALID_ANALYSIS_REQUEST", "题目分析请求无效");
-    }
-    const images = request.images.map(({ sourceId, regions, dataUrl }) => ({
-      sourceId,
-      regions,
-      ...worksheetImageDimensions(dataUrl),
-    }));
-    if (
-      images.reduce((sum, image) => sum + image.width * image.height, 0) >
-      WORKSHEET_MODEL_PIXELS
-    )
-      throw new AppError(
-        413,
-        "ANALYSIS_PIXEL_BUDGET_EXCEEDED",
-        "整卷图片总像素超限",
-      );
+    const request = await prepareWorksheet(c.req.raw, c.var.reserveBytes);
+    const images = request.images.map(
+      ({ sourceId, width, height, regions }) => ({
+        sourceId,
+        width,
+        height,
+        regions,
+      }),
+    );
     const content: UserContent = [
       {
         type: "text",
@@ -308,7 +433,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         text: JSON.stringify({
           studentGrade: request.grade,
           ...(request.revision ? { revision: request.revision } : {}),
-          // Emenda may declare original dimensions for a resized, upright preview.
+          // Normalized regions refer to the upright model image.
           images,
         }),
       },

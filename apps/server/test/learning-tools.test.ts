@@ -16,7 +16,7 @@ const token = "a".repeat(64);
 const source = { id, subject: 2, subjectName: "数学", createdAt: "2026-11-03T00:00:00Z", imageCount: 1, reference: `mistake:${id}` };
 const listing = { today: "2026-11-03", timezone: "Asia/Shanghai", fromDate: "2026-10-28", toDate: "2026-11-03", items: [source], nextPage: null };
 const detail = { source, analysis: "Existing analysis", questionText: null, images: [{ index: 0, boundingBox: null }], note: "Read source image" };
-const image = { source, index: 0, boundingBox: null, originalWidth: 10, originalHeight: 10, mediaType: "image/jpeg", data: "/9j/2Q==" };
+const image = { source, index: 0, boundingBox: null, mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==" };
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 async function execute(tools: ReturnType<typeof learningTools>, name: string, input: unknown, signal?: AbortSignal) {
   return tools[name]!.execute!(input as never, { toolCallId: "fixture", messages: [], abortSignal: signal, context: undefined });
@@ -51,6 +51,14 @@ test("mistake detail keeps supported fields from older portals and strips retire
   assert.deepEqual(await execute(tools, "read_mistake", { id }), retained);
 });
 
+test("an original with rotated EXIF carries its question box into upright model coordinates", async () => {
+  const rotated={...image,mediaType:"image/jpeg",data:"/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAUACgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD3+iiigAooooAKKKKACiiigAooooAKKKKAP//Z",boundingBox:{x1:2,y1:3,x2:20,y2:12}};
+  const tools=learningTools("http://fixture.test/",token,async()=>reply(rotated));
+  const value=await execute(tools,"read_mistake_image",{id,index:0}) as typeof rotated & {originalWidth:number,originalHeight:number};
+  assert.deepEqual([value.originalWidth,value.originalHeight],[20,40]);
+  assert.deepEqual(value.boundingBox,{x1:8,y1:2,x2:17,y2:20});
+});
+
 test("pagination and actual empty windows remain distinguishable", async () => {
   const tools = learningTools("http://fixture.test/", token, async () => reply({ ...listing, items: [], nextPage: 2 }));
   assert.deepEqual(await execute(tools, "find_mistakes", {}), { ...listing, items: [], nextPage: 2 });
@@ -62,6 +70,7 @@ test("image results become multimodal tool content and enforce per-turn reading 
   const output = await execute(tools, "read_mistake_image", { id, index: 0 });
   const modelOutput = await tools.read_mistake_image!.toModelOutput!({ toolCallId: "image", input: { id, index: 0 }, output });
   assert.equal(modelOutput.type, "content");
+  assert.ok(JSON.stringify(modelOutput).includes(image.data));
   assert.ok(JSON.stringify(modelOutput).includes('"type":"file"'));
   await execute(tools, "read_mistake_image", { id, index: 0 });
   await assert.rejects(execute(tools, "read_mistake_image", { id, index: 0 }), /Two source images/);

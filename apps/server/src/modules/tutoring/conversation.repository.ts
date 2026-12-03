@@ -2,7 +2,7 @@ import { provisionalTitle } from "./conversation-title";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  REQUEST_MAX_BYTES,
+  CHAT_HISTORY_IMAGE_CHARS,
   type ChatMessage,
   type ConversationDetail,
   type ConversationSummary,
@@ -274,14 +274,15 @@ export class ConversationRepository {
         "INVALID_REQUEST",
         "对话历史超出限制，请开启新对话",
       );
-    if (
-      Buffer.byteLength(JSON.stringify({ ...request, messages }), "utf8") >
-      REQUEST_MAX_BYTES
-    )
+    const imageChars = messages.reduce(
+      (size, message) => size + (message.image?.length ?? 0),
+      0,
+    );
+    if (imageChars > CHAT_HISTORY_IMAGE_CHARS)
       throw new AppError(
         413,
-        "PAYLOAD_TOO_LARGE",
-        "对话历史太大，请开启新对话",
+        "HISTORY_IMAGES_FULL",
+        "本题图片已满，请开始新题上传更多图片",
       );
     const storage = new TutoringStorage(this.db, id, originals);
     this.active.add(id);

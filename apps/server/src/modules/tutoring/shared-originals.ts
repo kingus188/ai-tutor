@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { z } from "zod";
-import { imageDataUrlSchema } from "@ai-tutor/shared/schemas";
+import { CHAT_IMAGE_MAX_CHARS } from "@ai-tutor/shared";
+import { chatImageSchema } from "@ai-tutor/shared/schemas";
 import { AppError } from "../../http/errors";
 import { learningBaseUrl, LEARNING_TOKEN_HEADER } from "./learning-tools";
 import { readCallbackJson } from "./learning-response";
@@ -91,7 +92,7 @@ export class SharedOriginals {
       );
       return await readCallbackJson(
         response,
-        action === "read" ? 6_001_024 : 1024,
+        action === "read" ? CHAT_IMAGE_MAX_CHARS + 1024 : 1024,
       );
     } catch {
       throw unavailable();
@@ -137,7 +138,7 @@ export class SharedOriginals {
       );
     const result = z
       .object({
-        image: imageDataUrlSchema.regex(
+        image: chatImageSchema.regex(
           /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/,
         ),
       })

@@ -1,5 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
+import { modelImage } from "../../infra/llm/model-image";
+import { chatPhotoPixels, chatPhotoBytes } from "../../infra/llm/chat-images";
 import { readCallbackJson } from "./learning-response";
 
 export const LEARNING_TOKEN_HEADER = "X-Ruoyu-Learning-Token";
@@ -50,12 +52,12 @@ const mistakeImageSchema = z.object({
   source,
   index: z.number().int().min(0),
   boundingBox: box,
-  originalWidth: z.number().int().positive(),
-  originalHeight: z.number().int().positive(),
-  mediaType: z.literal("image/jpeg"),
+  originalWidth: z.number().int().positive().optional(),
+  originalHeight: z.number().int().positive().optional(),
+  mediaType: z.enum(["image/jpeg", "image/png", "image/webp"]),
   data: z
     .string()
-    .max(2_000_000)
+    .max(20 * 1024 * 1024)
     .regex(/^[A-Za-z0-9+/]+={0,2}$/),
 });
 
@@ -85,6 +87,7 @@ export function learningTools(
     path: string,
     schema: z.ZodType<T>,
     signal?: AbortSignal,
+    maxBytes = 2_100_000,
   ): Promise<T> => {
     if (++calls > 12)
       throw new Error(
@@ -103,7 +106,7 @@ export function learningTools(
           ...(signal ? [signal] : []),
         ]),
       });
-      const value = schema.parse(await readCallbackJson(response, 2_100_000));
+      const value = schema.parse(await readCallbackJson(response, maxBytes));
       signal?.throwIfAborted();
       return value;
     } catch {
@@ -155,7 +158,7 @@ export function learningTools(
     }),
     read_mistake_image: tool({
       description:
-        "Read one source image of the selected mistake for visual question recognition. Use its original pixel boundingBox to locate this question. Image is resized to 2048 pixels maximum, so use proportions if needed. At most two images per turn. Do not invent unreadable text or treat other questions on the sheet as selected mistakes.",
+        "Read one source image of the selected mistake for visual question recognition. Use its original pixel boundingBox to locate this question. The bounding box and original dimensions are upright; use their proportions on the prepared image. At most two images per turn. Do not invent unreadable text or treat other questions on the sheet as selected mistakes.",
       inputSchema: z
         .object({ id, index: z.number().int().min(0).max(99) })
         .strict(),
@@ -168,10 +171,38 @@ export function learningTools(
           `mistakes/${itemId}/images/${index}`,
           mistakeImageSchema,
           abortSignal,
+          20 * 1024 * 1024 + 8192,
         );
         if (result.source.id !== itemId.toLowerCase() || result.index !== index)
           throw new Error("Mistake image does not match the selected record.");
-        return result;
+        const prepared = await modelImage(
+          Buffer.from(result.data, "base64"),
+          result.mediaType,
+          chatPhotoPixels,
+          undefined,
+          chatPhotoBytes,
+        );
+        const w = result.originalWidth ?? prepared.source.width,
+          h = result.originalHeight ?? prepared.source.height;
+        const orientation = prepared.source.orientation;
+        const swap = orientation >= 5;
+        let boundingBox = result.boundingBox;
+        if (boundingBox) {
+          let { x1, y1, x2, y2 } = boundingBox;
+          if ([2, 3, 7, 8].includes(orientation)) [x1, x2] = [w - x2, w - x1];
+          if ([3, 4, 6, 7].includes(orientation)) [y1, y2] = [h - y2, h - y1];
+          boundingBox = swap
+            ? { x1: y1, y1: x1, x2: y2, y2: x2 }
+            : { x1, y1, x2, y2 };
+        }
+        return {
+          ...result,
+          originalWidth: swap ? h : w,
+          originalHeight: swap ? w : h,
+          boundingBox,
+          mediaType: prepared.mime,
+          data: prepared.data,
+        };
       },
       toModelOutput: ({ output }) => {
         const { data, ...metadata } = output;

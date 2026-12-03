@@ -96,7 +96,7 @@ test("registers one keyless ai-tutor/tutor model and preserves transcript images
     stopReason: "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   };
   const context: Context = { systemPrompt: "教学系统提示", messages: [
-    { role: "user", timestamp: 2, content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }, { type: "text", text: "原题" }] },
+    { role: "user", timestamp: 2, content: [{ type: "image", data: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==", mimeType: "image/png" }, { type: "text", text: "原题" }] },
     history, { role: "system", timestamp: 4, content: "使用简洁答案" }, ...CONTEXT.messages,
   ] };
   const { message } = await collect(models, context);
@@ -105,7 +105,7 @@ test("registers one keyless ai-tutor/tutor model and preserves transcript images
   assert.deepEqual(call.providerOptions, callLabel("chat", "vision-model"));
   assert.deepEqual(JSON.parse(JSON.stringify(call.prompt)), [
     { role: "system", content: "教学系统提示" },
-    { role: "user", content: [{ type: "file", mediaType: "image/png", data: { type: "data", data: "aGVsbG8=" } }, { type: "text", text: "原题" }] },
+    { role: "user", content: [{ type: "file", mediaType: "image/png", data: { type: "data", data: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==" } }, { type: "text", text: "原题" }] },
     { role: "assistant", content: [{ type: "text", text: "上轮答案" }] },
     { role: "system", content: "使用简洁答案" },
     { role: "user", content: [{ type: "text", text: "继续" }] },
