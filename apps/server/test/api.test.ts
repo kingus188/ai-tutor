@@ -5,7 +5,7 @@ import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp, JSON_HEADERS } from "./test-app";
 
-const IMAGE = "data:image/png;base64,iVBORw0KGgo=";
+const IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
 const SOLVED = `<subject>数学</subject>
 <question>解方程 $\\frac{x}{2}+3=7$</question>
 <answer>x=8</answer>

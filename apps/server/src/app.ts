@@ -1,7 +1,12 @@
-import { API_PREFIX, REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import {
+  API_PREFIX,
+  CHAT_REQUEST_MAX_BYTES,
+  REQUEST_MAX_BYTES,
+} from "@ai-tutor/shared";
 import type { TutoringModelsResponse } from "@ai-tutor/shared";
 import type { LanguageModel } from "ai";
 import type { BlockList } from "node:net";
+import { originalStreamMedia } from "./modules/problem/worksheet-originals";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
@@ -63,6 +68,11 @@ export function createApp(deps: AppDeps): Hono {
     onError: (c) =>
       c.json(errorBody("PAYLOAD_TOO_LARGE", "请求体超过大小限制"), 413),
   });
+  const limitChat = bodyLimit({
+    maxSize: CHAT_REQUEST_MAX_BYTES,
+    onError: (c) =>
+      c.json(errorBody("PAYLOAD_TOO_LARGE", "本次上传超过大小限制"), 413),
+  });
   app.use(`${API_PREFIX}/*`, (c, next) => {
     // The worksheet handler counts bytes as it reads its larger, authenticated upload.
     if (
@@ -70,11 +80,18 @@ export function createApp(deps: AppDeps): Hono {
       c.req.path === `${API_PREFIX}/problems/analyze-images`
     )
       return next();
+    if (c.req.method === "POST" && c.req.path === API_PREFIX + "/tutoring/chat")
+      return limitChat(c, next);
     return limitBody(c, next);
   });
   app.use(`${API_PREFIX}/*`, async (c, next) => {
     if (
       (c.req.method === "POST" || c.req.method === "PUT") &&
+      !(
+        c.req.method === "POST" &&
+        c.req.path === API_PREFIX + "/problems/analyze-images" &&
+        originalStreamMedia.test(c.req.header("Content-Type") ?? "")
+      ) &&
       !/^application\/json(?:\s*;|$)/i.test(c.req.header("Content-Type") ?? "")
     )
       throw new AppError(415, "JSON_REQUIRED", "请发送JSON请求");

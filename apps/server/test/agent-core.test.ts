@@ -83,6 +83,6 @@ test("stateless chat rejects saved conversation ids, invalid media and oversized
     assert.equal(response.status, 400);
   }
   assert.equal((await app.request("/api/v1/tutoring/chat", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body) })).status, 415);
-  assert.equal((await app.request("/api/v1/tutoring/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, ignored: "x".repeat(8 * 1024 * 1024) }) })).status, 413);
+  assert.equal((await app.request("/api/v1/tutoring/chat", { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(128 * 1024 * 1024 + 1) }, body: JSON.stringify(body) })).status, 413);
   assert.equal(model.doGenerateCalls.length + model.doStreamCalls.length, 0);
 });

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { defineConfig } from "tsup";
 
 export default defineConfig({
@@ -11,6 +12,20 @@ export default defineConfig({
   splitting: false,
   // 所有依赖都打进 dist/index.js，部署时只需要 Node，不需要 node_modules
   noExternal: [/.*/],
+  // The standalone Node package and both Docker architectures use the same portable codec.
+  esbuildPlugins: [{
+    name: "embed-image-codec",
+    setup(build) {
+      build.onLoad({ filter: /[\\/]magick-binary\.ts$/ }, () => ({
+        contents: 'import wasm from "@imagemagick/magick-wasm/magick.wasm"; export const loadMagickWasm = async () => wasm;',
+        resolveDir: process.cwd(),
+      }));
+      build.onResolve({ filter: /magick-wasm\/magick\.wasm$/ }, () => ({
+        path: createRequire(import.meta.url).resolve("@imagemagick/magick-wasm/magick.wasm"),
+      }));
+    },
+  }],
+  loader: { ".wasm": "binary" },
   esbuildOptions(options) {
     options.legalComments = "inline";
   },

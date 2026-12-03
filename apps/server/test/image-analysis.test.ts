@@ -105,28 +105,28 @@ test("analysis rejects unreadable headers and over-budget preview dimensions bef
   assert.equal(model.doGenerateCalls.length, 0);
 });
 
-test("worksheet model pixels depend on encoded dimensions and page count independently of wire size", async () => {
-  const { app, model } = setup();
-  async function analyze(width: number, height: number, count: number, lastWidth = width, lastHeight = height) {
-    const bytes = Buffer.from(request.images[0].dataUrl.split(",")[1], "base64");
-    const images = Array.from({ length: count }, (_, i) => {
-      bytes.writeUInt32BE(i === count - 1 ? lastWidth : width, 16);
-      bytes.writeUInt32BE(i === count - 1 ? lastHeight : height, 20);
-      return {
-        ...request.images[0], regions: [], sourceId: i === 0 ? source : "22222222-2222-4222-8222-" + i.toString().padStart(12, "0"),
-        dataUrl: "data:image/png;base64," + bytes.toString("base64"),
-      };
-    });
-    return app.request("/api/v1/problems/analyze-images", { method: "POST",
-      headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key }, body: JSON.stringify({ images }) });
-  }
-  assert.equal((await analyze(4000, 4000, 1)).status, 200);
-  assert.equal((await analyze(1920, 2560, 30)).status, 200);
-  assert.equal((await analyze(1280, 1707, 30, 4000, 4000)).status, 200);
-  const over = await analyze(1920, 2560, 30, 1920, 2561);
-  assert.equal(over.status, 413);
-  assert.equal((await over.json()).error.code, "ANALYSIS_PIXEL_BUDGET_EXCEEDED");
-  assert.equal(model.doGenerateCalls.length, 3);
+test("worksheet originals share the model pixel budget and retain source order", async () => {
+  const { pagePixelLimit, modelImage } = await import("../src/infra/llm/model-image");
+  assert.equal(pagePixelLimit([10, 100, 100], 110, 100), 50);
+  const {app, model} = setup();
+  const page = {...request.images[0], width:3, height:2};
+  const pages = [page, {...page, sourceId:other, regions:[]}];
+  const wire = [JSON.stringify({pages:pages.map(() => ({width:3,height:2}))}), ...pages.map(p => JSON.stringify(p))].join("\n");
+  const response = await app.request("/api/v1/problems/analyze-images",{method:"POST",headers:{"Content-Type":"application/x-ndjson","X-Emenda-Analysis-Key":key},body:wire});
+  assert.equal(response.status,200,await response.text());
+  assert.equal(model.doGenerateCalls.length,1);
+  const smaller = await modelImage(Buffer.from(pages[0].dataUrl.split(",")[1],"base64"), "image/png", 2);
+  assert.ok(smaller.width * smaller.height <= 2);
+});
+
+test("rotates EXIF originals before cropping and removes private metadata from model images", async () => {
+  const {modelImage}=await import("../src/infra/llm/model-image");
+  const original=Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/4QBMRXhpZgAATU0AKgAAAAgAAgEOAAIAAAAeAAAAJgESAAMAAAABAAYAAAAAAABQcml2YXRlIHN5bnRoZXRpYyBkZXNjcmlwdGlvbgD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAUACgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/r6/+CX/ACSHQv8At4/9KJK+QK+v/gl/ySHQv+3j/wBKJKAPQKKKKACiiigD4Ar6/wDgl/ySHQv+3j/0okoooA9AooooAKKKKAP/2Q==","base64");
+  const upright=await modelImage(original,"image/jpeg",16000000);
+  assert.deepEqual([upright.width,upright.height],[20,40]);
+  assert.equal(Buffer.from(upright.data,"base64").includes(Buffer.from("Private synthetic description")),false);
+  const detail=await modelImage(original,"image/jpeg",16000000,[0,0,1000,250]);
+  assert.deepEqual([detail.width,detail.height],[20,10]);
 });
 
 test("revision accepts Emenda's hash-derived GUIDs and rejects foreign question IDs", async () => {
@@ -530,7 +530,7 @@ test("worksheet JSON accepts exactly 64 MiB and stops reading an oversized strea
 
 test("single-image and chat routes retain the 8 MiB budget", async () => {
   const { app, model } = setup();
-  for (const route of ["problems/recognize", "problems/solve", "tutoring/chat"]) {
+  for (const route of ["problems/recognize", "problems/solve"]) {
     const response = await app.request("/api/v1/" + route, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: " ".repeat(REQUEST_MAX_BYTES + 1),

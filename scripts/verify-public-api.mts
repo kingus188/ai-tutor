@@ -116,7 +116,7 @@ try {
     }
     text += decoder.decode();
     assert.equal(text.trim().split("\n").map((line) => JSON.parse(line).text).join(""), "答案：x=2😀，两边减1。");
-    const saved = await post("tutoring/chat", { messages: [{ role: "user", content: "saved-question", image: "data:image/png;base64,QUJD" }] }, compatBase, "saved-owner");
+    const saved = await post("tutoring/chat", { messages: [{ role: "user", content: "saved-question", image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==" }] }, compatBase, "saved-owner");
     assert.equal(saved.status, 200);
     const conversationId = saved.headers.get("X-Conversation-Id");
     assert.ok(conversationId);
@@ -141,7 +141,7 @@ try {
     const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
-    assert.equal(restored.messages[0].image, "data:image/png;base64,QUJD");
+    assert.equal(restored.messages[0].image, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==");
     const db = new DatabaseSync(database);
     try {
       const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => String(row.name));
