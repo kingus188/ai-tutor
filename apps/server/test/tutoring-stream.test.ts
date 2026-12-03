@@ -349,6 +349,7 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
       assert.equal(duplicate.status, 409); assert.equal((await duplicate.json()).error.code, "EXECUTION_ID_IN_USE");
       assert.equal((await get(execution + "/events", "GET", "other")).status, 404);
       const feed = phase === "during answer" ? await get(execution + "/events") : undefined;
+      if (feed) assert.equal(feed.headers.get("Cache-Control"), "no-store, no-transform");
       const viewer = feed?.body?.getReader();
       if (viewer) assert.match(new TextDecoder().decode((await bounded(viewer.read())).value), /event: snapshot[\s\S]*第一步/);
       let expected = "completed";

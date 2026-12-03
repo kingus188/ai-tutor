@@ -330,8 +330,7 @@ export function tutoringRoutes(
     let state = executions.snapshot(scope, id);
     c.header("X-Conversation-Id", state.conversationId);
     c.header("X-Execution-Id", id);
-    c.header("Cache-Control", "no-store, no-transform");
-    return streamSSE(c, async (out) => {
+    const response = streamSSE(c, async (out) => {
       const viewer = new AbortController();
       out.onAbort(() => viewer.abort());
       const signal = AbortSignal.any([viewer.signal, c.req.raw.signal]);
@@ -377,6 +376,8 @@ export function tutoringRoutes(
         state = executions.snapshot(scope, id);
       }
     });
+    response.headers.set("Cache-Control", "no-store, no-transform");
+    return response;
   });
   router.get("/executions/:id", async (c) => {
     const execution = repository().executions.detail(
