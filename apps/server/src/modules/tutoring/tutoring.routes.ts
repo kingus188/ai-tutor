@@ -6,6 +6,8 @@ import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { z } from "zod";
 import type { LanguageModel } from "ai";
 import { firstQuestion, generateConversationTitle } from "./conversation-title";
+import { streamSSE } from "hono/streaming";
+import { setTimeout as delay } from "node:timers/promises";
 import { Hono, type Context } from "hono";
 import { AppError, parseJsonBody } from "../../http/errors";
 import { acceptsEventStream, streamTutoringResponse } from "./chat-response";
@@ -284,6 +286,7 @@ export function tutoringRoutes(
             );
           }),
         execution: operation,
+        onRetry: () => executions.markRetry(executionId),
         progress: (answer) => executions.progress(scope, executionId, answer),
         failed: (code) => executions.fail(scope, executionId, code),
         complete: (answer) => {
@@ -319,6 +322,63 @@ export function tutoringRoutes(
       },
     );
   };
+  // A viewer reads only the answer checkpoint. No question images, model calls or tool leases.
+  router.get("/executions/:id/events", (c) => {
+    const scope = owner(c, true),
+      id = c.req.param("id"),
+      executions = repository().executions;
+    let state = executions.snapshot(scope, id);
+    c.header("X-Conversation-Id", state.conversationId);
+    c.header("X-Execution-Id", id);
+    const response = streamSSE(c, async (out) => {
+      const viewer = new AbortController();
+      out.onAbort(() => viewer.abort());
+      const signal = AbortSignal.any([viewer.signal, c.req.raw.signal]);
+      let previous: string | undefined;
+      let retrying = false,
+        heartbeat = Date.now();
+      while (!signal.aborted) {
+        if (previous === undefined || !state.answer.startsWith(previous))
+          await out.writeSSE({
+            event: "snapshot",
+            data: JSON.stringify({ text: state.answer }),
+          });
+        else if (state.answer.length > previous.length)
+          await out.writeSSE({
+            event: "text",
+            data: JSON.stringify({ text: state.answer.slice(previous.length) }),
+          });
+        previous = state.answer;
+        if (state.status !== "running") {
+          await out.writeSSE({
+            event: "terminal",
+            data: JSON.stringify({
+              status: state.status,
+              errorCode: state.errorCode,
+            }),
+          });
+          return;
+        }
+        if (state.retrying !== retrying || Date.now() - heartbeat >= 10000) {
+          retrying = state.retrying;
+          heartbeat = Date.now();
+          await out.writeSSE({
+            event: "status",
+            data: JSON.stringify({ retrying }),
+          });
+        }
+        try {
+          await delay(750, undefined, { signal });
+        } catch (error) {
+          if (signal.aborted) return;
+          throw error;
+        }
+        state = executions.snapshot(scope, id);
+      }
+    });
+    response.headers.set("Cache-Control", "no-store, no-transform");
+    return response;
+  });
   router.get("/executions/:id", async (c) => {
     const execution = repository().executions.detail(
       owner(c, true),

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { createApp } from "../src/app";
@@ -13,6 +14,27 @@ const PATH = "/api/v1/tutoring";
 const IMAGE = "data:image/png;base64,QUJD";
 const USER = { role: "user", content: "原题", image: IMAGE } as const;
 const THINKING = "private-reasoning-must-not-persist";
+
+test("three busy attempts preserve the original image, owner and execution for a successful retry", async t => {
+  const f = fixture(t);
+  f.mode("busy");
+  const failed = await f.chat();
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).error.code, "UPSTREAM_BUSY");
+  const id = failed.headers.get("X-Execution-Id")!;
+  assert.equal(f.repository.executions.detail("owner-a", id).errorCode, "UPSTREAM_BUSY");
+  assert.equal(f.model.doStreamCalls.length, 3);
+  f.mode("ok");
+  const resumed = await f.app.request(PATH + "/executions/" + id + "/resume", {
+    method: "POST", headers: { "X-Agent-Owner": "owner-a", "Content-Type": "application/json" }, body: "{}"
+  });
+  assert.equal(await resumed.text(), "答案=2");
+  assert.equal(resumed.headers.get("X-Execution-Id"), id);
+  assert.equal(f.model.doStreamCalls.length, 4);
+  const history = await (await f.detail(resumed.headers.get("X-Conversation-Id")!)).json();
+  assert.deepEqual(history.messages.map((item: {content: string}) => item.content), [USER.content, "答案=2"]);
+  assert.equal(history.messages[0].image, IMAGE);
+});
 
 test("clear soft-deletes only the owner history and blocks reads, continuation and execution replay", async (t) => {
   const f = fixture(t);
@@ -108,8 +130,10 @@ const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cache
 function fixture(t: TestContext, path = ":memory:", answer = "答案=2") {
   const db = openAgentDatabase(path);
   const repository = new ConversationRepository(db);
-  let mode: "ok" | "fail" | "empty" | "wait" = "ok";
+  let mode: "ok" | "fail" | "empty" | "wait" | "busy" = "ok";
   const model = new MockLanguageModelV4({ doStream: async ({ abortSignal }) => {
+    if (mode === "busy") throw new APICallError({ message: "overloaded", statusCode: 503,
+      responseHeaders: { "retry-after": "0" }, url: "https://model.invalid", requestBodyValues: {} });
     if (mode === "fail") throw new Error("synthetic provider failure");
     const current = mode;
     return { stream: new ReadableStream({ start(controller) {

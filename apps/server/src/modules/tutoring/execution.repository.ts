@@ -30,7 +30,12 @@ export function assertAnswerSize(answer: string) {
 export class ExecutionRepository {
   private readonly active = new Map<
     string,
-    { abort: () => void; done: Promise<void>; release: () => void }
+    {
+      retrying?: boolean;
+      abort: () => void;
+      done: Promise<void>;
+      release: () => void;
+    }
   >();
   private closing = false;
 
@@ -175,6 +180,36 @@ export class ExecutionRepository {
       });
       this.active.set(id, { abort, done, release });
     }
+  }
+
+  markRetry(id: string) {
+    const active = this.active.get(id);
+    if (active) active.retrying = true;
+  }
+
+  snapshot(owner: string, id: string) {
+    const row = this.db
+      .prepare(
+        "SELECT e.conversation_id, e.status, e.answer, e.error_code FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE e.id=? AND e.owner_id=? AND c.deleted_at IS NULL",
+      )
+      .get(id, owner) as
+      | Pick<
+          ExecutionRow,
+          "conversation_id" | "status" | "answer" | "error_code"
+        >
+      | undefined;
+    if (!row) throw new AppError(404, "EXECUTION_NOT_FOUND", "执行不存在");
+    return {
+      conversationId: row.conversation_id,
+      executionId: id,
+      status: row.status,
+      answer: row.answer,
+      errorCode: row.error_code,
+      retrying:
+        row.status === "running" &&
+        !row.answer &&
+        this.active.get(id)?.retrying === true,
+    };
   }
 
   progress(owner: string, id: string, answer: string) {

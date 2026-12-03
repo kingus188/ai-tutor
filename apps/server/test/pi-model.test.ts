@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Context, type Models } from "@earendil-works/pi-ai";
+import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { ModelProfile } from "../src/config";
 import { AppError } from "../src/http/errors";
@@ -65,6 +66,22 @@ function controlledModel() {
   } });
   return { model, started, aborted, text(value: string) { controller.enqueue(text(value)); }, fail(error: Error) { controller.error(error); } };
 }
+
+test("a long Retry-After remains cancellable without hitting the provider early", {timeout: 8000}, async () => {
+  const provider = new MockLanguageModelV4({doStream: async () => {
+    throw new APICallError({message:"overloaded",statusCode:503,responseHeaders:{"retry-after":"120"},url:"https://model.invalid",requestBodyValues:{}});
+  }});
+  const retry = deferred();
+  const models = createTutoringModels(provider, undefined, undefined, () => retry.resolve());
+  const controller = new AbortController();
+  const stream = models.streamSimple(modelRef(models), CONTEXT, {signal: controller.signal, maxRetries:2});
+  await retry.promise;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(provider.doStreamCalls.length, 1);
+  controller.abort();
+  assert.equal((await bounded(stream.result())).stopReason, "aborted");
+  assert.equal(provider.doStreamCalls.length, 1);
+});
 
 test("registers one keyless ai-tutor/tutor model and preserves transcript images, systems and final assistant text", async () => {
   const provider = mockModel();
