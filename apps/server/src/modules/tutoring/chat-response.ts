@@ -75,12 +75,29 @@ export async function streamTutoringResponse(
     onRetry?: () => void;
     failed?: (code: string) => void;
     execution?: AbortController;
+    /** Bound a stateless turn that has no execution deadline of its own. */
+    deadlineMs?: number;
     streamEventFlushMs?: number;
     selectMemories?: (signal: AbortSignal) => Promise<TutorMemory[]>;
     learnMemories?: (signal: AbortSignal) => Promise<MemoryStatus>;
   } = {},
 ): Promise<Response> {
   const operation = options.execution ?? new AbortController();
+  const deadline =
+    options.deadlineMs === undefined
+      ? undefined
+      : setTimeout(
+          () =>
+            operation.abort(
+              new AppError(504, "EXECUTION_TIMEOUT", "回答生成超时"),
+            ),
+          options.deadlineMs,
+        );
+  deadline?.unref();
+  const release = () => {
+    clearTimeout(deadline);
+    options.release?.();
+  };
   const interruption = () =>
     operation.signal.reason instanceof AppError
       ? operation.signal.reason.code
@@ -133,7 +150,7 @@ export async function streamTutoringResponse(
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
     } finally {
-      options.release?.();
+      release();
       requestSignal.removeEventListener("abort", abortRequest);
     }
     throw operation.signal.reason instanceof AppError
@@ -217,7 +234,7 @@ export async function streamTutoringResponse(
       }
     } finally {
       if (operation.signal.aborted) options.failed?.(interruption());
-      options.release?.();
+      release();
       requestSignal.removeEventListener("abort", abortRequest);
       if (operation.signal.aborted) out.abort();
     }

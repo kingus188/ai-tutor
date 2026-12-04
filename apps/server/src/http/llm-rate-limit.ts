@@ -2,7 +2,11 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { isIP } from "node:net";
 import type { MiddlewareHandler } from "hono";
 import { API_PREFIX } from "@ai-tutor/shared";
-import { errorBody } from "./errors";
+import { AppError, errorBody } from "./errors";
+
+// Admission rejections happen before any model work; retrying them as documented
+// must not exhaust the caller's per-minute budget for polling and stop requests.
+const ADMISSION_REJECTIONS = new Set(["TUTORING_BUSY", "STUDENT_TURN_ACTIVE"]);
 
 interface RateLimitOptions {
   requestsPerMinute?: number;
@@ -81,6 +85,13 @@ export function llmRateLimit(
       clients.set(client, bucket);
     }
     bucket.count++;
+    const charged = bucket;
     await next();
+    if (
+      c.error instanceof AppError &&
+      ADMISSION_REJECTIONS.has(c.error.code) &&
+      clients.get(client) === charged
+    )
+      charged.count = Math.max(0, charged.count - 1);
   };
 }

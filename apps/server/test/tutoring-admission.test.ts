@@ -287,7 +287,7 @@ test("failures before admission completes release the slot without leaking", asy
   assert.equal((await f.chat("student-b")).status, 200);
 });
 
-test("the owner's slot is released once the answer is committed, before post-answer memory work", async (t) => {
+test("the owner's slot is released once the answer is committed, and a quick follow-up still learns after the earlier pass", async (t) => {
   const db = openAgentDatabase(":memory:");
   const conversations = new ConversationRepository(db);
   t.after(async () => {
@@ -324,8 +324,18 @@ test("the owner's slot is released once the answer is committed, before post-ans
         learning++;
         await memoryGate;
       }
+      const plan = streamed
+        ? [
+            {
+              action: "add",
+              content: "喜欢分步讲解",
+              kind: "fact",
+              sourceQuote: "问题",
+            },
+          ]
+        : [];
       return {
-        content: [{ type: "text", text: "[]" }],
+        content: [{ type: "text", text: JSON.stringify(plan) }],
         finishReason: { unified: "stop", raw: undefined },
         usage,
         warnings: [],
@@ -359,9 +369,12 @@ test("the owner's slot is released once the answer is committed, before post-ans
   // A follow-up in the same conversation is not blocked by the conversation lock either.
   const second = await chat(first.headers.get("X-Conversation-Id")!);
   assert.equal(second.status, 200);
+  const secondText = second.text();
   releaseMemory();
-  assert.match(await firstText, /event: done/);
-  assert.match(await second.text(), /event: done/);
+  assert.match(await firstText, /"memoryStatus":"updated"/);
+  // The follow-up learns after the earlier pass instead of failing on its stale snapshot.
+  assert.match(await secondText, /"memoryStatus":"unchanged"/);
+  assert.equal(conversations.memories.list("student-a").length, 1);
 });
 
 test("ticket release is idempotent and only frees its own owner slot", () => {
@@ -376,4 +389,133 @@ test("ticket release is idempotent and only frees its own owner slot", () => {
   assert.throws(() => admission.admit("a"), { code: "STUDENT_TURN_ACTIVE" });
   again.release();
   assert.throws(() => new TutoringAdmission(0));
+});
+
+test("a committed turn's late cleanup does not unlock a follow-up turn in the same conversation", async (t) => {
+  const db = openAgentDatabase(":memory:");
+  t.after(() => db.close());
+  const repository = new ConversationRepository(db);
+  const first = repository.begin("student-a", {
+    messages: [{ role: "user", content: "问题" }],
+  });
+  first.complete("解答");
+  first.release();
+  const followUp = repository.begin("student-a", {
+    conversationId: first.id,
+    messages: [{ role: "user", content: "继续" }],
+  });
+  // The earlier turn's final cleanup runs after the follow-up has taken the lock.
+  first.release();
+  assert.throws(
+    () =>
+      repository.begin("student-a", {
+        conversationId: first.id,
+        messages: [{ role: "user", content: "再问" }],
+      }),
+    { code: "CONVERSATION_BUSY" },
+  );
+  followUp.release();
+});
+
+test("admission rejections do not consume the caller's per-minute model budget", async (t) => {
+  const db = openAgentDatabase(":memory:");
+  const conversations = new ConversationRepository(db);
+  t.after(async () => {
+    await conversations.executions.shutdown();
+    db.close();
+  });
+  let finish!: () => void;
+  let hold = true;
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "text-start", id: "a" });
+          controller.enqueue({ type: "text-delta", id: "a", delta: "解答" });
+          const end = () => {
+            controller.enqueue({ type: "text-end", id: "a" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: { unified: "stop", raw: undefined },
+              usage,
+            });
+            controller.close();
+          };
+          if (hold) finish = end;
+          else end();
+        },
+      }),
+    }),
+  });
+  const app = createApp({
+    model,
+    conversations,
+    tutoringAdmission: new TutoringAdmission(10),
+    rateLimit: { requestsPerMinute: 2, trustProxy: false },
+    streamEventFlushMs: 0,
+  });
+  const chat = (owner: string) =>
+    app.request(base + "/chat", {
+      method: "POST",
+      headers: {
+        "X-Agent-Owner": owner,
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "问题" }] }),
+    });
+  const first = await chat("student-a");
+  const reader = first.body!.getReader();
+  await reader.read();
+  for (let i = 0; i < 3; i++)
+    assert.equal((await chat("student-a")).status, 409);
+  hold = false;
+  const other = await chat("student-b");
+  assert.equal(other.status, 200);
+  await other.text();
+  finish();
+  while (!(await reader.read()).done);
+});
+
+test("a stalled stateless turn releases the shared slot at the execution deadline", async (t) => {
+  const db = openAgentDatabase(":memory:");
+  t.after(() => db.close());
+  const admission = new TutoringAdmission(1);
+  const model = new MockLanguageModelV4({
+    doStream: async ({ abortSignal }) => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "text-start", id: "a" });
+          controller.enqueue({ type: "text-delta", id: "a", delta: "解答" });
+          abortSignal?.addEventListener(
+            "abort",
+            () => controller.error(abortSignal.reason),
+            { once: true },
+          );
+        },
+      }),
+    }),
+  });
+  const app = createApp({
+    model,
+    conversations: new ConversationRepository(db),
+    tutoringAdmission: admission,
+    streamEventFlushMs: 0,
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const response = await app.request(base + "/chat", {
+    method: "POST",
+    headers: {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ messages: [{ role: "user", content: "问题" }] }),
+  });
+  const reader = response.body!.getReader();
+  await reader.read();
+  assert.equal(admission.active, 1);
+  t.mock.timers.tick(5 * 60_000);
+  while (!(await reader.read()).done);
+  t.mock.timers.reset();
+  assert.equal(admission.active, 0);
 });

@@ -18,6 +18,9 @@ const candidates = (items: TutorMemory[]) =>
   }));
 
 export class MemoryService {
+  /** One learning pass per owner at a time, so a quick follow-up sees the previous result. */
+  private readonly learning = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly model: LanguageModel,
     private readonly repository: MemoryRepository,
@@ -80,9 +83,43 @@ export class MemoryService {
     signal: AbortSignal,
     admittedSnapshot?: MemorySnapshot,
   ): Promise<MemoryStatus> {
+    const previous = this.learning.get(owner);
+    const current = (async () => {
+      await previous?.catch(() => {});
+      signal.throwIfAborted();
+      return this.learnNow(
+        owner,
+        conversationId,
+        position,
+        signal,
+        admittedSnapshot,
+      );
+    })();
+    this.learning.set(owner, current);
+    try {
+      return await current;
+    } finally {
+      if (this.learning.get(owner) === current) this.learning.delete(owner);
+    }
+  }
+
+  private async learnNow(
+    owner: string,
+    conversationId: string,
+    position: number,
+    signal: AbortSignal,
+    admittedSnapshot?: MemorySnapshot,
+  ): Promise<MemoryStatus> {
     const source = this.repository.source(owner, conversationId, position);
     if (this.repository.processed(owner, source)) return "unchanged";
-    const snapshot = admittedSnapshot ?? this.repository.snapshot(owner);
+    const latest = this.repository.snapshot(owner);
+    // A manual correction or deletion since the answer was admitted still cancels learning.
+    // Automatic changes from an earlier turn's late learning do not: learn from the latest set.
+    const snapshot =
+      admittedSnapshot &&
+      admittedSnapshot.manualRevision !== latest.manualRevision
+        ? admittedSnapshot
+        : latest;
     this.repository.assertCurrent(owner, snapshot);
     const data = {
       userText: source.userText,

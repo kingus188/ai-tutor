@@ -97,7 +97,9 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 - **每个归属同时只允许一个答疑。** 同一个 `X-Agent-Owner` 已有回合在运行时，包括断线后仍在后台生成、stop 之后资源尚未释放的回合，新的 chat 或 resume 返回 `409 STUDENT_TURN_ACTIVE`。错误体为 `{error:{code,message,activeTurn:{conversationId,executionId}}}`，`activeTurn` 只包含本归属已经分配的标识，仍在准备中的回合可能缺少 `executionId`。Portal 可以引导学生查看这个执行的进度（`GET executions/:id` 或 `/events`），等待它结束，或者先 `POST executions/:id/stop` 再提问。
 - **服务总并发**由 `TUTORING_MAX_CONCURRENT` 配置，默认 10，无归属请求也计入。达到上限时返回 `429 TUTORING_BUSY`，带 `Retry-After: 5` 响应头，错误体中的 `retryAfterSeconds` 与它相同。服务端不排队，不保证先到先得。
 - 名额从受理开始占用，到**答案和历史提交成功**时释放，此后才进行的记忆提炼、标题生成等收尾调用不占名额，学生可以马上追问。失败、取消、超时在资源释放时归还名额。进程重启后不保留名额，上一进程的 running 执行会被标为 interrupted。
-- 两种拒绝都在流开始之前以 JSON 返回，和 `RATE_LIMITED`（请求过于频繁）、`UPSTREAM_BUSY`（模型过载）是不同的错误码。
+- 两种拒绝都在流开始之前以 JSON 返回，和 `RATE_LIMITED`（请求过于频繁）、`UPSTREAM_BUSY`（模型过载）是不同的错误码。被准入拒绝的请求会退还按来源计数的每分钟模型请求额度，按下述方式重试不会挤占同一个 BFF 的轮询和 stop 请求。
+- resume 先通过准入，再读取原图，被拒绝时不会读取或解码原图。
+- 无归属请求同样有 5 分钟的总时限，到时中止生成并归还名额，避免卡住的连接一直占用总并发。
 
 **Portal / BFF 对接：**BFF 必须原样透传 409 和 429 的状态码、错误体以及 `Retry-After` 响应头，不能映射成通用的 502。收到 `TUTORING_BUSY` 时，Portal 显示"排队中，请稍候"之类的等待提示，按 `Retry-After` 加 0–2 秒随机抖动后自动重试，沿用同一个 `X-Client-Execution-Id`；累计等待超过约 2 分钟后，提示学生稍后再试，并停止自动重试；学生离开页面或取消提问时也要停止。收到 `STUDENT_TURN_ACTIVE` 时不要自动重试，按上文处理正在运行的那个回合。
 
