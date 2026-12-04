@@ -11,6 +11,8 @@ import { createModels } from "./infra/llm/models";
 import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createAllowedClients } from "./modules/integration/allowed-clients";
 import { QuestionOrganizer } from "./modules/tutoring/question-organizer";
+import { TutoringAdmission } from "./modules/tutoring/admission";
+import { MemoryService } from "./modules/tutoring/memory.service";
 
 const envFile = [
   path.resolve(".env"),
@@ -29,8 +31,11 @@ const models = createModels({
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
 });
+const conversations = new ConversationRepository(db);
 const dependencies = {
-  conversations: new ConversationRepository(db),
+  conversations,
+  tutoringAdmission: new TutoringAdmission(config.TUTORING_MAX_CONCURRENT),
+  memory: new MemoryService(models.model, conversations.memories),
   model: models.model,
   titleModel: models.model,
   modelCatalog: models.catalog,

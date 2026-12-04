@@ -1,6 +1,7 @@
 import { generateText, type LanguageModel } from "ai";
 import { z } from "zod";
 import { callLabel } from "../../infra/llm/call-log";
+import { AppError } from "../../http/errors";
 import { memoryPlanSchema, type TutorMemory } from "./memory.schema";
 import type { MemoryRepository, MemorySnapshot } from "./memory.repository";
 
@@ -18,6 +19,9 @@ const candidates = (items: TutorMemory[]) =>
   }));
 
 export class MemoryService {
+  /** One learning pass per owner at a time, so a quick follow-up sees the previous result. */
+  private readonly learning = new Map<string, Promise<unknown>>();
+
   constructor(
     private readonly model: LanguageModel,
     private readonly repository: MemoryRepository,
@@ -80,9 +84,65 @@ export class MemoryService {
     signal: AbortSignal,
     admittedSnapshot?: MemorySnapshot,
   ): Promise<MemoryStatus> {
-    const source = this.repository.source(owner, conversationId, position);
+    // The chain entry settles only after the earlier pass, even if this turn is
+    // aborted while queued, so a later pass never overlaps a running one.
+    const chained = (this.learning.get(owner) ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        signal.throwIfAborted();
+        return this.learnNow(
+          owner,
+          conversationId,
+          position,
+          signal,
+          admittedSnapshot,
+        );
+      });
+    this.learning.set(owner, chained);
+    void chained
+      .catch(() => {})
+      .finally(() => {
+        if (this.learning.get(owner) === chained) this.learning.delete(owner);
+      });
+    // The caller stops waiting as soon as its turn is aborted.
+    signal.throwIfAborted();
+    let stop!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      stop = () => reject(signal.reason);
+    });
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      return await Promise.race([chained, aborted]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  private async learnNow(
+    owner: string,
+    conversationId: string,
+    position: number,
+    signal: AbortSignal,
+    admittedSnapshot?: MemorySnapshot,
+  ): Promise<MemoryStatus> {
+    let source;
+    try {
+      source = this.repository.source(owner, conversationId, position);
+    } catch (error) {
+      // The student cleared the conversation after its answer was committed.
+      if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
+        return "skipped";
+      throw error;
+    }
     if (this.repository.processed(owner, source)) return "unchanged";
-    const snapshot = admittedSnapshot ?? this.repository.snapshot(owner);
+    const latest = this.repository.snapshot(owner);
+    // A manual correction or deletion since the answer was admitted still cancels learning.
+    // Automatic changes from an earlier turn's late learning do not: learn from the latest set.
+    const snapshot =
+      admittedSnapshot &&
+      admittedSnapshot.manualRevision !== latest.manualRevision
+        ? admittedSnapshot
+        : latest;
     this.repository.assertCurrent(owner, snapshot);
     const data = {
       userText: source.userText,
@@ -107,6 +167,13 @@ Do not extract from the teacher's answer alone. Do not store credentials, contac
       ),
     );
     signal.throwIfAborted();
-    return this.repository.apply(owner, source, plan, snapshot);
+    try {
+      return this.repository.apply(owner, source, plan, snapshot);
+    } catch (error) {
+      // Cleared while the model was extracting: nothing left to learn from.
+      if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
+        return "skipped";
+      throw error;
+    }
   }
 }

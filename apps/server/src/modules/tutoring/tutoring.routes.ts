@@ -31,6 +31,9 @@ import {
   type SharedOriginals,
 } from "./shared-originals";
 import type { ExecutionRepository } from "./execution.repository";
+import { TutoringAdmission, type AdmissionTicket } from "./admission";
+
+const EXECUTION_DEADLINE_MS = 5 * 60_000;
 
 async function restoreExecution(
   execution: ReturnType<ExecutionRepository["detail"]>,
@@ -54,8 +57,12 @@ export function tutoringRoutes(
     memory?: MemoryService;
     learningUrl?: string;
     questionsEnabled?: boolean;
+    admission?: TutoringAdmission;
   } = {},
 ): Hono {
+  // Production passes one configured instance shared by both listeners (see index.ts);
+  // the default only serves isolated test apps.
+  const admission = options.admission ?? new TutoringAdmission(10);
   const repository = () => {
     if (!options.conversations)
       throw new AppError(
@@ -100,9 +107,23 @@ export function tutoringRoutes(
     request: TutoringChatRequest,
     resumeId?: string,
     resumeOriginals?: SharedOriginals,
+    resumeTicket?: AdmissionTicket,
   ) => {
     const scope = owner(c, request.conversationId !== undefined);
-    if (!scope) return streamTutoringResponse(c, tutoring, request, options);
+    if (!scope) {
+      const ticket = admission.admit();
+      try {
+        return await streamTutoringResponse(c, tutoring, request, {
+          ...options,
+          // The shared cap must not be held indefinitely by a stalled stateless turn.
+          deadlineMs: EXECUTION_DEADLINE_MS,
+          release: ticket.release,
+        });
+      } catch (error) {
+        ticket.release();
+        throw error;
+      }
+    }
     const executions = repository().executions;
     const clientId = resumeId
       ? undefined
@@ -116,6 +137,33 @@ export function tutoringRoutes(
         );
       executions.assertUnusedId(clientId);
     }
+    // Reserve before any await; every exit until the stream owns `release` frees it.
+    const ticket = resumeTicket ?? admission.admit(scope);
+    try {
+      return await admitted(
+        c,
+        request,
+        scope,
+        ticket,
+        clientId,
+        resumeId,
+        resumeOriginals,
+      );
+    } catch (error) {
+      ticket.release();
+      throw error;
+    }
+  };
+  const admitted = async (
+    c: Context,
+    request: TutoringChatRequest,
+    scope: string,
+    ticket: AdmissionTicket,
+    clientId?: string,
+    resumeId?: string,
+    resumeOriginals?: SharedOriginals,
+  ) => {
+    const executions = repository().executions;
     const originals =
       resumeOriginals ??
       originalsFor(c, request.conversationId ?? randomUUID());
@@ -132,6 +180,7 @@ export function tutoringRoutes(
       );
     }
     c.header("X-Conversation-Id", turn.id);
+    ticket.identify(turn.id);
     let executionId: string;
     try {
       if (c.req.raw.signal.aborted)
@@ -156,17 +205,19 @@ export function tutoringRoutes(
       throw error;
     }
     c.header("X-Execution-Id", executionId);
+    ticket.identify(turn.id, executionId);
     const operation = new AbortController();
     const deadline = setTimeout(
       () =>
         operation.abort(new AppError(504, "EXECUTION_TIMEOUT", "回答生成超时")),
-      5 * 60_000,
+      EXECUTION_DEADLINE_MS,
     );
     deadline.unref();
     executions.register(scope, executionId, () => operation.abort());
     originals?.useExecutionSignal(operation.signal);
     let titleSaved: Promise<void> | undefined;
     const release = () => {
+      ticket.release();
       clearTimeout(deadline);
       turn.release();
       // Allow follow-up turns immediately, but keep the database open at shutdown.
@@ -288,6 +339,10 @@ export function tutoringRoutes(
             },
             questions,
           );
+          // The committed answer is visible and the revision has advanced, so a follow-up
+          // may start now; post-answer memory and title calls are not admitted work.
+          ticket.release();
+          turn.release();
           if (turn.revision === 0 && options.titleModel) {
             const id = turn.id;
             titleSaved = generateConversationTitle(
@@ -401,10 +456,10 @@ export function tutoringRoutes(
     );
   });
   router.post("/executions/:id/stop", async (c) => {
-    const execution = repository().executions.cancel(
-      owner(c, true),
-      c.req.param("id"),
-    );
+    const scope = owner(c, true);
+    const execution = repository().executions.cancel(scope, c.req.param("id"));
+    if (execution.status === "cancelled")
+      admission.releaseExecution(scope, execution.id);
     return c.json(
       await restoreExecution(
         execution,
@@ -437,11 +492,20 @@ export function tutoringRoutes(
     );
     const previous = repository().executions.resume(scope, c.req.param("id"));
     const originals = originalsFor(c, previous.conversationId);
-    const request = {
-      ...previous.request,
-      messages: await restoreImages(previous.request.messages, originals),
-    };
-    if (previous.status === "completed") {
+    // Admit a model-backed resume before restoring its original images.
+    const ticket =
+      previous.status === "completed" ? undefined : admission.admit(scope);
+    let request: TutoringChatRequest;
+    try {
+      request = {
+        ...previous.request,
+        messages: await restoreImages(previous.request.messages, originals),
+      };
+    } catch (error) {
+      ticket?.release();
+      throw error;
+    }
+    if (!ticket) {
       c.header("X-Conversation-Id", previous.conversationId);
       c.header("X-Execution-Id", previous.id);
       return streamTutoringResponse(
@@ -456,17 +520,23 @@ export function tutoringRoutes(
         { conversationId: previous.conversationId, executionId: previous.id },
       );
     }
-    return chat(
-      c,
-      {
-        ...request,
-        ...(input.studentContext
-          ? { studentContext: input.studentContext }
-          : {}),
-      },
-      previous.id,
-      originals,
-    );
+    try {
+      return await chat(
+        c,
+        {
+          ...request,
+          ...(input.studentContext
+            ? { studentContext: input.studentContext }
+            : {}),
+        },
+        previous.id,
+        originals,
+        ticket,
+      );
+    } catch (error) {
+      ticket.release();
+      throw error;
+    }
   });
   return router.post("/chat", async (c) =>
     chat(c, await parseJsonBody(c, tutoringChatRequestSchema)),

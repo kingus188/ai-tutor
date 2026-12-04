@@ -2,7 +2,12 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import { isIP } from "node:net";
 import type { MiddlewareHandler } from "hono";
 import { API_PREFIX } from "@ai-tutor/shared";
-import { errorBody } from "./errors";
+import { AppError, errorBody } from "./errors";
+
+// A capacity rejection happens before any model work and is retried automatically as
+// documented; it must not lock other students behind the same BFF out of the model
+// budget. Per-owner rejections are not retried and stay counted.
+const REFUNDED = "TUTORING_BUSY";
 
 interface RateLimitOptions {
   requestsPerMinute?: number;
@@ -81,6 +86,13 @@ export function llmRateLimit(
       clients.set(client, bucket);
     }
     bucket.count++;
+    const charged = bucket;
     await next();
+    if (
+      c.error instanceof AppError &&
+      c.error.code === REFUNDED &&
+      clients.get(client) === charged
+    )
+      charged.count = Math.max(0, charged.count - 1);
   };
 }

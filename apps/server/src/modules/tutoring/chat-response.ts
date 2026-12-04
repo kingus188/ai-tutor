@@ -75,12 +75,29 @@ export async function streamTutoringResponse(
     onRetry?: () => void;
     failed?: (code: string) => void;
     execution?: AbortController;
+    /** Bound a stateless turn that has no execution deadline of its own. */
+    deadlineMs?: number;
     streamEventFlushMs?: number;
     selectMemories?: (signal: AbortSignal) => Promise<TutorMemory[]>;
     learnMemories?: (signal: AbortSignal) => Promise<MemoryStatus>;
   } = {},
 ): Promise<Response> {
   const operation = options.execution ?? new AbortController();
+  const deadline =
+    options.deadlineMs === undefined
+      ? undefined
+      : setTimeout(
+          () =>
+            operation.abort(
+              new AppError(504, "EXECUTION_TIMEOUT", "回答生成超时"),
+            ),
+          options.deadlineMs,
+        );
+  deadline?.unref();
+  const release = () => {
+    clearTimeout(deadline);
+    options.release?.();
+  };
   const interruption = () =>
     operation.signal.reason instanceof AppError
       ? operation.signal.reason.code
@@ -133,7 +150,7 @@ export async function streamTutoringResponse(
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
     } finally {
-      options.release?.();
+      release();
       requestSignal.removeEventListener("abort", abortRequest);
     }
     throw operation.signal.reason instanceof AppError
@@ -163,8 +180,17 @@ export async function streamTutoringResponse(
         operation.signal.removeEventListener("abort", cancelWrite);
       }
     };
+    // A final event after the operation was aborted, bounded against backpressure.
+    const bounded = async (text: string) => {
+      if (out.aborted) return;
+      await Promise.race([
+        out.write(text).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1000).unref()),
+      ]);
+    };
     let answer = "";
     let saving = false;
+    let committed = false;
     try {
       for await (const piece of chunks) {
         if (operation.signal.aborted) break;
@@ -179,6 +205,7 @@ export async function streamTutoringResponse(
       saving = true;
       // The final cancellation check and history transaction are synchronous.
       options.complete?.(answer);
+      committed = true;
       if (options.learnMemories) {
         try {
           const status = await options.learnMemories(operation.signal);
@@ -187,14 +214,17 @@ export async function streamTutoringResponse(
           memoryStatus = "unavailable";
         }
       }
-      if (format === SSE && !operation.signal.aborted)
-        await write(
-          sse("done", {
-            conversationId: options.conversationId,
-            executionId: options.executionId,
-            memoryStatus,
-          }),
-        );
+      if (format === SSE) {
+        const done = sse("done", {
+          conversationId: options.conversationId,
+          executionId: options.executionId,
+          memoryStatus,
+        });
+        // The answer is saved: a later abort (deadline, shutdown) during memory learning
+        // must still end the stream with done, or the caller takes it as interrupted.
+        if (operation.signal.aborted) await bounded(done);
+        else await write(done);
+      }
     } catch (err) {
       options.failed?.(
         operation.signal.aborted
@@ -216,10 +246,22 @@ export async function streamTutoringResponse(
         } else await write(format.interrupted);
       }
     } finally {
-      if (operation.signal.aborted) options.failed?.(interruption());
-      options.release?.();
+      // After the answer is saved, a late abort (e.g. during memory learning) is not
+      // a failure: the execution is completed and the history holds the answer.
+      if (operation.signal.aborted && !committed)
+        options.failed?.(interruption());
+      // A deadline is not a viewer's choice: say so, or the caller sees a clean end
+      // of stream and takes a truncated answer as complete. Bounded against backpressure.
+      if (
+        !committed &&
+        interruption() === "EXECUTION_TIMEOUT" &&
+        operation.signal.aborted &&
+        !out.aborted
+      )
+        await bounded(format.error("EXECUTION_TIMEOUT", "回答生成超时"));
+      release();
       requestSignal.removeEventListener("abort", abortRequest);
-      if (operation.signal.aborted) out.abort();
+      if (operation.signal.aborted && !committed) out.abort();
     }
   });
 }

@@ -22,7 +22,6 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
     f.output(async () =>
       item ? JSON.stringify([item.id]) : JSON.stringify([addition]),
     );
-    const originalStream = f.model.doStream.bind(f.model);
     let finish!: () => void;
     f.model.doStream = async () => ({
       stream: new ReadableStream({
@@ -47,11 +46,14 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
     const reader = response.body!.getReader();
     await reader.read();
     if (action === "concurrent-delete") {
-      f.model.doStream = originalStream;
-      const other = await f.request("/chat", "POST", {
-        messages: [{ role: "user", content: "我喜欢分步讲解" }],
-      });
-      assert.match(await other.text(), /"memoryStatus":"updated"/);
+      // One owner runs one admitted turn at a time (#71), but an earlier turn's
+      // post-answer learning may still land while this answer is streaming.
+      f.repo.apply(
+        owner,
+        f.saved(),
+        memoryPlanSchema.parse([addition]),
+        f.repo.snapshot(owner),
+      );
       [item] = f.repo.list(owner);
     }
     const mutation = await f.request(
@@ -110,21 +112,53 @@ const addition = {
 test("clearing history invalidates source memories and rejects late extraction while keeping manual corrections", (t) => {
   const f = fixture(t);
   const source = f.saved();
-  f.repo.apply(owner, source, [addition] as Parameters<typeof f.repo.apply>[2], f.repo.snapshot(owner));
+  f.repo.apply(
+    owner,
+    source,
+    [addition] as Parameters<typeof f.repo.apply>[2],
+    f.repo.snapshot(owner),
+  );
   const manualSource = f.saved("我喜欢分步讲解，也喜欢图示");
-  f.repo.apply(owner, manualSource, [{ ...addition, content: "喜欢图示", sourceQuote: "喜欢图示" }] as Parameters<typeof f.repo.apply>[2], f.repo.snapshot(owner));
-  const manual = f.repo.list(owner).find((item) => item.content === "喜欢图示")!;
-  f.repo.correct(owner, manual.id, { content: "用户确认的偏好", kind: "fact", version: manual.version });
+  f.repo.apply(
+    owner,
+    manualSource,
+    [
+      { ...addition, content: "喜欢图示", sourceQuote: "喜欢图示" },
+    ] as Parameters<typeof f.repo.apply>[2],
+    f.repo.snapshot(owner),
+  );
+  const manual = f.repo
+    .list(owner)
+    .find((item) => item.content === "喜欢图示")!;
+  f.repo.correct(owner, manual.id, {
+    content: "用户确认的偏好",
+    kind: "fact",
+    version: manual.version,
+  });
   const lateSource = f.saved("我喜欢分步讲解，需要慢一点");
   const snapshot = f.repo.snapshot(owner);
-  const before = f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n;
+  const before = f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!
+    .n;
   assert.equal(f.conversations.clear(owner), 3);
   const remaining = f.repo.list(owner);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].provenance, "user-correction");
-  assert.equal(f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n, before);
-  assert.throws(() => f.repo.source(owner, source.conversationId, source.position), { code: "CONVERSATION_NOT_FOUND" });
-  assert.throws(() => f.repo.apply(owner, lateSource, [addition] as Parameters<typeof f.repo.apply>[2], snapshot));
+  assert.equal(
+    f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n,
+    before,
+  );
+  assert.throws(
+    () => f.repo.source(owner, source.conversationId, source.position),
+    { code: "CONVERSATION_NOT_FOUND" },
+  );
+  assert.throws(() =>
+    f.repo.apply(
+      owner,
+      lateSource,
+      [addition] as Parameters<typeof f.repo.apply>[2],
+      snapshot,
+    ),
+  );
 });
 
 function fixture(t: TestContext) {
@@ -577,4 +611,136 @@ test("large sources are skipped and aborted extraction never applies output", as
   release(JSON.stringify([addition]));
   await assert.rejects(pending);
   assert.deepEqual(f.repo.list(owner), []);
+});
+
+test("learning for a conversation cleared after its answer is skipped, not unavailable", async (t) => {
+  const f = fixture(t);
+  const source = f.saved();
+  f.conversations.clear(owner);
+  assert.equal(
+    await f.memory.learn(
+      owner,
+      source.conversationId,
+      source.position,
+      AbortSignal.timeout(5000),
+    ),
+    "skipped",
+  );
+});
+
+test("learning for a conversation cleared while the model extracts is skipped", async (t) => {
+  const f = fixture(t);
+  const source = f.saved();
+  f.output(async () => {
+    f.conversations.clear(owner);
+    return JSON.stringify([addition]);
+  });
+  assert.equal(
+    await f.memory.learn(
+      owner,
+      source.conversationId,
+      source.position,
+      AbortSignal.timeout(5000),
+    ),
+    "skipped",
+  );
+  assert.deepEqual(f.repo.list(owner), []);
+});
+
+test("a learning pass queued behind another stops waiting when its turn is aborted", async (t) => {
+  const f = fixture(t);
+  const first = f.saved("我喜欢分步讲解"),
+    second = f.saved("我喜欢图示讲解");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  f.output(async () => {
+    await gate;
+    return "[]";
+  });
+  const earlier = f.memory.learn(
+    owner,
+    first.conversationId,
+    first.position,
+    AbortSignal.timeout(5000),
+  );
+  const stop = new AbortController();
+  const queued = f.memory.learn(
+    owner,
+    second.conversationId,
+    second.position,
+    stop.signal,
+  );
+  stop.abort();
+  await assert.rejects(queued);
+  release();
+  assert.equal(await earlier, "unchanged");
+});
+
+test("an aborted queued pass does not let a later pass overlap the running one", async (t) => {
+  const f = fixture(t);
+  const sources = [
+    f.saved("我喜欢分步讲解"),
+    f.saved("我喜欢图示讲解"),
+    f.saved("我喜欢先讲思路"),
+  ];
+  let running = 0,
+    overlapped = false;
+  const gates: (() => void)[] = [];
+  f.output(async () => {
+    running++;
+    if (running > 1) overlapped = true;
+    await new Promise<void>((resolve) => gates.push(resolve));
+    running--;
+    return "[]";
+  });
+  const learn = (index: number, signal: AbortSignal) =>
+    f.memory.learn(
+      owner,
+      sources[index].conversationId,
+      sources[index].position,
+      signal,
+    );
+  const first = learn(0, AbortSignal.timeout(5000));
+  const stop = new AbortController();
+  const second = learn(1, stop.signal);
+  const third = learn(2, AbortSignal.timeout(5000));
+  stop.abort();
+  await assert.rejects(second);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The third pass is still queued behind the first, not running beside it.
+  assert.equal(gates.length, 1);
+  gates.shift()!();
+  assert.equal(await first, "unchanged");
+  while (!gates.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  gates.shift()!();
+  assert.equal(await third, "unchanged");
+  assert.equal(overlapped, false);
+});
+
+test("an already aborted pass does not wait for the earlier one", async (t) => {
+  const f = fixture(t);
+  const first = f.saved("我喜欢分步讲解"),
+    second = f.saved("我喜欢图示讲解");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  f.output(async () => {
+    await gate;
+    return "[]";
+  });
+  const earlier = f.memory.learn(
+    owner,
+    first.conversationId,
+    first.position,
+    AbortSignal.timeout(5000),
+  );
+  await assert.rejects(
+    f.memory.learn(
+      owner,
+      second.conversationId,
+      second.position,
+      AbortSignal.abort(),
+    ),
+  );
+  release();
+  await earlier;
 });

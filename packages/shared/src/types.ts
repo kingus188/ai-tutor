@@ -47,5 +47,12 @@ export interface TutoringModelsResponse {
 }
 
 export interface ApiErrorBody {
-  error: { code: string; message: string };
+  error: {
+    code: string;
+    message: string;
+    /** Seconds to wait before an automatic retry; mirrors the Retry-After header. */
+    retryAfterSeconds?: number;
+    /** STUDENT_TURN_ACTIVE: the same owner's turn that still holds its slot. */
+    activeTurn?: { conversationId?: string; executionId?: string };
+  };
 }

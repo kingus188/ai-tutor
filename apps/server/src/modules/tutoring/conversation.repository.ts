@@ -346,7 +346,10 @@ export class ConversationRepository {
           throw error;
         }
       },
+      // Idempotent: a committed turn unlocks early, and its final cleanup must not
+      // remove the lock of a follow-up turn that has since started.
       release: () => {
+        if (released) return;
         released = true;
         this.active.delete(id);
       },
