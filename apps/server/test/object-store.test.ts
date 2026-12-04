@@ -60,3 +60,12 @@ test("a real S3-compatible store writes, reads back identical bytes and rejects 
     await admin.fetch(`${endpoint}/${bucket}`, { method: "DELETE" });
   }
 });
+
+test("a caller's abort ends an S3 request without further retries", async () => {
+  let calls = 0;
+  const controller = new AbortController();
+  const fetcher = (async () => { calls++; controller.abort(); return new Response(null, { status: 503 }); }) as unknown as typeof fetch;
+  const store = s3ObjectStore(config, fetcher);
+  await assert.rejects(store.put("k", new Uint8Array([1]), "image/png", controller.signal), { name: "AbortError" });
+  assert.equal(calls, 1);
+});

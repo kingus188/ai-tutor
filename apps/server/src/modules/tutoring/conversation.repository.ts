@@ -346,6 +346,9 @@ export class ConversationRepository {
           if (questions && originals)
             for (const asset of questions.assets)
               await originals.keep(asset.image);
+          // The writes above may outlast a stop or deadline that released the turn.
+          if (isReleased())
+            throw new Error("Conversation turn has already ended");
           await this.db.transaction(async (tx) => {
             const changed = await tx.run(
               "UPDATE agent_conversations SET revision=revision+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND revision=$4 AND deleted_at IS NULL",

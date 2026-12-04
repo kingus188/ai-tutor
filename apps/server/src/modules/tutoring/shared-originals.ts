@@ -168,6 +168,13 @@ export class SharedOriginals {
     const match = DATA_URL.exec(image);
     if (!match) throw new AppError(400, "INVALID_IMAGE", "图片格式无效");
     const bytes = Buffer.from(match[2], "base64");
+    // Only canonical base64 survives the round trip through stored bytes unchanged;
+    // anything else would never again match the history the client resends.
+    if (
+      bytes.toString("base64").replace(/=+$/, "") !==
+      match[2].replace(/=+$/, "")
+    )
+      throw new AppError(400, "INVALID_IMAGE", "图片编码无效");
     const hash = createHash("sha256").update(bytes).digest("hex");
     const ref = `${blobPrefix}${match[1]}:${hash}`;
     try {
@@ -175,8 +182,10 @@ export class SharedOriginals {
         blobKey(this.vault.owner, hash),
         bytes,
         match[1],
+        this.signal,
       );
     } catch (error) {
+      if (this.signal.aborted) throw error;
       console.error("image store: write failed", error);
       throw storeUnavailable();
     }
@@ -239,8 +248,12 @@ export class SharedOriginals {
     if (!match || !this.vault) throw unavailable();
     let bytes: Uint8Array | undefined;
     try {
-      bytes = await this.vault.store.get(blobKey(this.vault.owner, match[2]));
+      bytes = await this.vault.store.get(
+        blobKey(this.vault.owner, match[2]),
+        this.signal,
+      );
     } catch (error) {
+      if (this.signal.aborted) throw error;
       console.error("image store: read failed", error);
       throw storeUnavailable();
     }

@@ -3,9 +3,14 @@ import { AwsClient } from "aws4fetch";
 /** Private object storage for image bytes (S3-compatible in production). */
 export interface ObjectStore {
   /** Idempotent: writing the same key again with the same bytes is harmless. */
-  put(key: string, body: Uint8Array, contentType: string): Promise<void>;
+  put(
+    key: string,
+    body: Uint8Array,
+    contentType: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
   /** Returns undefined when the object does not exist. */
-  get(key: string): Promise<Uint8Array | undefined>;
+  get(key: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
   /** Fails when the bucket is unreachable or the credentials are rejected. */
   check(): Promise<void>;
 }
@@ -42,19 +47,28 @@ export function s3ObjectStore(
   const url = (key = "") =>
     `${base}/${encodeURIComponent(config.bucket)}/` +
     ((config.prefix ?? "") + key).split("/").map(encodeURIComponent).join("/");
-  const send = async (target: string, init: RequestInit) => {
+  // A caller's signal (a stopped or abandoned turn) ends the request and its retries.
+  const send = async (
+    target: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ) => {
     let lastError: unknown;
     for (let attempt = 1; attempt <= RETRIES; attempt++) {
+      signal?.throwIfAborted();
       try {
         const signed = await client.sign(target, init);
         const response = await fetcher(signed, {
-          signal: AbortSignal.timeout(TIMEOUT_MS),
+          signal: signal
+            ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
+            : AbortSignal.timeout(TIMEOUT_MS),
         });
         // 4xx other than throttling will not change on retry.
         if (response.status < 500 && response.status !== 429) return response;
         await response.body?.cancel().catch(() => {});
         lastError = new Error(`object store responded ${response.status}`);
       } catch (error) {
+        signal?.throwIfAborted();
         lastError = error;
       }
       if (attempt < RETRIES)
@@ -63,18 +77,22 @@ export function s3ObjectStore(
     throw lastError;
   };
   return {
-    async put(key, body, contentType) {
-      const response = await send(url(key), {
-        method: "PUT",
-        body: new Uint8Array(body),
-        headers: { "Content-Type": contentType },
-      });
+    async put(key, body, contentType, signal) {
+      const response = await send(
+        url(key),
+        {
+          method: "PUT",
+          body: new Uint8Array(body),
+          headers: { "Content-Type": contentType },
+        },
+        signal,
+      );
       await response.body?.cancel().catch(() => {});
       if (!response.ok)
         throw new Error(`object store write failed: ${response.status}`);
     },
-    async get(key) {
-      const response = await send(url(key), { method: "GET" });
+    async get(key, signal) {
+      const response = await send(url(key), { method: "GET" }, signal);
       if (response.status === 404) {
         await response.body?.cancel().catch(() => {});
         return undefined;
@@ -105,7 +123,13 @@ export class MemoryObjectStore implements ObjectStore {
   >();
   puts = 0;
   failNextPuts = 0;
-  async put(key: string, body: Uint8Array, contentType: string) {
+  async put(
+    key: string,
+    body: Uint8Array,
+    contentType: string,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
     if (this.failNextPuts > 0) {
       this.failNextPuts--;
       throw new Error("synthetic object store failure");
@@ -113,7 +137,8 @@ export class MemoryObjectStore implements ObjectStore {
     this.puts++;
     this.objects.set(key, { body: new Uint8Array(body), contentType });
   }
-  async get(key: string) {
+  async get(key: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const object = this.objects.get(key);
     return object && new Uint8Array(object.body);
   }

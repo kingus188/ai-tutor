@@ -149,3 +149,21 @@ test("a stopped turn with an image resumes with the same bytes, and clearing hid
   assert.equal((await app.request(`${PATH}/conversations/${id}`, { headers })).status, 404);
   assert.ok(store.objects.has(blobKey("owner-a", SHA)));
 });
+
+test("non-canonical base64 is refused instead of coming back as a different string", async (t) => {
+  const f = await fixture(t);
+  // "h" carries nonzero padding bits: it decodes to the same bytes as the canonical "g".
+  const refused = await f.chat({ messages: [{ role: "user", content: "原题", image: `data:image/png;base64,${DATA.slice(0, -3)}h==` }] });
+  assert.equal(refused.status, 400);
+  assert.equal((await refused.json()).error.code, "INVALID_IMAGE");
+  assert.equal(f.model.doStreamCalls.length, 0);
+});
+
+test("an aborted operation stops object store requests and their retries", async () => {
+  const controller = new AbortController();
+  const store = new MemoryObjectStore();
+  const originals = new SharedOriginals("c", undefined, undefined, false, controller.signal, { store, owner: "owner-a" });
+  controller.abort();
+  await assert.rejects(originals.keep(IMAGE), { name: "AbortError" });
+  assert.equal(store.objects.size, 0);
+});
