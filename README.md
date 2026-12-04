@@ -25,7 +25,7 @@ Ruoyu 的接口和请求格式保持不变。将其现有 `AiTutorService:Url` /
 
 新学生端接入使用 `X-Agent-Owner` 与可选 `studentContext`（年级、年级名称、称呼），通过 `Accept: text/event-stream` 请求 SSE。响应提供会话和执行 UUID；`done` 只在答案及历史事务成功后发送。按归属查询执行、停止、显式恢复和读取未完成会话的接口见 [API](docs/api.md#execution-control)。这些能力需要配套更新的 Ruoyu BFF；不自动降级旧协议。
 
-For student-requested mistake review and saving, set `RUOYU_LEARNING_URL` to the trusted User Portal `/api/ai-tutor/learning/` callback base. With a fresh BFF-issued operation capability, the model can find confirmed mistakes, inspect selected question images, guide review and submit a user-uploaded original when the student explicitly asks to save it. The BFF rechecks student access on every callback; submissions use the existing recognition/review workflow and remain unavailable during generation resume. Without callback configuration ordinary tutoring remains available. See [Mistake tools](docs/api.md#mistake-tools) for budgets, capability lifecycle, submission limits and deployment affinity.
+For student-requested mistake review, set `RUOYU_LEARNING_URL` to the trusted User Portal `/api/ai-tutor/learning/` callback base. With a fresh BFF-issued operation capability, the model can find confirmed mistakes, inspect selected question images, and guide review. The tools are read-only: mistake submission was retired, so the model cannot save a mistake. The BFF rechecks student access on every callback. Without callback configuration ordinary tutoring remains available. See [Mistake tools](docs/api.md#mistake-tools) for budgets, capability lifecycle and deployment affinity.
 
 ## 会话保存
 
@@ -55,4 +55,4 @@ npm run verify:public-api
 
 ## Conversation-backed mistakes
 
-The optional [question metadata protocol](docs/api.md#conversation-question-metadata) prepares complete question images during tutoring, records lightweight annotations and quietly organizes completed turns in Tutor history. Actual wrong-answer evidence is required; asking alone is not a mistake. The existing ordinary model profile is explicitly selected by configuration. Mistakes are added only through the explicit whole-image save; Emenda's conversation collection was retired.
+The optional [question metadata protocol](docs/api.md#conversation-question-metadata) prepares complete question images during tutoring, records lightweight annotations and quietly organizes completed turns in Tutor history. Actual wrong-answer evidence is required; asking alone is not a mistake. The existing ordinary model profile is explicitly selected by configuration. Emenda's conversation collection and the whole-image mistake save were retired; this service does not add mistakes.
