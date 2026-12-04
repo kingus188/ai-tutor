@@ -242,3 +242,44 @@ test("the import writes to and verifies against a real S3-compatible store", { s
   assert.equal(report.images.verified, 2);
   assert.deepEqual(Buffer.from((await store.get(blobKey(OWNER, sha(PNG))))!).toString("base64"), PNG);
 });
+
+test("re-runs after the service moves on: reused log IDs, raised counters, deleted conversations, bad JSON and foreign owners", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.run()).ok, true);
+  // The old release pruned its call log and reused ID 1 for a new call.
+  f.current.prepare("UPDATE llm_calls SET at=99,operation='title' WHERE id=1").run();
+  // The service raised the memory revision past the source's.
+  await f.db.run("UPDATE agent_memory_revisions SET revision=7");
+  // An operator removed a conversation the source still has, with a new turn.
+  await f.db.run("DELETE FROM agent_messages WHERE conversation_id=$1", [ID.cleared]);
+  await f.db.run("DELETE FROM agent_conversations WHERE id=$1", [ID.cleared]);
+  f.old.prepare("INSERT INTO agent_messages VALUES(?,2,'user','后来',NULL,NULL)").run(ID.cleared);
+  // A truncated execution request, and an asset of another owner, in new conversations.
+  const bad = "00000000-0000-4000-8000-000000000007", foreign = "00000000-0000-4000-8000-000000000008";
+  conversation(f.old, bad, [["user", "图", `data:image/png;base64,${PNG}`]]);
+  f.old.prepare("INSERT INTO agent_executions VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("e-bad", OWNER, bad, "failed", '{"messages":[', 0, "", null, "p", 1, 2);
+  conversation(f.old, foreign, [["user", "题", null]]);
+  f.old.prepare("INSERT INTO agent_question_assets VALUES(?,?,?,?,?,?)").run("a-foreign", "ruoyu:student:b", foreign, 0, "{}", IMAGE);
+  const report = await f.run();
+  // Bad JSON holds back its conversation only. Images uploaded for conversations not
+  // imported (it, and the one deleted in the target) are counted as unreferenced.
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key]).sort(), [
+    ["owner-mismatch", "agent_question_assets", `${foreign}:a-foreign`],
+    ["undecodable-image", "agent_conversations", bad],
+  ].sort());
+  assert.equal(report.images.unreferenced, 2);
+  assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [bad]), undefined);
+  // The foreign asset's image is stored in its own owner's space.
+  assert.ok(f.store.objects.has(blobKey("ruoyu:student:b", sha(PNG))));
+  // The reused log ID is a new call, not a duplicate.
+  assert.deepEqual((await f.db.query<{ operation: string }>("SELECT operation FROM llm_calls ORDER BY id")).map((r) => r.operation), ["chat", "title"]);
+  // The deleted conversation stays deleted and is not reconciled as missing.
+  assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.cleared]), undefined);
+  assert.equal(report.reconciliation.missingConversations, 0);
+  assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_memory_revisions"))!.revision, 7);
+  // A further run changes nothing.
+  const again = await f.run();
+  for (const source of again.sources)
+    for (const table of source.tables.filter((table) => table.status === "migrated"))
+      assert.equal((table.inserted ?? 0) + (table.updated ?? 0), 0, `${source.label}.${table.table}`);
+});

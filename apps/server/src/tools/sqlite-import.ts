@@ -302,6 +302,7 @@ export interface Discrepancy {
     | "conflict"
     | "orphan"
     | "undecodable-image"
+    | "owner-mismatch"
     | "unknown-table"
     | "verification";
   table?: string;
@@ -330,6 +331,8 @@ export interface ImportReport {
     stored: number;
     sharedOriginals: number;
     verified: number;
+    /** Uploaded for a conversation that was then not imported (conflict or bad image). */
+    unreferenced: number;
   };
   reconciliation: {
     /** Source conversations without a target row (conflicted ones excluded). */
@@ -394,6 +397,10 @@ class Undecodable extends Error {}
 class Images {
   stored = 0;
   shared = 0;
+  unreferenced = 0;
+  /** Uploads of the conversation being converted, counted once it commits. */
+  private pending: { owner: string; hash: string }[] = [];
+  private pendingShared = 0;
   /** owner → sha256s written or referenced in this run, to verify afterwards. */
   readonly written = new Map<string, Set<string>>();
   constructor(
@@ -409,7 +416,7 @@ class Images {
     if (value === null || value === undefined) return null;
     if (typeof value !== "string") throw new Undecodable("not text");
     if (value.startsWith("original:")) {
-      if (write) this.shared++;
+      if (write) this.pendingShared++;
       return value;
     }
     if (value.startsWith("blob:")) {
@@ -442,11 +449,28 @@ class Images {
     const hash = sha256(bytes);
     if (!write) return blobReference(type, hash);
     if (!this.dryRun) await this.store.put(blobKey(owner, hash), bytes, type);
-    this.stored++;
-    let set = this.written.get(owner);
-    if (!set) this.written.set(owner, (set = new Set()));
-    set.add(hash);
+    this.pending.push({ owner, hash });
     return blobReference(type, hash);
+  }
+
+  /** The unit's rows were written: its uploads count and are verified later. */
+  commit() {
+    for (const { owner, hash } of this.pending) {
+      this.stored++;
+      let set = this.written.get(owner);
+      if (!set) this.written.set(owner, (set = new Set()));
+      set.add(hash);
+    }
+    this.shared += this.pendingShared;
+    this.pending = [];
+    this.pendingShared = 0;
+  }
+
+  /** The unit was not imported; objects already uploaded stay, unreferenced. */
+  discard() {
+    if (!this.dryRun) this.unreferenced += this.pending.length;
+    this.pending = [];
+    this.pendingShared = 0;
   }
 }
 
@@ -462,6 +486,22 @@ async function convertRow(
     out[column] = normalize(
       column in row ? row[column] : spec.defaults?.[column],
     );
+  try {
+    await convertImages(spec, out, owner, images);
+  } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new Undecodable(`unreadable JSON in ${spec.table}`);
+    throw error;
+  }
+  return out;
+}
+
+async function convertImages(
+  spec: Spec,
+  out: Row,
+  owner: string,
+  images: Images,
+) {
   switch (spec.table) {
     case "agent_messages":
     case "agent_question_assets":
@@ -494,7 +534,6 @@ async function convertRow(
       break;
     }
   }
-  return out;
 }
 
 /** Re-encode a journal with its inline image blocks stored by reference. */
@@ -552,6 +591,9 @@ async function mergeRow(
   counters: Counters,
 ): Promise<void> {
   const hash = rowHash(row, spec.columns);
+  // Log IDs can be reused once old rows are pruned: an appended row is known by
+  // its source ID and content together.
+  if (spec.merge === "append") sourceKey = `${sourceKey}@${hash}`;
   const ledger = await tx.one<{ row_hash: string; target_key: string | null }>(
     "SELECT row_hash,target_key FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
     [source, spec.table, sourceKey],
@@ -625,6 +667,11 @@ async function mergeRow(
     .map((column) => `${column}=$${spec.columns.indexOf(column) + 1}`)
     .join(" AND ");
   if (spec.merge === "max") {
+    if (Number(target.revision) >= Number(row.revision)) {
+      // The service has moved past the source: nothing to raise.
+      counters.keptTarget++;
+      return;
+    }
     await tx.run(
       `UPDATE ${spec.table} SET revision=GREATEST(revision,$2) WHERE ${keyWhere}`,
       values,
@@ -669,6 +716,29 @@ function snapshot(path: string, directory: string, index: number) {
     .finally(() => source.close());
 }
 
+/**
+ * Rows are read per conversation; legacy tables do not all index that column. The
+ * snapshot is a private copy (already hashed), so it can take the indexes.
+ */
+function indexByConversation(copy: string) {
+  const db = new DatabaseSync(copy);
+  try {
+    for (const spec of CHILDREN) {
+      const columns = (
+        db.prepare(`PRAGMA table_info("${spec.table}")`).all() as {
+          name: string;
+        }[]
+      ).map((column) => column.name);
+      if (columns.includes(spec.conversation!))
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS "import_${spec.table}" ON "${spec.table}"("${spec.conversation}")`,
+        );
+    }
+  } finally {
+    db.close();
+  }
+}
+
 const keyOf = (spec: Spec, row: Row) =>
   spec.merge === "append"
     ? String(row.id)
@@ -689,7 +759,7 @@ export async function importSqlite(
     finishedAt: "",
     ok: false,
     sources: [],
-    images: { stored: 0, sharedOriginals: 0, verified: 0 },
+    images: { stored: 0, sharedOriginals: 0, verified: 0, unreferenced: 0 },
     reconciliation: { missingConversations: 0, mismatchedConversations: 0 },
     discrepancies,
   };
@@ -816,14 +886,30 @@ export async function importSqlite(
           for (const spec of CHILDREN)
             for (const row of rows(spec, `WHERE "${spec.conversation}"=?`, [
               id,
-            ]))
+            ])) {
+              // Images are stored in the space of the row's own owner, which the
+              // service reads it with; a row owned by someone else is reported.
+              const rowOwner =
+                row.owner_id === undefined || row.owner_id === null
+                  ? owner
+                  : String(row.owner_id);
+              if (rowOwner !== owner)
+                discrepancies.push({
+                  source: label,
+                  kind: "owner-mismatch",
+                  table: spec.table,
+                  key: `${id}:${keyOf(spec, row)}`,
+                  detail: "row owner differs from its conversation's owner",
+                });
               converted.push({
                 spec,
                 key: keyOf(spec, row),
-                row: await convertRow(spec, row, owner, images),
+                row: await convertRow(spec, row, rowOwner, images),
               });
+            }
         } catch (error) {
           if (!(error instanceof Undecodable)) throw error;
+          images.discard();
           summary.conflicted++;
           discrepancies.push({
             source: label,
@@ -838,6 +924,7 @@ export async function importSqlite(
           ...counters.get(spec.table)!,
         }));
         let changed = false;
+        let removed = false;
         try {
           await unit(async (tx) => {
             for (const { spec, key, row } of converted) {
@@ -852,10 +939,23 @@ export async function importSqlite(
               }
               if (counter.inserted + counter.updated !== untouched)
                 changed = true;
+              // Deleted from the target since its import (the target's state is
+              // kept): its rows have nowhere to go.
+              if (
+                spec === CONVERSATION &&
+                !(await tx.one(
+                  "SELECT 1 FROM agent_conversations WHERE id=$1",
+                  [id],
+                ))
+              ) {
+                removed = true;
+                return;
+              }
             }
           });
         } catch (error) {
           if (error instanceof ConflictError) {
+            images.discard();
             // Nothing of this conversation was written; restore the counts.
             converted.forEach(({ spec }, index) => {
               const counter = counters.get(spec.table)!;
@@ -878,6 +978,13 @@ export async function importSqlite(
           }
           throw error;
         }
+        if (removed) {
+          images.discard();
+          summary.unchanged++;
+          log(`${label}: conversation ${id} removed in target, kept removed`);
+          continue;
+        }
+        images.commit();
         if (changed) summary.committed++;
         else summary.unchanged++;
         imported.push({ source, id, label });
@@ -949,6 +1056,7 @@ export async function importSqlite(
     for (const [index, { label, path }] of options.sources.entries()) {
       const copy = await snapshot(path, directory, index);
       snapshots.push({ label, copy, sha256: await fileSha256(copy) });
+      indexByConversation(copy);
     }
     if (dryRun)
       await db
@@ -960,6 +1068,7 @@ export async function importSqlite(
               await outer.run("RELEASE SAVEPOINT unit");
             } catch (error) {
               await outer.run("ROLLBACK TO SAVEPOINT unit");
+              await outer.run("RELEASE SAVEPOINT unit");
               throw error;
             }
           };
@@ -995,6 +1104,7 @@ export async function importSqlite(
     if (!dryRun) await countTargets(db);
     report.images.stored = images.stored;
     report.images.sharedOriginals = images.shared;
+    report.images.unreferenced = images.unreferenced;
     report.ok = discrepancies.length === 0;
     report.finishedAt = new Date().toISOString();
     return report;

@@ -1,28 +1,22 @@
 // SQLite → PostgreSQL/S3 import for the stopped-service cutover (docs/migration.md).
 // Usage: node server/migrate.js --source agent=/data/learning.sqlite
 //          [--source learning=/data/old.sqlite] [--report report.json] [--dry-run]
-// Reads DATABASE_URL and S3_* from the environment or ./.env, like the service.
-import { existsSync, writeFileSync } from "node:fs";
+// Reads DATABASE_URL and S3_* from the environment or .env, exactly as the service does.
+import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { z } from "zod";
+import { loadEnvFile, loadStorageConfig, type StorageConfig } from "./config";
 import { openDatabase } from "./infra/db/database";
 import { s3ObjectStore } from "./infra/storage/object-store";
 import { importSqlite, type ImportSource } from "./tools/sqlite-import";
 
-// The same .env as the service, from the working directory.
-if (existsSync(".env")) process.loadEnvFile(".env");
-
-const env = z
-  .object({
-    DATABASE_URL: z.string().regex(/^postgres(?:ql)?:\/\//),
-    S3_ENDPOINT: z.url(),
-    S3_REGION: z.string().min(1).default("us-east-1"),
-    S3_BUCKET: z.string().min(1),
-    S3_ACCESS_KEY_ID: z.string().min(1),
-    S3_SECRET_ACCESS_KEY: z.string().min(1),
-    S3_PREFIX: z.string().default(""),
-  })
-  .safeParse(process.env);
+loadEnvFile();
+let config: StorageConfig;
+try {
+  config = loadStorageConfig();
+} catch (error) {
+  console.error((error as Error).message);
+  process.exit(1);
+}
 const { values } = parseArgs({
   options: {
     source: { type: "string", multiple: true },
@@ -35,14 +29,10 @@ const sources: ImportSource[] = (values.source ?? []).map((value) => {
   if (at < 1) throw new Error(`--source 需要 <名称>=<路径>：${value}`);
   return { label: value.slice(0, at), path: value.slice(at + 1) };
 });
-if (!env.success || !sources.length) {
+if (!sources.length) {
   console.error(
-    "用法：DATABASE_URL=... S3_*=... node migrate.js --source <名称>=<SQLite路径> [--source ...] [--report 报告.json] [--dry-run]",
+    "用法：node migrate.js --source <名称>=<SQLite路径> [--source ...] [--report 报告.json] [--dry-run]",
   );
-  if (!env.success)
-    console.error(
-      env.error.issues.map((issue) => issue.path.join(".")).join(", "),
-    );
   process.exit(1);
 }
 if (new Set(sources.map((source) => source.label)).size !== sources.length) {
@@ -50,7 +40,6 @@ if (new Set(sources.map((source) => source.label)).size !== sources.length) {
   process.exit(1);
 }
 
-const config = env.data;
 const store = s3ObjectStore({
   endpoint: config.S3_ENDPOINT,
   region: config.S3_REGION,
