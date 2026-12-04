@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
@@ -22,10 +23,13 @@ const finish = (unified: "stop" | "length" | "tool-calls" = "stop"): LanguageMod
 function answer(value = "答案"): LanguageModelV4StreamPart[] {
   return [{ type: "text-start", id: "t" }, text(value), { type: "text-end", id: "t" }, finish()];
 }
-function mockModel(parts = answer()) {
-  return new MockLanguageModelV4({ doStream: async () => ({ stream: new ReadableStream<LanguageModelV4StreamPart>({
+function streamParts(parts: LanguageModelV4StreamPart[]) {
+  return { stream: new ReadableStream<LanguageModelV4StreamPart>({
     start(controller) { for (const part of parts) controller.enqueue(part); controller.close(); },
-  }) }) });
+  }) };
+}
+function mockModel(parts = answer()) {
+  return new MockLanguageModelV4({ doStream: async () => streamParts(parts) });
 }
 function modelRef(models: Models) {
   const model = models.getModel(MODEL_REF.provider, MODEL_REF.modelId);
@@ -205,6 +209,34 @@ test("fails empty answers, whitespace, reasoning-only, length, EOF and unsupport
     assert.equal(events.at(-1)?.type, "error");
     assert.equal(events.some((event) => event.type === "done"), false);
   }
+});
+
+test("a 4032x3024 photo can be inspected and answered with no other tutoring tools", async () => {
+  const photo = await readFile(new URL("./fixtures/photo-detail.png", import.meta.url));
+  const provider = new MockLanguageModelV4({ doStream: [
+    streamParts([
+      { type: "tool-call", toolCallId: "crop", toolName: "inspect_chat_photo",
+        input: JSON.stringify({ photo: 1, box: [400, 400, 600, 600] }) },
+      finish("tool-calls"),
+    ]),
+    streamParts(answer("37 × 14 = 518")),
+  ] });
+  const { message } = await collect(createTutoringModels(provider), { messages: [
+    { role: "user", timestamp: 1, content: [{ type: "image", mimeType: "image/png", data: photo.toString("base64") }] },
+  ] });
+  assert.equal(message.stopReason, "stop", message.errorMessage ?? "expected a completed answer");
+  assert.deepEqual(message.content, [{ type: "text", text: "37 × 14 = 518" }]);
+  assert.equal(provider.doStreamCalls.length, 2);
+  const [first, second] = provider.doStreamCalls;
+  assert.deepEqual(first.tools?.map(tool => tool.name), ["inspect_chat_photo"]);
+  const result = second.prompt.find(m => m.role === "tool")?.content[0];
+  assert.ok(result?.type === "tool-result" && result.toolCallId === "crop" && result.output.type === "text");
+  const followup = second.prompt.at(-1);
+  assert.ok(followup?.role === "user");
+  const file = followup.content.find(part => part.type === "file");
+  assert.ok(file?.data.type === "data" && typeof file.data.data === "string");
+  const crop = Buffer.from(file.data.data, "base64");
+  assert.deepEqual([crop.readUInt32BE(16), crop.readUInt32BE(20)], [808, 606]);
 });
 
 test("rejects tool transcripts explicitly rather than silently dropping tool interactions", async () => {

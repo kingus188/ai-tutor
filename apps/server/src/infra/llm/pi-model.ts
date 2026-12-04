@@ -26,7 +26,7 @@ import {
 } from "ai";
 import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../http/errors";
-import { prepareChatImages } from "./chat-images";
+import { attachPhotoDetails, prepareChatImages } from "./chat-images";
 import { callLabel } from "./call-log";
 
 export const MODEL_REF = { provider: "ai-tutor", modelId: "tutor" } as const;
@@ -323,11 +323,13 @@ function streamModel(
               stopWhen: stepCountIs(8),
             }
           : {}),
-        prepareStep: ({ stepNumber }) => {
+        prepareStep: ({ stepNumber, messages }) => {
           calledThisStep = false;
-          return availableTools && stepNumber >= 7
-            ? { toolChoice: "none" as const }
-            : {};
+          return {
+            messages: detail ? attachPhotoDetails(messages) : undefined,
+            ...(availableTools &&
+              stepNumber >= 7 && { toolChoice: "none" as const }),
+          };
         },
         onLanguageModelCallStart: () => {
           if (calledThisStep) onRetry?.();
@@ -402,7 +404,7 @@ function streamModel(
           case "tool-call":
           case "tool-result":
           case "tool-error":
-            if (!tools)
+            if (!availableTools)
               throw new Error("Tutoring tool calls are not supported");
             break;
           case "error":
