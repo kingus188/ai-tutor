@@ -417,7 +417,7 @@ test("a committed turn's late cleanup does not unlock a follow-up turn in the sa
   followUp.release();
 });
 
-test("admission rejections do not consume the caller's per-minute model budget", async (t) => {
+test("capacity rejections do not consume the caller's per-minute model budget", async (t) => {
   const db = openAgentDatabase(":memory:");
   const conversations = new ConversationRepository(db);
   t.after(async () => {
@@ -450,8 +450,8 @@ test("admission rejections do not consume the caller's per-minute model budget",
   const app = createApp({
     model,
     conversations,
-    tutoringAdmission: new TutoringAdmission(10),
-    rateLimit: { requestsPerMinute: 2, trustProxy: false },
+    tutoringAdmission: new TutoringAdmission(1),
+    rateLimit: { requestsPerMinute: 3, trustProxy: false },
     streamEventFlushMs: 0,
   });
   const chat = (owner: string) =>
@@ -467,14 +467,19 @@ test("admission rejections do not consume the caller's per-minute model budget",
   const first = await chat("student-a");
   const reader = first.body!.getReader();
   await reader.read();
-  for (let i = 0; i < 3; i++)
-    assert.equal((await chat("student-a")).status, 409);
+  // Busy retries are refunded; a per-owner rejection is not retried and stays counted.
+  for (let i = 0; i < 4; i++)
+    assert.equal((await chat("student-b")).status, 429);
+  assert.equal((await chat("student-a")).status, 409);
   hold = false;
-  const other = await chat("student-b");
-  assert.equal(other.status, 200);
-  await other.text();
   finish();
   while (!(await reader.read()).done);
+  const other = await chat("student-c");
+  assert.equal(other.status, 200);
+  await other.text();
+  const limited = await chat("student-d");
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).error.code, "RATE_LIMITED");
 });
 
 test("a stalled stateless turn releases the shared slot at the execution deadline", async (t) => {
@@ -515,7 +520,15 @@ test("a stalled stateless turn releases the shared slot at the execution deadlin
   await reader.read();
   assert.equal(admission.active, 1);
   t.mock.timers.tick(5 * 60_000);
-  while (!(await reader.read()).done);
+  let text = "";
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
   t.mock.timers.reset();
   assert.equal(admission.active, 0);
+  // The truncated answer is not mistaken for a complete one.
+  assert.match(text, /EXECUTION_TIMEOUT/);
 });

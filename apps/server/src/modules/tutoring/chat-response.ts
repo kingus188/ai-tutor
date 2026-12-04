@@ -234,6 +234,19 @@ export async function streamTutoringResponse(
       }
     } finally {
       if (operation.signal.aborted) options.failed?.(interruption());
+      // A deadline is not a viewer's choice: say so, or the caller sees a clean end
+      // of stream and takes a truncated answer as complete. Bounded against backpressure.
+      if (
+        interruption() === "EXECUTION_TIMEOUT" &&
+        operation.signal.aborted &&
+        !out.aborted
+      )
+        await Promise.race([
+          out
+            .write(format.error("EXECUTION_TIMEOUT", "回答生成超时"))
+            .catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1000).unref()),
+        ]);
       release();
       requestSignal.removeEventListener("abort", abortRequest);
       if (operation.signal.aborted) out.abort();

@@ -1,6 +1,7 @@
 import { generateText, type LanguageModel } from "ai";
 import { z } from "zod";
 import { callLabel } from "../../infra/llm/call-log";
+import { AppError } from "../../http/errors";
 import { memoryPlanSchema, type TutorMemory } from "./memory.schema";
 import type { MemoryRepository, MemorySnapshot } from "./memory.repository";
 
@@ -85,7 +86,17 @@ export class MemoryService {
   ): Promise<MemoryStatus> {
     const previous = this.learning.get(owner);
     const current = (async () => {
-      await previous?.catch(() => {});
+      if (previous) {
+        // Wait for the earlier pass, but stop waiting as soon as this turn is aborted.
+        let stop!: () => void;
+        const aborted = new Promise<void>((resolve) => (stop = resolve));
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          await Promise.race([previous.catch(() => {}), aborted]);
+        } finally {
+          signal.removeEventListener("abort", stop);
+        }
+      }
       signal.throwIfAborted();
       return this.learnNow(
         owner,
@@ -110,7 +121,15 @@ export class MemoryService {
     signal: AbortSignal,
     admittedSnapshot?: MemorySnapshot,
   ): Promise<MemoryStatus> {
-    const source = this.repository.source(owner, conversationId, position);
+    let source;
+    try {
+      source = this.repository.source(owner, conversationId, position);
+    } catch (error) {
+      // The student cleared the conversation after its answer was committed.
+      if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
+        return "skipped";
+      throw error;
+    }
     if (this.repository.processed(owner, source)) return "unchanged";
     const latest = this.repository.snapshot(owner);
     // A manual correction or deletion since the answer was admitted still cancels learning.

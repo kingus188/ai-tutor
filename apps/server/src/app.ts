@@ -37,6 +37,8 @@ export interface AppDeps {
   conversations?: ConversationRepository;
   /** Share one instance across listeners so both count against the same limits. */
   tutoringAdmission?: TutoringAdmission;
+  /** Share one instance across listeners so per-owner learning stays serialized. */
+  memory?: MemoryService;
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   streamEventFlushMs?: number;
@@ -117,9 +119,11 @@ export function createApp(deps: AppDeps): Hono {
     tutoringRoutes(createTutoringService({ model: deps.model }), {
       conversations: deps.conversations,
       titleModel: deps.titleModel,
-      memory: deps.conversations
-        ? new MemoryService(deps.model, deps.conversations.memories)
-        : undefined,
+      memory:
+        deps.memory ??
+        (deps.conversations
+          ? new MemoryService(deps.model, deps.conversations.memories)
+          : undefined),
       streamEventFlushMs: deps.streamEventFlushMs,
       learningUrl: deps.learningUrl,
       questionsEnabled: deps.questionsEnabled,
