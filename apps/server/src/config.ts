@@ -104,6 +104,8 @@ const configSchema = z
     EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
     QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
     WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
+    // Model-backed tutoring turns across both listeners; each owner holds at most one.
+    TUTORING_MAX_CONCURRENT: z.coerce.number().int().positive().default(10),
     // Keep the former file location so existing quotas and model order survive.
     AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
   })

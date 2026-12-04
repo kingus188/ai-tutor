@@ -22,7 +22,6 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
     f.output(async () =>
       item ? JSON.stringify([item.id]) : JSON.stringify([addition]),
     );
-    const originalStream = f.model.doStream.bind(f.model);
     let finish!: () => void;
     f.model.doStream = async () => ({
       stream: new ReadableStream({
@@ -47,11 +46,14 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
     const reader = response.body!.getReader();
     await reader.read();
     if (action === "concurrent-delete") {
-      f.model.doStream = originalStream;
-      const other = await f.request("/chat", "POST", {
-        messages: [{ role: "user", content: "我喜欢分步讲解" }],
-      });
-      assert.match(await other.text(), /"memoryStatus":"updated"/);
+      // One owner runs one admitted turn at a time (#71), but an earlier turn's
+      // post-answer learning may still land while this answer is streaming.
+      f.repo.apply(
+        owner,
+        f.saved(),
+        memoryPlanSchema.parse([addition]),
+        f.repo.snapshot(owner),
+      );
       [item] = f.repo.list(owner);
     }
     const mutation = await f.request(

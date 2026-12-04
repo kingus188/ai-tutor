@@ -31,6 +31,7 @@ import {
   type SharedOriginals,
 } from "./shared-originals";
 import type { ExecutionRepository } from "./execution.repository";
+import { TutoringAdmission, type AdmissionTicket } from "./admission";
 
 async function restoreExecution(
   execution: ReturnType<ExecutionRepository["detail"]>,
@@ -54,8 +55,10 @@ export function tutoringRoutes(
     memory?: MemoryService;
     learningUrl?: string;
     questionsEnabled?: boolean;
+    admission?: TutoringAdmission;
   } = {},
 ): Hono {
+  const admission = options.admission ?? new TutoringAdmission(10);
   const repository = () => {
     if (!options.conversations)
       throw new AppError(
@@ -102,7 +105,18 @@ export function tutoringRoutes(
     resumeOriginals?: SharedOriginals,
   ) => {
     const scope = owner(c, request.conversationId !== undefined);
-    if (!scope) return streamTutoringResponse(c, tutoring, request, options);
+    if (!scope) {
+      const ticket = admission.admit();
+      try {
+        return await streamTutoringResponse(c, tutoring, request, {
+          ...options,
+          release: ticket.release,
+        });
+      } catch (error) {
+        ticket.release();
+        throw error;
+      }
+    }
     const executions = repository().executions;
     const clientId = resumeId
       ? undefined
@@ -116,6 +130,33 @@ export function tutoringRoutes(
         );
       executions.assertUnusedId(clientId);
     }
+    // Reserve before any await; every exit until the stream owns `release` frees it.
+    const ticket = admission.admit(scope);
+    try {
+      return await admitted(
+        c,
+        request,
+        scope,
+        ticket,
+        clientId,
+        resumeId,
+        resumeOriginals,
+      );
+    } catch (error) {
+      ticket.release();
+      throw error;
+    }
+  };
+  const admitted = async (
+    c: Context,
+    request: TutoringChatRequest,
+    scope: string,
+    ticket: AdmissionTicket,
+    clientId?: string,
+    resumeId?: string,
+    resumeOriginals?: SharedOriginals,
+  ) => {
+    const executions = repository().executions;
     const originals =
       resumeOriginals ??
       originalsFor(c, request.conversationId ?? randomUUID());
@@ -132,6 +173,7 @@ export function tutoringRoutes(
       );
     }
     c.header("X-Conversation-Id", turn.id);
+    ticket.identify(turn.id);
     let executionId: string;
     try {
       if (c.req.raw.signal.aborted)
@@ -156,6 +198,7 @@ export function tutoringRoutes(
       throw error;
     }
     c.header("X-Execution-Id", executionId);
+    ticket.identify(turn.id, executionId);
     const operation = new AbortController();
     const deadline = setTimeout(
       () =>
@@ -167,6 +210,7 @@ export function tutoringRoutes(
     originals?.useExecutionSignal(operation.signal);
     let titleSaved: Promise<void> | undefined;
     const release = () => {
+      ticket.release();
       clearTimeout(deadline);
       turn.release();
       // Allow follow-up turns immediately, but keep the database open at shutdown.
@@ -288,6 +332,10 @@ export function tutoringRoutes(
             },
             questions,
           );
+          // The committed answer is visible and the revision has advanced, so a follow-up
+          // may start now; post-answer memory and title calls are not admitted work.
+          ticket.release();
+          turn.release();
           if (turn.revision === 0 && options.titleModel) {
             const id = turn.id;
             titleSaved = generateConversationTitle(

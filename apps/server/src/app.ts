@@ -23,6 +23,7 @@ import { tutoringRoutes } from "./modules/tutoring/tutoring.routes";
 import type { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createTutoringService } from "./modules/tutoring/tutoring.service";
 import { MemoryService } from "./modules/tutoring/memory.service";
+import type { TutoringAdmission } from "./modules/tutoring/admission";
 import type { CallLog } from "./infra/llm/call-log";
 import {
   type LlmAdminModels,
@@ -34,6 +35,8 @@ export interface AppDeps {
   titleModel?: LanguageModel;
   imageAnalysis?: Omit<ImageAnalysisDeps, "model">;
   conversations?: ConversationRepository;
+  /** Share one instance across listeners so both count against the same limits. */
+  tutoringAdmission?: TutoringAdmission;
   allowedClients?: BlockList;
   rateLimit?: { requestsPerMinute: number; trustProxy: boolean };
   streamEventFlushMs?: number;
@@ -120,6 +123,7 @@ export function createApp(deps: AppDeps): Hono {
       streamEventFlushMs: deps.streamEventFlushMs,
       learningUrl: deps.learningUrl,
       questionsEnabled: deps.questionsEnabled,
+      admission: deps.tutoringAdmission,
     }),
   );
   if (deps.llmAdmin)

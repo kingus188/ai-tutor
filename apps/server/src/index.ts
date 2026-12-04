@@ -11,6 +11,7 @@ import { createModels } from "./infra/llm/models";
 import { ConversationRepository } from "./modules/tutoring/conversation.repository";
 import { createAllowedClients } from "./modules/integration/allowed-clients";
 import { QuestionOrganizer } from "./modules/tutoring/question-organizer";
+import { TutoringAdmission } from "./modules/tutoring/admission";
 
 const envFile = [
   path.resolve(".env"),
@@ -31,6 +32,7 @@ const models = createModels({
 });
 const dependencies = {
   conversations: new ConversationRepository(db),
+  tutoringAdmission: new TutoringAdmission(config.TUTORING_MAX_CONCURRENT),
   model: models.model,
   titleModel: models.model,
   modelCatalog: models.catalog,
