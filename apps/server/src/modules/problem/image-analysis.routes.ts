@@ -452,9 +452,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         messages: [{ role: "user", content }],
         abortSignal: c.req.raw.signal,
         maxRetries: 0,
-        providerOptions: {
-          aiTutor: { ...callLabel("solve", modelId).aiTutor, worksheet: true },
-        },
+        providerOptions: callLabel("solve", modelId),
       });
     } catch (error) {
       if (c.req.raw.signal.aborted)

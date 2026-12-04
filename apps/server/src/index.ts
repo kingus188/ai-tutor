@@ -28,7 +28,6 @@ const models = createModels({
   dailyCalls: config.LLM_DAILY_CALL_LIMIT,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
-  worksheetMaxOutputTokens: config.WORKSHEET_MAX_OUTPUT_TOKENS,
 });
 const dependencies = {
   conversations: new ConversationRepository(db),

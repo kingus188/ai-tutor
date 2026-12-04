@@ -18,7 +18,6 @@ export function createModels(options: {
   dailyCalls: number;
   maxOutputTokens: number;
   worksheetModelId?: string;
-  worksheetMaxOutputTokens?: number;
   now?: () => number;
   // 测试用：替换真正的服务商模型
   provider?: (profile: ModelProfile) => ProviderModel;
@@ -42,7 +41,6 @@ export function createModels(options: {
     db,
     dailyCalls: options.dailyCalls,
     maxOutputTokens: options.maxOutputTokens,
-    worksheetMaxOutputTokens: options.worksheetMaxOutputTokens,
     now,
   });
   const routed: RoutedModels = new Map(

@@ -16,3 +16,9 @@ deploy/docker/run.sh ai-tutor:agent
 镜像不发布 Web 端口，主入口 HOST 仍不允许 0.0.0.0。原 `/app/data/auth.sqlite` 和学习业务表保留，不参与 Agent 请求。
 
 容器健康检查检查内部 `/health`。`npm run verify:public-api` 验证打包后的 Node 服务，不等同于 Docker 构建、目标机器网络或真实模型验收。
+
+## 55.10 容器升级
+
+1. 要保留整卷现有的 32768 上限，将部署用的 `.env` 中的 `LLM_MAX_OUTPUT_TOKENS` 从 16384 改为 32768，删除 `WORKSHEET_MAX_OUTPUT_TOKENS`。普通问答也将获得 32768 的单次输出上限。
+2. 在新版本源码目录执行 `docker build -t ai-tutor:agent .`。按现有部署流程停止并移除旧容器，保留数据卷。
+3. 使用更新后的 `.env` 执行 `deploy/docker/run.sh ai-tutor:agent` 重建容器，沿用原 `NAME`、`DATA_VOLUME`、`NETWORK_MODE` 和 `RUOYU_PORT` 设置。确认容器健康状态为 `healthy`。
