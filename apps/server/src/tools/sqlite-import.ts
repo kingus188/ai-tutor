@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import {
+  copyFileSync,
+  createReadStream,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+} from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -349,6 +355,32 @@ export interface ImportReport {
 }
 
 class ConflictError extends Error {}
+
+/**
+ * A row the target refuses (unique, check, not-null or foreign key: SQLSTATE class
+ * 23) is a conflict of its unit, reported, not a failure of the whole run.
+ */
+async function merging(
+  spec: Spec,
+  counters: Counters,
+  merge: () => Promise<void>,
+) {
+  try {
+    await merge();
+  } catch (error) {
+    const { code, constraint } = (error ?? {}) as {
+      code?: unknown;
+      constraint?: unknown;
+    };
+    if (typeof code === "string" && code.startsWith("23")) {
+      counters.conflicts++;
+      throw new ConflictError(
+        `rejected by the target (${typeof constraint === "string" ? constraint : code})`,
+      );
+    }
+    throw error;
+  }
+}
 class Rollback extends Error {}
 class Orphan extends Error {}
 
@@ -443,11 +475,17 @@ const list = (value: unknown): Record<string, unknown>[] => {
 /** Image references and uploads of one run. */
 class Images {
   stored = 0;
-  shared = 0;
-  unreferenced = 0;
+  /** Distinct shared-original references of committed conversations. */
+  readonly shared = new Set<string>();
+  /** Distinct objects uploaded for conversations that were then not imported. */
+  readonly unreferenced = new Set<string>();
+  /** Objects of skipped (unchanged) conversations, read back to confirm they exist. */
+  readonly checked = new Map<string, Set<string>>();
+  /** Objects a conversation refers to, collected while computing references only. */
+  seen: { owner: string; hash: string }[] = [];
   /** Uploads of the conversation being converted, counted once it commits. */
   private pending: { owner: string; hash: string }[] = [];
-  private pendingShared = 0;
+  private pendingShared = new Set<string>();
   /** owner → sha256s written or referenced in this run, to verify afterwards. */
   readonly written = new Map<string, Set<string>>();
   constructor(
@@ -469,7 +507,7 @@ class Images {
     if (value === null || value === undefined) return null;
     if (typeof value !== "string") throw new Undecodable("not text");
     if (value.startsWith("original:")) {
-      if (write) this.pendingShared++;
+      if (write) this.pendingShared.add(value);
       return checkedRef(value);
     }
     if (value.startsWith("blob:")) return checkedRef(value);
@@ -497,7 +535,10 @@ class Images {
         : sniff(bytes);
     if (!type) throw new Undecodable("unrecognized image content");
     const hash = sha256(bytes);
-    if (!write) return blobReference(type, hash);
+    if (!write) {
+      this.seen.push({ owner, hash });
+      return blobReference(type, hash);
+    }
     if (!this.dryRun) await this.store.put(blobKey(owner, hash), bytes, type);
     this.pending.push({ owner, hash });
     return blobReference(type, hash);
@@ -513,16 +554,35 @@ class Images {
       if (!set) this.written.set(owner, (set = new Set()));
       set.add(hash);
     }
-    if (changed) this.shared += this.pendingShared;
+    if (changed) for (const ref of this.pendingShared) this.shared.add(ref);
     this.pending = [];
-    this.pendingShared = 0;
+    this.pendingShared = new Set();
+  }
+
+  /**
+   * Whether every object in `seen` is in the store with its bytes: a conversation
+   * imported unchanged before may skip its uploads only then (the store may have
+   * changed since, e.g. another bucket or prefix).
+   */
+  async present() {
+    for (const { owner, hash } of this.seen) {
+      if (this.checked.get(owner)?.has(hash)) continue;
+      const bytes = await this.store.get(blobKey(owner, hash));
+      if (!bytes || sha256(bytes) !== hash) return false;
+      let set = this.checked.get(owner);
+      if (!set) this.checked.set(owner, (set = new Set()));
+      set.add(hash);
+    }
+    return true;
   }
 
   /** The unit was not imported; objects already uploaded stay, unreferenced. */
   discard() {
-    if (!this.dryRun) this.unreferenced += this.pending.length;
+    if (!this.dryRun)
+      for (const { owner, hash } of this.pending)
+        this.unreferenced.add(`${owner}/${hash}`);
     this.pending = [];
-    this.pendingShared = 0;
+    this.pendingShared = new Set();
   }
 }
 
@@ -759,13 +819,34 @@ async function fileSha256(path: string) {
   return hash.digest("hex");
 }
 
-function snapshot(path: string, directory: string, index: number) {
+async function snapshot(path: string, directory: string, index: number) {
   // A backup reads a consistent state, including transactions committed to the WAL.
   const copy = join(directory, `${index}.sqlite`);
-  const source = new DatabaseSync(path, { readOnly: true });
-  return backup(source, copy)
-    .then(() => copy)
-    .finally(() => source.close());
+  let source: DatabaseSync;
+  try {
+    source = new DatabaseSync(path, { readOnly: true });
+    try {
+      // Opening is lazy; the first read is what fails in a read-only directory.
+      source.prepare("SELECT count(*) FROM sqlite_master").get();
+    } catch (error) {
+      source.close();
+      throw error;
+    }
+  } catch {
+    // A WAL-mode file in a read-only directory (a backup mounted :ro) cannot be
+    // opened in place: SQLite needs its -shm beside it. The service is stopped, so
+    // the file and its WAL are copied together and opened from the private copy.
+    const local = join(directory, `${index}.source.sqlite`);
+    copyFileSync(path, local);
+    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${local}-wal`);
+    source = new DatabaseSync(local, { readOnly: true });
+  }
+  try {
+    await backup(source, copy);
+    return copy;
+  } finally {
+    source.close();
+  }
 }
 
 /**
@@ -1000,7 +1081,7 @@ export async function importSqlite(
                 row.owner_id === undefined || row.owner_id === null
                   ? owner
                   : String(row.owner_id);
-              if (rowOwner !== owner && images.writing)
+              if (rowOwner !== owner && !images.writing)
                 report.warnings.push({
                   source: label,
                   kind: "owner-mismatch",
@@ -1021,9 +1102,13 @@ export async function importSqlite(
           // References first, without uploading: a conversation imported before
           // exactly as it is now has its objects stored already.
           images.writing = false;
+          images.seen = [];
           converted = await convertAll();
           images.writing = true;
-          if (!(await importedUnchanged(reader, label, converted)))
+          if (
+            !(await importedUnchanged(reader, label, converted)) ||
+            !(await images.present())
+          )
             converted = await convertAll();
         } catch (error) {
           images.writing = true;
@@ -1050,7 +1135,9 @@ export async function importSqlite(
               const counter = counters.get(spec.table)!;
               const untouched = counter.inserted + counter.updated;
               try {
-                await mergeRow(tx, label, spec, key, row, counter);
+                await merging(spec, counter, () =>
+                  mergeRow(tx, label, spec, key, row, counter),
+                );
               } catch (error) {
                 if (error instanceof ConflictError)
                   throw Object.assign(error, { table: spec.table, key });
@@ -1129,7 +1216,9 @@ export async function importSqlite(
                   ))
                 )
                   throw new Orphan();
-                await mergeRow(tx, label, spec, key, row, counter);
+                await merging(spec, counter, () =>
+                  mergeRow(tx, label, spec, key, row, counter),
+                );
               });
             } catch (error) {
               if (error instanceof Orphan)
@@ -1203,8 +1292,9 @@ export async function importSqlite(
           await outer.run("SET LOCAL idle_in_transaction_session_timeout = 0");
           reader = outer;
           await importAll();
-          // Counts as the run left them, before everything is rolled back.
+          // Counts and comparisons as the run left them, before the rollback.
           await countTargets(outer);
+          await reconcile(outer, imported, images, report);
           throw new Rollback();
         })
         .catch((error) => {
@@ -1229,14 +1319,18 @@ export async function importSqlite(
             });
         }
     }
+    // Objects of unchanged conversations were read back before skipping them.
+    for (const [owner, hashes] of images.checked)
+      for (const hash of hashes)
+        if (!images.written.get(owner)?.has(hash)) report.images.verified++;
     if (!dryRun) await countTargets(db);
     // Distinct objects, comparable with `verified`.
     report.images.stored = [...images.written.values()].reduce(
       (sum, hashes) => sum + hashes.size,
       0,
     );
-    report.images.sharedOriginals = images.shared;
-    report.images.unreferenced = images.unreferenced;
+    report.images.sharedOriginals = images.shared.size;
+    report.images.unreferenced = images.unreferenced.size;
     report.ok = discrepancies.length === 0;
     report.finishedAt = new Date().toISOString();
     return report;
@@ -1248,7 +1342,7 @@ export async function importSqlite(
 
 /** Compare each imported conversation's message sequence between source and target. */
 async function reconcile(
-  db: Database,
+  db: Queryable,
   imported: { source: DatabaseSync; id: string; label: string }[],
   images: Images,
   report: ImportReport,

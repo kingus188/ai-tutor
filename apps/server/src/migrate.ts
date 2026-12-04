@@ -2,7 +2,7 @@
 // Usage: node server/migrate.js --source agent=/data/learning.sqlite
 //          [--source learning=/data/old.sqlite] [--report report.json] [--dry-run]
 // Reads DATABASE_URL and S3_* from the environment or .env, exactly as the service does.
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadEnvFile, loadStorageConfig, type StorageConfig } from "./config";
 import { openDatabase } from "./infra/db/database";
@@ -26,7 +26,10 @@ const { values } = parseArgs({
 });
 const sources: ImportSource[] = (values.source ?? []).map((value) => {
   const at = value.indexOf("=");
-  if (at < 1) throw new Error(`--source 需要 <名称>=<路径>：${value}`);
+  if (at < 1) {
+    console.error(`--source 需要 <名称>=<路径>：${value}`);
+    process.exit(1);
+  }
   return { label: value.slice(0, at), path: value.slice(at + 1) };
 });
 if (!sources.length) {
@@ -52,7 +55,8 @@ await store.check();
 // Fail before importing, not after, if the report cannot be written.
 if (values.report) {
   try {
-    writeFileSync(values.report, "", { mode: 0o600 });
+    // Appending nothing: an earlier report stays until this run's replaces it.
+    closeSync(openSync(values.report, "a", 0o600));
     chmodSync(values.report, 0o600);
   } catch (error) {
     console.error(`无法写入报告 ${values.report}：${(error as Error).message}`);

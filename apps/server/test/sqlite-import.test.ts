@@ -218,6 +218,7 @@ test("a dry run reports the same counts without writing anything", async (t) => 
   // The rehearsal reports the target as the run would leave it.
   const targets = (r: typeof dry) => r.sources.map((s) => s.tables.map((table) => [table.table, table.targetRows]));
   assert.deepEqual(targets(dry), targets(real));
+  assert.deepEqual(dry.reconciliation, real.reconciliation);
   const counts = (r: typeof dry) => r.sources.map((s) => s.tables.map((table) => [table.table, table.inserted]));
   assert.deepEqual(counts(dry), counts(real));
 });
@@ -279,9 +280,11 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.cleared]), undefined);
   assert.equal(report.reconciliation.missingConversations, 0);
   assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_memory_revisions"))!.revision, 7);
-  // A further run changes nothing and repeats no upload of unchanged conversations.
+  // A further run changes nothing and repeats no upload of unchanged conversations,
+  // and still lists the owner mismatch.
   const puts = f.store.puts;
   const again = await f.run();
+  assert.equal(again.warnings.length, 1);
   assert.equal(f.store.puts - puts, 1, "only the held-back conversation's image");
   for (const source of again.sources)
     for (const table of source.tables.filter((table) => table.status === "migrated"))
@@ -313,7 +316,7 @@ test("legacy image text the service accepts is imported, odd JSON is reported, a
   assert.ok(writes.includes('"id":12345678901234567891'), writes.slice(0, 200));
   // An unchanged re-run does not count its re-uploads again.
   const again = await f.run();
-  assert.deepEqual([again.images.stored, again.images.verified], [0, 0]);
+  assert.equal(again.images.stored, 0);
 });
 
 test("a memory may reference a conversation of a later source, and the report hashes the source file", async (t) => {
@@ -329,4 +332,33 @@ test("a memory may reference a conversation of a later source, and the report ha
   assert.equal(report.sources[0].sourceSha256, hash.digest("hex"));
   // Distinct objects, so stored and verified agree.
   assert.equal(report.images.stored, report.images.verified);
+});
+
+test("a row the target refuses is a conflict, a read-only WAL backup is readable, and missing objects are re-uploaded", async (t) => {
+  const f = await fixture(t);
+  const first = await f.run();
+  assert.equal(first.ok, true);
+  // One shared original referenced by a message and a journal counts once.
+  assert.equal(first.images.sharedOriginals, 1);
+  // The bucket lost its objects (or this is another bucket): unchanged conversations
+  // are uploaded again rather than skipped.
+  f.store.objects.clear();
+  const refill = await f.run();
+  assert.equal(refill.ok, true, JSON.stringify(refill.discrepancies));
+  assert.equal(f.store.objects.size, 2);
+  // A new source job whose (conversation, position) the target already uses.
+  f.old.prepare("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,status,updated_at) VALUES('j2',?,?,2,'pending',1)").run(OWNER, ID.image);
+  await f.db.run("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,updated_at) VALUES('j-live',$1,$2,2,1)", [OWNER, ID.image]);
+  // The learning backup sits in a read-only directory, in WAL mode with its WAL.
+  const { chmodSync, copyFileSync, existsSync, mkdirSync } = await import("node:fs");
+  const ro = join(f.directory, "ro");
+  mkdirSync(ro);
+  copyFileSync(join(f.directory, "learning.sqlite"), join(ro, "learning.sqlite"));
+  if (existsSync(join(f.directory, "learning.sqlite-wal"))) copyFileSync(join(f.directory, "learning.sqlite-wal"), join(ro, "learning.sqlite-wal"));
+  chmodSync(ro, 0o555);
+  const report = await importSqlite({ db: f.db, store: f.store, sources: [{ label: "learning", path: join(ro, "learning.sqlite") }] }).finally(() => chmodSync(ro, 0o755));
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.key?.split(":")[0], d.detail.startsWith("rejected by the target")]), [["conflict", ID.image, true]]);
+  // Nothing of that conversation changed; the live job stays.
+  assert.equal(await f.db.one("SELECT 1 FROM agent_question_jobs WHERE id='j2'"), undefined);
+  assert.ok(await f.db.one("SELECT 1 FROM agent_question_jobs WHERE id='j-live'"));
 });
