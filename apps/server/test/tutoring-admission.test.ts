@@ -532,3 +532,76 @@ test("a stalled stateless turn releases the shared slot at the execution deadlin
   // The truncated answer is not mistaken for a complete one.
   assert.match(text, /EXECUTION_TIMEOUT/);
 });
+
+test("a deadline that fires after the answer is saved does not report a timeout", async (t) => {
+  const db = openAgentDatabase(":memory:");
+  const conversations = new ConversationRepository(db);
+  t.after(async () => {
+    await conversations.executions.shutdown();
+    db.close();
+  });
+  let streamed = false,
+    learning = false;
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "text-start", id: "a" });
+          controller.enqueue({ type: "text-delta", id: "a", delta: "解答" });
+          controller.enqueue({ type: "text-end", id: "a" });
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: "stop", raw: undefined },
+            usage,
+          });
+          controller.close();
+          streamed = true;
+        },
+      }),
+    }),
+    // Learning waits until the deadline aborts it.
+    doGenerate: async ({ abortSignal }) => {
+      if (streamed) {
+        learning = true;
+        await new Promise((_, reject) =>
+          abortSignal!.addEventListener("abort", () =>
+            reject(abortSignal!.reason),
+          ),
+        );
+      }
+      return {
+        content: [{ type: "text", text: "[]" }],
+        finishReason: { unified: "stop", raw: undefined },
+        usage,
+        warnings: [],
+      };
+    },
+  });
+  const app = createApp({
+    model,
+    conversations,
+    tutoringAdmission: new TutoringAdmission(10),
+    streamEventFlushMs: 0,
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const response = await app.request(base + "/chat", {
+    method: "POST",
+    headers: {
+      "X-Agent-Owner": "student-a",
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ messages: [{ role: "user", content: "问题" }] }),
+  });
+  const id = response.headers.get("X-Execution-Id")!;
+  const text = response.text();
+  while (!learning) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(5 * 60_000);
+  const output = await text;
+  t.mock.timers.reset();
+  assert.doesNotMatch(output, /EXECUTION_TIMEOUT/);
+  assert.equal(
+    conversations.executions.detail("student-a", id).status,
+    "completed",
+  );
+});

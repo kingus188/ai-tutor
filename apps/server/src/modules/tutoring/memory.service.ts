@@ -84,33 +84,37 @@ export class MemoryService {
     signal: AbortSignal,
     admittedSnapshot?: MemorySnapshot,
   ): Promise<MemoryStatus> {
-    const previous = this.learning.get(owner);
-    const current = (async () => {
-      if (previous) {
-        // Wait for the earlier pass, but stop waiting as soon as this turn is aborted.
-        let stop!: () => void;
-        const aborted = new Promise<void>((resolve) => (stop = resolve));
-        signal.addEventListener("abort", stop, { once: true });
-        try {
-          await Promise.race([previous.catch(() => {}), aborted]);
-        } finally {
-          signal.removeEventListener("abort", stop);
-        }
-      }
-      signal.throwIfAborted();
-      return this.learnNow(
-        owner,
-        conversationId,
-        position,
-        signal,
-        admittedSnapshot,
-      );
-    })();
-    this.learning.set(owner, current);
+    // The chain entry settles only after the earlier pass, even if this turn is
+    // aborted while queued, so a later pass never overlaps a running one.
+    const chained = (this.learning.get(owner) ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        signal.throwIfAborted();
+        return this.learnNow(
+          owner,
+          conversationId,
+          position,
+          signal,
+          admittedSnapshot,
+        );
+      });
+    this.learning.set(owner, chained);
+    void chained
+      .catch(() => {})
+      .finally(() => {
+        if (this.learning.get(owner) === chained) this.learning.delete(owner);
+      });
+    // The caller stops waiting as soon as its turn is aborted.
+    signal.throwIfAborted();
+    let stop!: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      stop = () => reject(signal.reason);
+    });
+    signal.addEventListener("abort", stop, { once: true });
     try {
-      return await current;
+      return await Promise.race([chained, aborted]);
     } finally {
-      if (this.learning.get(owner) === current) this.learning.delete(owner);
+      signal.removeEventListener("abort", stop);
     }
   }
 

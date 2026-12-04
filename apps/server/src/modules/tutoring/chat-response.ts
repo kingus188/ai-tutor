@@ -182,6 +182,7 @@ export async function streamTutoringResponse(
     };
     let answer = "";
     let saving = false;
+    let committed = false;
     try {
       for await (const piece of chunks) {
         if (operation.signal.aborted) break;
@@ -196,6 +197,7 @@ export async function streamTutoringResponse(
       saving = true;
       // The final cancellation check and history transaction are synchronous.
       options.complete?.(answer);
+      committed = true;
       if (options.learnMemories) {
         try {
           const status = await options.learnMemories(operation.signal);
@@ -233,10 +235,14 @@ export async function streamTutoringResponse(
         } else await write(format.interrupted);
       }
     } finally {
-      if (operation.signal.aborted) options.failed?.(interruption());
+      // After the answer is saved, a late abort (e.g. during memory learning) is not
+      // a failure: the execution is completed and the history holds the answer.
+      if (operation.signal.aborted && !committed)
+        options.failed?.(interruption());
       // A deadline is not a viewer's choice: say so, or the caller sees a clean end
       // of stream and takes a truncated answer as complete. Bounded against backpressure.
       if (
+        !committed &&
         interruption() === "EXECUTION_TIMEOUT" &&
         operation.signal.aborted &&
         !out.aborted

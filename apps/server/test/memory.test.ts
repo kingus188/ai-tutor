@@ -656,3 +656,72 @@ test("a learning pass queued behind another stops waiting when its turn is abort
   release();
   assert.equal(await earlier, "unchanged");
 });
+
+test("an aborted queued pass does not let a later pass overlap the running one", async (t) => {
+  const f = fixture(t);
+  const sources = [
+    f.saved("我喜欢分步讲解"),
+    f.saved("我喜欢图示讲解"),
+    f.saved("我喜欢先讲思路"),
+  ];
+  let running = 0,
+    overlapped = false;
+  const gates: (() => void)[] = [];
+  f.output(async () => {
+    running++;
+    if (running > 1) overlapped = true;
+    await new Promise<void>((resolve) => gates.push(resolve));
+    running--;
+    return "[]";
+  });
+  const learn = (index: number, signal: AbortSignal) =>
+    f.memory.learn(
+      owner,
+      sources[index].conversationId,
+      sources[index].position,
+      signal,
+    );
+  const first = learn(0, AbortSignal.timeout(5000));
+  const stop = new AbortController();
+  const second = learn(1, stop.signal);
+  const third = learn(2, AbortSignal.timeout(5000));
+  stop.abort();
+  await assert.rejects(second);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The third pass is still queued behind the first, not running beside it.
+  assert.equal(gates.length, 1);
+  gates.shift()!();
+  assert.equal(await first, "unchanged");
+  while (!gates.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  gates.shift()!();
+  assert.equal(await third, "unchanged");
+  assert.equal(overlapped, false);
+});
+
+test("an already aborted pass does not wait for the earlier one", async (t) => {
+  const f = fixture(t);
+  const first = f.saved("我喜欢分步讲解"),
+    second = f.saved("我喜欢图示讲解");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  f.output(async () => {
+    await gate;
+    return "[]";
+  });
+  const earlier = f.memory.learn(
+    owner,
+    first.conversationId,
+    first.position,
+    AbortSignal.timeout(5000),
+  );
+  await assert.rejects(
+    f.memory.learn(
+      owner,
+      second.conversationId,
+      second.position,
+      AbortSignal.abort(),
+    ),
+  );
+  release();
+  await earlier;
+});
