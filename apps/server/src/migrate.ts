@@ -2,7 +2,7 @@
 // Usage: node server/migrate.js --source agent=/data/learning.sqlite
 //          [--source learning=/data/old.sqlite] [--report report.json] [--dry-run]
 // Reads DATABASE_URL and S3_* from the environment or .env, exactly as the service does.
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadEnvFile, loadStorageConfig, type StorageConfig } from "./config";
 import { openDatabase } from "./infra/db/database";
@@ -49,6 +49,16 @@ const store = s3ObjectStore({
   prefix: config.S3_PREFIX,
 });
 await store.check();
+// Fail before importing, not after, if the report cannot be written.
+if (values.report) {
+  try {
+    writeFileSync(values.report, "", { mode: 0o600 });
+    chmodSync(values.report, 0o600);
+  } catch (error) {
+    console.error(`无法写入报告 ${values.report}：${(error as Error).message}`);
+    process.exit(1);
+  }
+}
 const db = await openDatabase(config.DATABASE_URL);
 try {
   const report = await importSqlite({
@@ -59,8 +69,18 @@ try {
     log: (line) => console.log(line),
   });
   const text = JSON.stringify(report, null, 2);
-  if (values.report) writeFileSync(values.report, text + "\n", { mode: 0o600 });
-  else console.log(text);
+  let written = false;
+  if (values.report)
+    try {
+      writeFileSync(values.report, text + "\n", { mode: 0o600 });
+      chmodSync(values.report, 0o600);
+      written = true;
+    } catch (error) {
+      console.error(
+        `报告写入失败（${(error as Error).message}），改为输出到标准输出：`,
+      );
+    }
+  if (!written) console.log(text);
   console.log(
     report.ok
       ? `完成：没有差异${report.dryRun ? "（演练，未写入）" : ""}`

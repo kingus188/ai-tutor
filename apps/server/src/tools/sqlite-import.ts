@@ -318,6 +318,9 @@ export interface ImportReport {
   ok: boolean;
   sources: {
     label: string;
+    /** The file given with --source, to match against the archived copy. */
+    sourceSha256: string;
+    /** The consistent copy the import read (includes committed WAL content). */
     snapshotSha256: string;
     tables: TableReport[];
     conversations: {
@@ -341,6 +344,8 @@ export interface ImportReport {
     mismatchedConversations: number;
   };
   discrepancies: Discrepancy[];
+  /** Imported, but worth a look (e.g. owner-mismatch); does not affect `ok`. */
+  warnings: Discrepancy[];
 }
 
 class ConflictError extends Error {}
@@ -454,7 +459,13 @@ class Images {
    * A stored reference for an image slot value; references pass through. With
    * `write` false only the reference is computed (reconciliation).
    */
-  async ref(owner: string, value: unknown, write = true): Promise<unknown> {
+  /** Off while checking whether a conversation needs its images uploaded at all. */
+  writing = true;
+  async ref(
+    owner: string,
+    value: unknown,
+    write = this.writing,
+  ): Promise<unknown> {
     if (value === null || value === undefined) return null;
     if (typeof value !== "string") throw new Undecodable("not text");
     if (value.startsWith("original:")) {
@@ -474,7 +485,7 @@ class Images {
     owner: string,
     mimeType: string | undefined,
     base64: string,
-    write = true,
+    write = this.writing,
   ) {
     const bytes = decodeBase64(base64);
     if (!bytes) throw new Undecodable("invalid base64");
@@ -498,7 +509,6 @@ class Images {
    */
   commit(changed: boolean) {
     for (const { owner, hash } of changed ? this.pending : []) {
-      this.stored++;
       let set = this.written.get(owner);
       if (!set) this.written.set(owner, (set = new Set()));
       set.add(hash);
@@ -674,8 +684,9 @@ async function mergeRow(
     keyValues,
   );
   if (!target) {
-    if (ledger && ledger.row_hash === hash) {
-      // Imported before and removed by the service since (e.g. a finished draft).
+    if (ledger && (ledger.row_hash === hash || spec === CONVERSATION)) {
+      // Imported before and removed since: by the service (e.g. a finished draft),
+      // or a conversation an operator deleted, which stays deleted.
       counters.keptTarget++;
       return;
     }
@@ -780,6 +791,28 @@ function indexByConversation(copy: string) {
   }
 }
 
+type Converted = { spec: Spec; key: string; row: Row };
+
+/** Whether every row is recorded in the ledger with exactly this content. */
+async function importedUnchanged(
+  q: Queryable,
+  source: string,
+  rows: Converted[],
+) {
+  const ledger = new Map(
+    (
+      await q.query<{ table_name: string; row_key: string; row_hash: string }>(
+        "SELECT table_name,row_key,row_hash FROM agent_import_ledger WHERE source=$1 AND row_key = ANY($2)",
+        [source, [...new Set(rows.map((row) => row.key))]],
+      )
+    ).map((row) => [`${row.table_name}\n${row.row_key}`, row.row_hash]),
+  );
+  return rows.every(
+    ({ spec, key, row }) =>
+      ledger.get(`${spec.table}\n${key}`) === rowHash(row, spec.columns),
+  );
+}
+
 const keyOf = (spec: Spec, row: Row) =>
   spec.merge === "append"
     ? String(row.id)
@@ -803,6 +836,7 @@ export async function importSqlite(
     images: { stored: 0, sharedOriginals: 0, verified: 0, unreferenced: 0 },
     reconciliation: { missingConversations: 0, mismatchedConversations: 0 },
     discrepancies,
+    warnings: [],
   };
   // Conversations whose rows reached the target in this run, for reconciliation.
   const imported: { source: DatabaseSync; id: string; label: string }[] = [];
@@ -814,9 +848,24 @@ export async function importSqlite(
   let unit = (fn: (tx: Queryable) => Promise<void>) => db.transaction(fn);
   // Snapshots and their hashes are taken first: a dry run's single transaction
   // must not sit idle while a large file is copied.
-  const snapshots: { label: string; copy: string; sha256: string }[] = [];
+  const snapshots: {
+    label: string;
+    copy: string;
+    sha256: string;
+    sourceSha256: string;
+  }[] = [];
+  // Reads within the current unit's transaction (the dry run's single one).
+  let reader: Queryable = db;
+  // Memories, counters and logs of every source run after all conversations, which
+  // they may reference across sources.
+  const later: (() => Promise<void>)[] = [];
   const importAll = async () => {
-    for (const { label, copy, sha256: snapshotSha256 } of snapshots) {
+    for (const {
+      label,
+      copy,
+      sha256: snapshotSha256,
+      sourceSha256,
+    } of snapshots) {
       const source = new DatabaseSync(copy, { readOnly: true });
       opened.push(source);
       const tables = (
@@ -933,9 +982,8 @@ export async function importSqlite(
       for (const conversation of conversations) {
         const id = String(conversation.id);
         const owner = String(conversation.owner_id);
-        let converted: { spec: Spec; key: string; row: Row }[];
-        try {
-          converted = [
+        const convertAll = async () => {
+          const converted: Converted[] = [
             {
               spec: CONVERSATION,
               key: id,
@@ -952,8 +1000,8 @@ export async function importSqlite(
                 row.owner_id === undefined || row.owner_id === null
                   ? owner
                   : String(row.owner_id);
-              if (rowOwner !== owner)
-                discrepancies.push({
+              if (rowOwner !== owner && images.writing)
+                report.warnings.push({
                   source: label,
                   kind: "owner-mismatch",
                   table: spec.table,
@@ -966,7 +1014,19 @@ export async function importSqlite(
                 row: await convertRow(spec, row, rowOwner, images),
               });
             }
+          return converted;
+        };
+        let converted: Converted[];
+        try {
+          // References first, without uploading: a conversation imported before
+          // exactly as it is now has its objects stored already.
+          images.writing = false;
+          converted = await convertAll();
+          images.writing = true;
+          if (!(await importedUnchanged(reader, label, converted)))
+            converted = await convertAll();
         } catch (error) {
+          images.writing = true;
           if (!(error instanceof Undecodable)) throw error;
           images.discard();
           summary.conflicted++;
@@ -1051,56 +1111,59 @@ export async function importSqlite(
           `${label}: conversation ${id} ${changed ? "imported" : "unchanged"}`,
         );
       }
-      // Memories, counters and logs, after the conversations they may reference.
-      for (const spec of OTHERS) {
-        const counter = counters.get(spec.table);
-        if (!counter) continue;
-        for (const raw of rows(spec)) {
-          const key = keyOf(spec, raw);
-          const row = await convertRow(spec, raw, "", images);
-          try {
-            await unit(async (tx) => {
-              if (
-                spec.table === "agent_memories" &&
-                row.source_conversation_id !== null &&
-                !(await tx.one(
-                  "SELECT 1 FROM agent_conversations WHERE id=$1",
-                  [row.source_conversation_id],
-                ))
-              )
-                throw new Orphan();
-              await mergeRow(tx, label, spec, key, row, counter);
-            });
-          } catch (error) {
-            if (error instanceof Orphan)
-              discrepancies.push({
-                source: label,
-                kind: "orphan",
-                table: spec.table,
-                key,
-                detail: "source conversation not in target",
+      later.push(async () => {
+        for (const spec of OTHERS) {
+          const counter = counters.get(spec.table);
+          if (!counter) continue;
+          for (const raw of rows(spec)) {
+            const key = keyOf(spec, raw);
+            const row = await convertRow(spec, raw, "", images);
+            try {
+              await unit(async (tx) => {
+                if (
+                  spec.table === "agent_memories" &&
+                  row.source_conversation_id !== null &&
+                  !(await tx.one(
+                    "SELECT 1 FROM agent_conversations WHERE id=$1",
+                    [row.source_conversation_id],
+                  ))
+                )
+                  throw new Orphan();
+                await mergeRow(tx, label, spec, key, row, counter);
               });
-            else if (error instanceof ConflictError)
-              discrepancies.push({
-                source: label,
-                kind: "conflict",
-                table: spec.table,
-                key,
-                detail: error.message,
-              });
-            else throw error;
+            } catch (error) {
+              if (error instanceof Orphan)
+                discrepancies.push({
+                  source: label,
+                  kind: "orphan",
+                  table: spec.table,
+                  key,
+                  detail: "source conversation not in target",
+                });
+              else if (error instanceof ConflictError)
+                discrepancies.push({
+                  source: label,
+                  kind: "conflict",
+                  table: spec.table,
+                  key,
+                  detail: error.message,
+                });
+              else throw error;
+            }
           }
         }
-      }
-      for (const table of tableReports)
-        Object.assign(table, counters.get(table.table));
-      report.sources.push({
-        label,
-        snapshotSha256,
-        tables: tableReports,
-        conversations: summary,
+        for (const table of tableReports)
+          Object.assign(table, counters.get(table.table));
+        report.sources.push({
+          label,
+          sourceSha256,
+          snapshotSha256,
+          tables: tableReports,
+          conversations: summary,
+        });
       });
     }
+    for (const step of later) await step();
   };
   const countTargets = async (q: Queryable) => {
     for (const source of report.sources)
@@ -1114,7 +1177,12 @@ export async function importSqlite(
   try {
     for (const [index, { label, path }] of options.sources.entries()) {
       const copy = await snapshot(path, directory, index);
-      snapshots.push({ label, copy, sha256: await fileSha256(copy) });
+      snapshots.push({
+        label,
+        copy,
+        sha256: await fileSha256(copy),
+        sourceSha256: await fileSha256(path),
+      });
       indexByConversation(copy);
     }
     if (dryRun)
@@ -1133,6 +1201,7 @@ export async function importSqlite(
           };
           // The idle limit guards the service, not this one long rehearsal.
           await outer.run("SET LOCAL idle_in_transaction_session_timeout = 0");
+          reader = outer;
           await importAll();
           // Counts as the run left them, before everything is rolled back.
           await countTargets(outer);
@@ -1161,7 +1230,11 @@ export async function importSqlite(
         }
     }
     if (!dryRun) await countTargets(db);
-    report.images.stored = images.stored;
+    // Distinct objects, comparable with `verified`.
+    report.images.stored = [...images.written.values()].reduce(
+      (sum, hashes) => sum + hashes.size,
+      0,
+    );
     report.images.sharedOriginals = images.shared;
     report.images.unreferenced = images.unreferenced;
     report.ok = discrepancies.length === 0;

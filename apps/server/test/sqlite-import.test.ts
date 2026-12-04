@@ -254,6 +254,7 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   await f.db.run("DELETE FROM agent_messages WHERE conversation_id=$1", [ID.cleared]);
   await f.db.run("DELETE FROM agent_conversations WHERE id=$1", [ID.cleared]);
   f.old.prepare("INSERT INTO agent_messages VALUES(?,2,'user','后来',NULL,NULL)").run(ID.cleared);
+  f.old.prepare("UPDATE agent_conversations SET revision=2,updated_at=9000 WHERE id=?").run(ID.cleared);
   // A truncated execution request, and an asset of another owner, in new conversations.
   const bad = "00000000-0000-4000-8000-000000000007", foreign = "00000000-0000-4000-8000-000000000008";
   conversation(f.old, bad, [["user", "图", `data:image/png;base64,${PNG}`]]);
@@ -261,13 +262,14 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   conversation(f.old, foreign, [["user", "题", null]]);
   f.old.prepare("INSERT INTO agent_question_assets VALUES(?,?,?,?,?,?)").run("a-foreign", "ruoyu:student:b", foreign, 0, "{}", IMAGE);
   const report = await f.run();
-  // Bad JSON holds back its conversation only. Images uploaded for conversations not
-  // imported (it, and the one deleted in the target) are counted as unreferenced.
+  // Bad JSON holds back its conversation only, found before any upload. The one
+  // deleted in the target changed in the source: its re-upload is unreferenced.
   assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key]).sort(), [
-    ["owner-mismatch", "agent_question_assets", `${foreign}:a-foreign`],
     ["undecodable-image", "agent_conversations", bad],
-  ].sort());
-  assert.equal(report.images.unreferenced, 2);
+  ]);
+  // A row of another owner is imported, and noted without blocking the run.
+  assert.deepEqual(report.warnings.map((d) => [d.kind, d.table, d.key]), [["owner-mismatch", "agent_question_assets", `${foreign}:a-foreign`]]);
+  assert.equal(report.images.unreferenced, 1);
   assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [bad]), undefined);
   // The foreign asset's image is stored in its own owner's space.
   assert.ok(f.store.objects.has(blobKey("ruoyu:student:b", sha(PNG))));
@@ -277,8 +279,10 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.cleared]), undefined);
   assert.equal(report.reconciliation.missingConversations, 0);
   assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_memory_revisions"))!.revision, 7);
-  // A further run changes nothing.
+  // A further run changes nothing and repeats no upload of unchanged conversations.
+  const puts = f.store.puts;
   const again = await f.run();
+  assert.equal(f.store.puts - puts, 1, "only the held-back conversation's image");
   for (const source of again.sources)
     for (const table of source.tables.filter((table) => table.status === "migrated"))
       assert.equal((table.inserted ?? 0) + (table.updated ?? 0), 0, `${source.label}.${table.table}`);
@@ -310,4 +314,19 @@ test("legacy image text the service accepts is imported, odd JSON is reported, a
   // An unchanged re-run does not count its re-uploads again.
   const again = await f.run();
   assert.deepEqual([again.images.stored, again.images.verified], [0, 0]);
+});
+
+test("a memory may reference a conversation of a later source, and the report hashes the source file", async (t) => {
+  const f = await fixture(t);
+  // The current database's memory points at a conversation only the learning database has.
+  f.current.prepare("INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)").run("m-cross", OWNER, "跨库", "fact", ID.image, 0, "看图", 2000);
+  const report = await f.run();
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  assert.ok(await f.db.one("SELECT 1 FROM agent_memories WHERE id='m-cross'"));
+  const { createReadStream } = await import("node:fs");
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(join(f.directory, "agent.sqlite"))) hash.update(chunk);
+  assert.equal(report.sources[0].sourceSha256, hash.digest("hex"));
+  // Distinct objects, so stored and verified agree.
+  assert.equal(report.images.stored, report.images.verified);
 });
