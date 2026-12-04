@@ -21,7 +21,6 @@ import { memoryRoutes } from "./memory.routes";
 import type { MemoryService } from "./memory.service";
 import type { MemorySnapshot } from "./memory.repository";
 import { LEARNING_TOKEN_HEADER, learningTools } from "./learning-tools";
-import { mistakeWriter } from "./mistake-writer";
 import { QuestionDraft, questionTools } from "./question-tools";
 import { turnIdentity } from "./turn-identity";
 import { randomUUID } from "node:crypto";
@@ -240,17 +239,6 @@ export function tutoringRoutes(
                   options.learningUrl,
                   c.req.header(LEARNING_TOKEN_HEADER)!,
                 ),
-                // Resuming a generation cannot repeat an unconfirmed business write. Question metadata no longer
-                // feeds a mistake collection, so explicit submission stays the only way to add a mistake.
-                ...(!resumeId
-                  ? mistakeWriter(
-                      options.learningUrl,
-                      c.req.header(LEARNING_TOKEN_HEADER)!,
-                      turn.messages,
-                      fetch,
-                      originals,
-                    )
-                  : {}),
                 ...(draft
                   ? questionTools(
                       options.learningUrl,

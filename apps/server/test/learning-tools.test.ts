@@ -142,5 +142,11 @@ test("real Agent route performs list-detail-image tool loop, streams and persist
     assert.equal(JSON.stringify(stored).includes(image.data), false);
     assert.ok(tutorPrompt(undefined, [], true).includes("邀请学生尝试"));
     assert.ok(tutorPrompt().includes("没有学习记录读取工具"));
+    // Mistake submission was retired with the Student upload workflow: only reads are offered.
+    assert.deepEqual(provider.doStreamCalls[0].tools?.map(tool => tool.name).sort(), ["find_mistakes", "read_mistake", "read_mistake_image"]);
+    for (const learning of [false, true]) {
+      assert.ok(tutorPrompt(undefined, [], learning).includes("不支持保存错题"));
+      assert.equal(tutorPrompt(undefined, [], learning).includes("save_mistake"), false);
+    }
   } finally { db.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });
