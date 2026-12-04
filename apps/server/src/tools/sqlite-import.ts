@@ -8,7 +8,7 @@ import type { Database, Queryable } from "../infra/db/database";
 import type { ObjectStore } from "../infra/storage/object-store";
 import {
   blobKey,
-  blobRef,
+  imageRefOf,
   blobReference,
 } from "../modules/tutoring/shared-originals";
 
@@ -347,8 +347,9 @@ class ConflictError extends Error {}
 class Rollback extends Error {}
 class Orphan extends Error {}
 
+// Media types are case-insensitive, as in the service; references use lowercase.
 const DATA_URL =
-  /^data:(image\/[a-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
+  /^data:(image\/[A-Za-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
 const RAW_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const sha256 = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
@@ -381,17 +382,58 @@ function sniff(bytes: Uint8Array): string | undefined {
 }
 
 function decodeBase64(text: string) {
-  const bytes = Buffer.from(text, "base64");
-  // Only text that is exactly the encoding of its bytes is accepted.
-  if (
-    !bytes.length ||
-    bytes.toString("base64").replace(/=+$/, "") !== text.replace(/=+$/, "")
-  )
+  // Earlier history need not be canonical base64 (the service accepts it too);
+  // the bytes are what is stored and hashed.
+  if (!RAW_BASE64.test(text) || text.replace(/=+$/, "").length % 4 === 1)
     return undefined;
-  return bytes;
+  const bytes = Buffer.from(text, "base64");
+  return bytes.length ? bytes : undefined;
 }
 
 class Undecodable extends Error {}
+
+/** A reference as the service would read it; malformed ones are reported. */
+function checkedRef(value: string): string {
+  let ref: string | undefined;
+  try {
+    ref = imageRefOf(value);
+  } catch {
+    // Thrown below.
+  }
+  if (!ref) throw new Undecodable("malformed image reference");
+  return ref;
+}
+
+/**
+ * JSON whose integers beyond 2^53 survive a rewrite exactly: only image fields
+ * change, never tool arguments or provider metadata.
+ */
+function parseJson(text: string): unknown {
+  const raw = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+  try {
+    return JSON.parse(text, (_key, value, context?: { source?: string }) =>
+      typeof value === "number" &&
+      !Number.isSafeInteger(value) &&
+      context?.source &&
+      /^-?\d+$/.test(context.source)
+        ? raw(context.source)
+        : value,
+    );
+  } catch {
+    throw new Undecodable("unreadable JSON");
+  }
+}
+
+const record = (value: unknown): Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new Undecodable("unexpected JSON shape");
+  return value as Record<string, unknown>;
+};
+const list = (value: unknown): Record<string, unknown>[] => {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new Undecodable("unexpected JSON shape");
+  return value.map(record);
+};
 
 /** Image references and uploads of one run. */
 class Images {
@@ -417,14 +459,11 @@ class Images {
     if (typeof value !== "string") throw new Undecodable("not text");
     if (value.startsWith("original:")) {
       if (write) this.pendingShared++;
-      return value;
+      return checkedRef(value);
     }
-    if (value.startsWith("blob:")) {
-      if (!blobRef(value)) throw new Undecodable("malformed blob reference");
-      return value;
-    }
+    if (value.startsWith("blob:")) return checkedRef(value);
     const match = DATA_URL.exec(value);
-    if (match) return this.put(owner, match[1], match[2], write);
+    if (match) return this.put(owner, match[1].toLowerCase(), match[2], write);
     // Image content stored without a data URL prefix.
     if (RAW_BASE64.test(value)) return this.put(owner, undefined, value, write);
     throw new Undecodable("not an image data URL");
@@ -453,15 +492,18 @@ class Images {
     return blobReference(type, hash);
   }
 
-  /** The unit's rows were written: its uploads count and are verified later. */
-  commit() {
-    for (const { owner, hash } of this.pending) {
+  /**
+   * The unit committed. Uploads count, and are verified later, only when its rows
+   * changed: an unchanged conversation's images were counted by an earlier run.
+   */
+  commit(changed: boolean) {
+    for (const { owner, hash } of changed ? this.pending : []) {
       this.stored++;
       let set = this.written.get(owner);
       if (!set) this.written.set(owner, (set = new Set()));
       set.add(hash);
     }
-    this.shared += this.pendingShared;
+    if (changed) this.shared += this.pendingShared;
     this.pending = [];
     this.pendingShared = 0;
   }
@@ -486,13 +528,7 @@ async function convertRow(
     out[column] = normalize(
       column in row ? row[column] : spec.defaults?.[column],
     );
-  try {
-    await convertImages(spec, out, owner, images);
-  } catch (error) {
-    if (error instanceof SyntaxError)
-      throw new Undecodable(`unreadable JSON in ${spec.table}`);
-    throw error;
-  }
+  await convertImages(spec, out, owner, images);
   return out;
 }
 
@@ -508,16 +544,16 @@ async function convertImages(
       out.image = await images.ref(owner, out.image);
       break;
     case "agent_executions": {
-      const request = JSON.parse(String(out.request));
-      for (const message of request.messages ?? [])
+      const request = record(parseJson(String(out.request)));
+      for (const message of list(request.messages))
         if (message.image)
           message.image = await images.ref(owner, message.image);
       out.request = JSON.stringify(request);
       break;
     }
     case "agent_question_drafts": {
-      const state = JSON.parse(String(out.state));
-      for (const asset of state.assets ?? [])
+      const state = record(parseJson(String(out.state)));
+      for (const asset of list(state.assets))
         if (asset.image) asset.image = await images.ref(owner, asset.image);
       out.state = JSON.stringify(state);
       break;
@@ -527,9 +563,9 @@ async function convertImages(
       break;
     case "agent_question_jobs": {
       if (out.result === null) break;
-      const result = JSON.parse(String(out.result));
-      for (const item of [...(result.sources ?? []), ...(result.assets ?? [])])
-        if (item?.image) item.image = await images.ref(owner, item.image);
+      const result = record(parseJson(String(out.result)));
+      for (const item of [...list(result.sources), ...list(result.assets)])
+        if (item.image) item.image = await images.ref(owner, item.image);
       out.result = JSON.stringify(result);
       break;
     }
@@ -538,15 +574,20 @@ async function convertImages(
 
 /** Re-encode a journal with its inline image blocks stored by reference. */
 async function convertJournal(text: string, owner: string, images: Images) {
-  const record = JSON.parse(text);
-  const writes = Array.isArray(record) ? record : record?.writes;
+  const parsed = parseJson(text) as {
+    writes?: unknown;
+    refs?: unknown;
+    originalIds?: unknown;
+  } | null;
+  const writes = Array.isArray(parsed) ? parsed : parsed?.writes;
   if (!Array.isArray(writes)) throw new Undecodable("unsupported journal");
   const refs = new Set<string>(
-    Array.isArray(record.refs)
-      ? record.refs.map(String)
-      : Array.isArray(record.originalIds)
-        ? record.originalIds.map((id: unknown) => `original:${String(id)}`)
-        : [],
+    (Array.isArray(parsed?.refs)
+      ? parsed.refs.map(String)
+      : Array.isArray(parsed?.originalIds)
+        ? parsed.originalIds.map((id: unknown) => `original:${String(id)}`)
+        : []
+    ).map(checkedRef),
   );
   const blocks: { mimeType: string; data: string }[] = [];
   JSON.stringify(writes, (_key, value) => {
@@ -556,7 +597,7 @@ async function convertJournal(text: string, owner: string, images: Images) {
   });
   for (const block of blocks) {
     if (block.data.startsWith("original:") || block.data.startsWith("blob:")) {
-      refs.add(block.data);
+      refs.add(checkedRef(block.data));
       continue;
     }
     block.data = await images.put(owner, block.mimeType, block.data);
@@ -795,6 +836,24 @@ export async function importSqlite(
         );
       const counters = new Map<string, Counters>();
       const tableReports: TableReport[] = tables.map((table) => {
+        // A child table must be placeable by conversation; an older shape is not.
+        const child = CHILDREN.find((spec) => spec.table === table);
+        const placeable =
+          !child ||
+          (
+            source.prepare(`PRAGMA table_info("${table}")`).all() as {
+              name: string;
+            }[]
+          ).some((column) => column.name === child.conversation);
+        if (MIGRATED.has(table) && !placeable) {
+          discrepancies.push({
+            source: label,
+            kind: "unknown-table",
+            table,
+            detail: "table without its conversation column",
+          });
+          return { table, status: "unknown" as const, rows: count(table) };
+        }
         if (MIGRATED.has(table)) {
           const counter = {
             inserted: 0,
@@ -984,7 +1043,7 @@ export async function importSqlite(
           log(`${label}: conversation ${id} removed in target, kept removed`);
           continue;
         }
-        images.commit();
+        images.commit(changed);
         if (changed) summary.committed++;
         else summary.unchanged++;
         imported.push({ source, id, label });

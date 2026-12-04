@@ -11,7 +11,7 @@ import { DEFAULT_STREAM_EVENT_FLUSH_MS } from "./infra/llm/ai-sdk";
 import { learningBaseUrl } from "./modules/tutoring/learning-tools";
 
 // PostgreSQL and object storage, shared by the service and the offline tools
-// (migrate.js, backfill-titles.js) so they address the same database and keys.
+// (migrate.js) so they address the same database and keys.
 const storageShape = {
   // All online data lives in PostgreSQL; there is no SQLite fallback.
   DATABASE_URL: z

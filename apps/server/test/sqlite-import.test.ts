@@ -283,3 +283,31 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
     for (const table of source.tables.filter((table) => table.status === "migrated"))
       assert.equal((table.inserted ?? 0) + (table.updated ?? 0), 0, `${source.label}.${table.table}`);
 });
+
+test("legacy image text the service accepts is imported, odd JSON is reported, and big integers survive", async (t) => {
+  const f = await fixture(t);
+  const conv = (n: number) => `00000000-0000-4000-8000-00000000001${n}`;
+  // Non-canonical base64 (spare bits set) of PNG's bytes, and an uppercase media type.
+  const loose = `${PNG.slice(0, -3)}h==`;
+  assert.notEqual(Buffer.from(loose, "base64").toString("base64"), loose);
+  conversation(f.old, conv(1), [["user", "宽松", `data:image/png;base64,${loose}`], ["assistant", "答", null]]);
+  conversation(f.old, conv(2), [["user", "大写", `data:image/PNG;base64,${PNG2}`], ["assistant", "答", null]]);
+  f.old.prepare("INSERT INTO agent_durable_commits VALUES(?,?,?,?)").run(conv(2), 1, 1, `[{"op":"append","value":[{"type":"tool-call","input":{"id":12345678901234567891}},{"type":"image","mimeType":"image/png","data":"${PNG2}"}]}]`);
+  // Valid JSON of an unexpected shape, and a malformed shared-original reference.
+  conversation(f.old, conv(3), [["user", "空请求", null]]);
+  f.old.prepare("INSERT INTO agent_executions VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("e-null", OWNER, conv(3), "failed", "null", 0, "", null, "p", 1, 3);
+  conversation(f.old, conv(4), [["user", "坏引用", "original:abc"]]);
+  const report = await f.run();
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.key, d.detail]).sort(), [
+    ["undecodable-image", conv(3), "unexpected JSON shape"],
+    ["undecodable-image", conv(4), "malformed image reference"],
+  ].sort());
+  const image = async (id: string) => (await f.db.one<{ image: string }>("SELECT image FROM agent_messages WHERE conversation_id=$1 AND position=0", [id]))!.image;
+  assert.equal(await image(conv(1)), `blob:image/png:${sha(PNG)}`);
+  assert.equal(await image(conv(2)), `blob:image/png:${sha(PNG2)}`);
+  const writes = (await f.db.one<{ writes: string }>("SELECT writes FROM agent_durable_commits WHERE conversation_id=$1", [conv(2)]))!.writes;
+  assert.ok(writes.includes('"id":12345678901234567891'), writes.slice(0, 200));
+  // An unchanged re-run does not count its re-uploads again.
+  const again = await f.run();
+  assert.deepEqual([again.images.stored, again.images.verified], [0, 0]);
+});
