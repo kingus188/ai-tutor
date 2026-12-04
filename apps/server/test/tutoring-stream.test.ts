@@ -389,6 +389,58 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
   }
 });
 
+test("a reloaded viewer receives the live summary once, then reasoning and answer deltas", async t => {
+  const db = openAgentDatabase(":memory:");
+  t.after(() => db.close());
+  const repo = new ConversationRepository(db);
+  const disconnect = deferred(), buffered = deferred(), finish = deferred();
+  let calls = 0;
+  const app = new Hono().route("/", tutoringRoutes({
+    async chat() {
+      calls++;
+      return (async function* (): AsyncGenerator<StreamPiece> {
+        yield { type: "reasoning", text: "first " };
+        await disconnect.promise;
+        yield { type: "reasoning", text: "offline" };
+        buffered.resolve();
+        await finish.promise;
+        yield { type: "reasoning", text: " last" };
+        yield { type: "text", text: "answer" };
+      })();
+    },
+  }, { conversations: repo, streamEventFlushMs: 0 }));
+  app.onError(handleError);
+  const headers = { ...JSON_HEADERS, Accept: "text/event-stream", "X-Agent-Owner": "student-a" };
+  const controller = new AbortController();
+  const original = await app.request("/chat", { method: "POST", headers, signal: controller.signal,
+    body: JSON.stringify({ messages: [{ role: "user", content: "question" }], reasoning: true }) });
+  const originalReader = original.body!.getReader();
+  const decode = new TextDecoder();
+  assert.match(decode.decode((await bounded(originalReader.read())).value), /first /);
+  controller.abort();
+  disconnect.resolve();
+  await bounded(buffered.promise);
+  const endpoint = "/executions/" + original.headers.get("X-Execution-Id") + "/events";
+  assert.equal((await app.request(endpoint, { headers: { ...headers, "X-Agent-Owner": "other" } })).status, 404);
+  const feed = await app.request(endpoint, { headers });
+  const reader = feed.body!.getReader();
+  assert.match(decode.decode((await bounded(reader.read())).value), /"text":"","reasoning":"first offline"/);
+  finish.resolve();
+  let tail = "";
+  for (;;) {
+    const part = await bounded(reader.read());
+    if (part.done) break;
+    tail += decode.decode(part.value);
+  }
+  assert.match(tail, /event: reasoning\ndata: {"text":" last"}/);
+  assert.match(tail, /event: text\ndata: {"text":"answer"}/);
+  assert.match(tail, /event: terminal/);
+  assert.doesNotMatch(tail, /first|offline/);
+  const completed = await (await app.request(endpoint, { headers })).text();
+  assert.doesNotMatch(completed, /first|offline| last/);
+  assert.equal(calls, 1);
+});
+
 test("an invalid client execution ID is rejected before a conversation or model call", async t => {
   const db = openAgentDatabase(":memory:"); t.after(() => db.close());
   const repo = new ConversationRepository(db), s = setup();

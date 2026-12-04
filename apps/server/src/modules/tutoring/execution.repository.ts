@@ -32,6 +32,7 @@ export class ExecutionRepository {
     string,
     {
       retrying?: boolean;
+      reasoning: { text: string };
       abort: () => void;
       done: Promise<void>;
       release: () => void;
@@ -178,13 +179,18 @@ export class ExecutionRepository {
       const done = new Promise<void>((resolve) => {
         release = resolve;
       });
-      this.active.set(id, { abort, done, release });
+      this.active.set(id, { abort, done, release, reasoning: { text: "" } });
     }
   }
 
   markRetry(id: string) {
     const active = this.active.get(id);
     if (active) active.retrying = true;
+  }
+
+  appendReasoning(id: string, text: string) {
+    const active = this.active.get(id);
+    if (active) active.reasoning.text += text;
   }
 
   snapshot(owner: string, id: string) {
@@ -204,6 +210,8 @@ export class ExecutionRepository {
       executionId: id,
       status: row.status,
       answer: row.answer,
+      reasoning:
+        row.status === "running" ? this.active.get(id)?.reasoning : undefined,
       errorCode: row.error_code,
       retrying:
         row.status === "running" &&

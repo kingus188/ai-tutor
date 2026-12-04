@@ -275,6 +275,7 @@ export function tutoringRoutes(
           }),
         execution: operation,
         onRetry: () => executions.markRetry(executionId),
+        onReasoning: (delta) => executions.appendReasoning(executionId, delta),
         progress: (answer) => executions.progress(scope, executionId, answer),
         failed: (code) => executions.fail(scope, executionId, code),
         complete: (answer) => {
@@ -310,7 +311,7 @@ export function tutoringRoutes(
       },
     );
   };
-  // A viewer reads only the answer checkpoint. No question images, model calls or tool leases.
+  // Check ownership before exposing the live reasoning buffer or the answer checkpoint.
   router.get("/executions/:id/events", (c) => {
     const scope = owner(c, true),
       id = c.req.param("id"),
@@ -323,19 +324,39 @@ export function tutoringRoutes(
       out.onAbort(() => viewer.abort());
       const signal = AbortSignal.any([viewer.signal, c.req.raw.signal]);
       let previous: string | undefined;
+      let reasoning = state.reasoning;
+      let reasoningOffset = 0;
       let retrying = false,
         heartbeat = Date.now();
       while (!signal.aborted) {
-        if (previous === undefined || !state.answer.startsWith(previous))
+        const newAttempt = state.reasoning && state.reasoning !== reasoning;
+        // Keep the subscribed buffer through the final poll even if the generator has released it.
+        reasoning = state.reasoning ?? reasoning;
+        const summary = reasoning?.text ?? "";
+        if (
+          previous === undefined ||
+          newAttempt ||
+          !state.answer.startsWith(previous)
+        ) {
           await out.writeSSE({
             event: "snapshot",
-            data: JSON.stringify({ text: state.answer }),
+            data: JSON.stringify({ text: state.answer, reasoning: summary }),
           });
-        else if (state.answer.length > previous.length)
-          await out.writeSSE({
-            event: "text",
-            data: JSON.stringify({ text: state.answer.slice(previous.length) }),
-          });
+        } else {
+          if (summary.length > reasoningOffset)
+            await out.writeSSE({
+              event: "reasoning",
+              data: JSON.stringify({ text: summary.slice(reasoningOffset) }),
+            });
+          if (state.answer.length > previous.length)
+            await out.writeSSE({
+              event: "text",
+              data: JSON.stringify({
+                text: state.answer.slice(previous.length),
+              }),
+            });
+        }
+        reasoningOffset = summary.length;
         previous = state.answer;
         if (state.status !== "running") {
           await out.writeSSE({
