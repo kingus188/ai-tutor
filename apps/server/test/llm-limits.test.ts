@@ -10,7 +10,7 @@ import { loadConfig } from "../src/config";
 import { llmRateLimit } from "../src/http/llm-rate-limit";
 import { llmUsageLimit } from "../src/infra/llm/usage-limit";
 import type { Database } from "../src/infra/db/database";
-import { testDatabase, TEST_DATABASE_URL } from "./support/database";
+import { testDatabase, TEST_STORAGE_ENV } from "./support/database";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -155,7 +155,7 @@ test("output caps preserve lower limits, aborted calls consume nothing, and fail
 test("chat and whole-worksheet routes share the global cap even with a legacy worksheet setting", async (t) => {
   const config = loadConfig({
     LLM_API_KEY: "test",
-    DATABASE_URL: TEST_DATABASE_URL,
+    ...TEST_STORAGE_ENV,
     LLM_MAX_OUTPUT_TOKENS: "16384",
     WORKSHEET_MAX_OUTPUT_TOKENS: "32768",
   });

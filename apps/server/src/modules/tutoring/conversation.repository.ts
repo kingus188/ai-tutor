@@ -9,8 +9,12 @@ import {
   type TutoringChatRequest,
   type StoredChatMessage,
 } from "@ai-tutor/shared";
-import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
+import {
+  isCanonicalImage,
+  tutoringChatRequestSchema,
+} from "@ai-tutor/shared/schemas";
 import type { Storage } from "@earendil-works/pi-durable";
+import type { ObjectStore } from "../../infra/storage/object-store";
 import { AppError } from "../../http/errors";
 import {
   restoredImage,
@@ -72,7 +76,14 @@ export class ConversationRepository {
   readonly memories: MemoryRepository;
   readonly questions: QuestionRepository;
 
-  constructor(private readonly db: Database) {
+  /**
+   * `images` holds image bytes AI Tutor stores itself; without it (tests, tools) images
+   * stay inline in the database as before.
+   */
+  constructor(
+    private readonly db: Database,
+    readonly images?: ObjectStore,
+  ) {
     this.executions = new ExecutionRepository(db);
     this.memories = new MemoryRepository(db);
     this.questions = new QuestionRepository(db);
@@ -304,6 +315,17 @@ export class ConversationRepository {
       )
         throw new AppError(400, "INVALID_REQUEST", "请只发送本轮用户消息");
     }
+    // New uploads stored as bytes must be canonical base64, to come back as the same
+    // text. Earlier history is not re-checked; BFF-held originals keep their text.
+    if (
+      originals?.storesBytes() &&
+      incoming.some(
+        (message) =>
+          message.image?.startsWith("data:") &&
+          !isCanonicalImage(message.image),
+      )
+    )
+      throw new AppError(400, "INVALID_IMAGE", "图片编码无效");
     const messages = [...persisted, ...incoming];
     if (!tutoringChatRequestSchema.safeParse({ ...request, messages }).success)
       throw new AppError(
@@ -333,46 +355,60 @@ export class ConversationRepository {
             new Error("Conversation turn has already ended"),
           );
         assertAnswerSize(answer);
-        return this.db.transaction(async (tx) => {
-          const changed = await tx.run(
-            "UPDATE agent_conversations SET revision=revision+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND revision=$4 AND deleted_at IS NULL",
-            [Math.max(Date.now(), row.updated_at + 1), id, owner, row.revision],
-          );
-          if (changed !== 1)
-            throw new AppError(
-              409,
-              "CONVERSATION_CONTEXT_MISMATCH",
-              "对话已更新，本轮未保存，请重新加载后重试",
-            );
-          const appended: ChatMessage[] = [
-            ...incoming,
-            { role: "assistant", content: answer },
-          ];
-          for (const [index, message] of appended.entries())
-            await tx.run(
-              "INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,$2,$3,$4,$5)",
+        return (async () => {
+          // Question crops go to the object store before the rows that reference them.
+          if (questions && originals)
+            for (const asset of questions.assets)
+              await originals.keep(asset.image);
+          // The writes above may outlast a stop or deadline that released the turn.
+          if (isReleased())
+            throw new Error("Conversation turn has already ended");
+          await this.db.transaction(async (tx) => {
+            const changed = await tx.run(
+              "UPDATE agent_conversations SET revision=revision+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND revision=$4 AND deleted_at IS NULL",
               [
+                Math.max(Date.now(), row.updated_at + 1),
                 id,
-                persisted.length + index,
-                message.role,
-                message.content,
-                message.image
-                  ? (originals?.stored(message.image) ?? message.image)
-                  : null,
+                owner,
+                row.revision,
               ],
             );
-          if (questions)
-            await this.questions.commit(
-              tx,
-              owner,
-              id,
-              messages.map((message) => message.role).lastIndexOf("user"),
-              questions.meta,
-              questions.assets,
-              originals,
-            );
-          await receipt?.(tx);
-        });
+            if (changed !== 1)
+              throw new AppError(
+                409,
+                "CONVERSATION_CONTEXT_MISMATCH",
+                "对话已更新，本轮未保存，请重新加载后重试",
+              );
+            const appended: ChatMessage[] = [
+              ...incoming,
+              { role: "assistant", content: answer },
+            ];
+            for (const [index, message] of appended.entries())
+              await tx.run(
+                "INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,$2,$3,$4,$5)",
+                [
+                  id,
+                  persisted.length + index,
+                  message.role,
+                  message.content,
+                  message.image
+                    ? (originals?.stored(message.image) ?? message.image)
+                    : null,
+                ],
+              );
+            if (questions)
+              await this.questions.commit(
+                tx,
+                owner,
+                id,
+                messages.map((message) => message.role).lastIndexOf("user"),
+                questions.meta,
+                questions.assets,
+                originals,
+              );
+            await receipt?.(tx);
+          });
+        })();
       },
       // Idempotent: a committed turn unlocks early, and its final cleanup must not
       // remove the lock of a follow-up turn that has since started.

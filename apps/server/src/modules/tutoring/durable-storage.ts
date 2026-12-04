@@ -6,13 +6,25 @@ import {
   type StorageWrite,
 } from "@earendil-works/pi-durable";
 import {
-  imageIdOf,
+  imageRefOf,
   restoredImage,
   type SharedOriginals,
 } from "./shared-originals";
 
+const journalImages = (writes: readonly StorageWrite[]) => {
+  const images: string[] = [];
+  JSON.stringify(writes, (_key, value) => {
+    if (value?.type === "image" && typeof value.data === "string")
+      images.push(`data:${value.mimeType};base64,${value.data}`);
+    return value;
+  });
+  return images;
+};
+
 // The SDK always sees its original image blocks, including on restart. Store only the
 // bytes of recognized image blocks by reference; text and tool arguments stay untouched.
+// Envelope version 1 lists shared-original IDs; version 2, used once the journal also
+// holds AI Tutor's own stored images, lists every reference (original:... or blob:...).
 export function encodeJournal(
   writes: readonly StorageWrite[],
   originals?: Pick<SharedOriginals, "stored">,
@@ -22,14 +34,24 @@ export function encodeJournal(
   const encoded = JSON.stringify(writes, (_key, value) => {
     if (value?.type !== "image" || typeof value.data !== "string") return value;
     const ref = originals.stored(`data:${value.mimeType};base64,${value.data}`);
-    const id = imageIdOf(ref);
-    if (!id) return value;
-    refs.add(id);
+    if (!imageRefOf(ref)) return value;
+    refs.add(ref);
     return { ...value, data: ref };
   });
-  return refs.size
-    ? `{"version":1,"originalIds":${JSON.stringify([...refs])},"writes":${encoded}}`
-    : encoded;
+  if (!refs.size) return encoded;
+  const all = [...refs];
+  // Version 1 stays the shape for shared originals alone, which older tools read.
+  return all.every((ref) => ref.startsWith("original:"))
+    ? `{"version":1,"originalIds":${JSON.stringify(all.map((ref) => ref.slice(9)))},"writes":${encoded}}`
+    : `{"version":2,"refs":${JSON.stringify(all)},"writes":${encoded}}`;
+}
+
+/** References an envelope lists, for both envelope versions. */
+function envelopeRefs(record: { originalIds?: unknown; refs?: unknown }) {
+  if (Array.isArray(record.refs)) return record.refs.map(String);
+  if (Array.isArray(record.originalIds))
+    return record.originalIds.map((id) => `original:${String(id)}`);
+  return [];
 }
 
 interface CommitRow {
@@ -46,20 +68,22 @@ export class TutoringStorage extends MemoryStorage {
     conversationId: string,
     originals: SharedOriginals,
   ) {
-    // Legacy journals are bare JSON arrays; only envelopes list original IDs. Parsed
+    // Legacy journals are bare JSON arrays; only envelopes list references. Parsed
     // here rather than cast to jsonb, which rejects the \u0000 escapes JSON allows.
     const rows = await db.query<{ writes: string }>(
       `SELECT writes FROM agent_durable_commits
       WHERE conversation_id=$1 AND left(writes, 1)='{'`,
       [conversationId],
     );
-    const ids = new Set<string>();
-    for (const row of rows) {
-      const record = JSON.parse(row.writes) as { originalIds?: unknown };
-      if (Array.isArray(record.originalIds))
-        for (const id of record.originalIds) ids.add(String(id));
+    const refs = new Set<string>();
+    for (const row of rows)
+      for (const ref of envelopeRefs(JSON.parse(row.writes))) refs.add(ref);
+    for (const ref of refs) {
+      const valid = imageRefOf(ref);
+      if (!valid)
+        throw new Error("Unsupported Agent durable journal reference");
+      await originals.read(valid);
     }
-    for (const id of ids) await originals.read(id);
   }
 
   /** Load the conversation's committed journal; the database is not touched again until commit. */
@@ -89,7 +113,7 @@ export class TutoringStorage extends MemoryStorage {
         if (
           value?.type !== "image" ||
           typeof value.data !== "string" ||
-          !imageIdOf(value.data)
+          !imageRefOf(value.data)
         )
           return value;
         const restored = restoredImage(value.data, originals);
@@ -98,9 +122,11 @@ export class TutoringStorage extends MemoryStorage {
       });
       if (
         !Array.isArray(record) &&
-        (record?.version !== 1 ||
-          !Array.isArray(record.originalIds) ||
-          !Array.isArray(record.writes))
+        (!Array.isArray(record?.writes) ||
+          !(
+            (record.version === 1 && Array.isArray(record.originalIds)) ||
+            (record.version === 2 && Array.isArray(record.refs))
+          ))
       )
         throw new Error("Unsupported Agent durable journal envelope");
       const writes: StorageWrite[] = Array.isArray(record)
@@ -115,6 +141,12 @@ export class TutoringStorage extends MemoryStorage {
     writes: readonly StorageWrite[],
     context: Context,
   ): Promise<Seq> {
+    context.abortSignal?.throwIfAborted();
+    // Image bytes go to the object store before the journal that references them.
+    if (this.originals)
+      for (const image of journalImages(writes))
+        await this.originals.keep(image);
+    // The uploads may outlast a stop or deadline: never commit for an aborted turn.
     context.abortSignal?.throwIfAborted();
     const prepared = this.prepareCommit(writes);
     // Serialized with other transactions, so the sequence check and insert cannot interleave.

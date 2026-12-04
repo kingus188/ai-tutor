@@ -1,3 +1,4 @@
+import type { ObjectStore } from "../../src/infra/storage/object-store";
 import { PGlite } from "@electric-sql/pglite";
 import type { TestContext } from "node:test";
 import { pgliteDatabase, type Database } from "../../src/infra/db/database";
@@ -6,6 +7,14 @@ import { ConversationRepository } from "../../src/modules/tutoring/conversation.
 
 /** A syntactically valid URL for configuration tests; nothing connects to it. */
 export const TEST_DATABASE_URL = "postgres://test:test@127.0.0.1:5432/test";
+/** Storage settings every valid configuration needs; never contacted by unit tests. */
+export const TEST_STORAGE_ENV = {
+  DATABASE_URL: TEST_DATABASE_URL,
+  S3_ENDPOINT: "http://127.0.0.1:9000",
+  S3_BUCKET: "ai-tutor-test",
+  S3_ACCESS_KEY_ID: "test",
+  S3_SECRET_ACCESS_KEY: "test",
+};
 
 // Migrate one in-process Postgres once per test process, then clone it per test.
 let template: Promise<Blob> | undefined;
@@ -46,9 +55,15 @@ export async function testDatabase(t?: TestContext): Promise<TestDatabase> {
 }
 
 /** A migrated database with an initialized conversation repository. */
-export async function testRepository(t: TestContext) {
+export async function testRepository(
+  t: TestContext,
+  options: { images?: ObjectStore } = {},
+) {
   const db = await testDatabase(t);
-  const conversations = await new ConversationRepository(db).init();
+  const conversations = await new ConversationRepository(
+    db,
+    options.images,
+  ).init();
   db.onClose(() => conversations.executions.shutdown());
   return { db, conversations };
 }

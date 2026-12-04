@@ -4,12 +4,12 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { MIGRATIONS, migrate } from "../src/infra/db/migrations";
-import { testDatabase, TEST_DATABASE_URL } from "./support/database";
+import { testDatabase, TEST_DATABASE_URL, TEST_STORAGE_ENV } from "./support/database";
 import { createCallLog } from "../src/infra/llm/call-log";
 import { createModels } from "../src/infra/llm/models";
 
 test("Agent startup needs model credentials and PostgreSQL only and rejects public binds", () => {
-  const env = { LLM_API_KEY: "synthetic-key", DATABASE_URL: TEST_DATABASE_URL };
+  const env = { LLM_API_KEY: "synthetic-key", ...TEST_STORAGE_ENV };
   const config = loadConfig(env);
   assert.equal(config.HOST, "127.0.0.1");
   assert.equal(config.PORT, 8787);
@@ -35,7 +35,7 @@ test("the schema holds only agent and model tables, no account or learning table
   const db = await testDatabase(t);
   const log = createCallLog({ db });
   await createModels({
-    db, log, profiles: loadConfig({ LLM_API_KEY: "synthetic-key", DATABASE_URL: TEST_DATABASE_URL }).LLM_MODEL_PROFILES,
+    db, log, profiles: loadConfig({ LLM_API_KEY: "synthetic-key", ...TEST_STORAGE_ENV }).LLM_MODEL_PROFILES,
     dailyCalls: 10, maxOutputTokens: 100,
     provider: () => new MockLanguageModelV4(),
   });

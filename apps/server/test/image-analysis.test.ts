@@ -12,7 +12,7 @@ import {
   parseAnalysisOutput,
   worksheetAdmission,
 } from "../src/modules/problem/image-analysis.routes";
-import { TEST_DATABASE_URL } from "./support/database";
+import { TEST_STORAGE_ENV } from "./support/database";
 const source = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
 const region = { sourceId: source, x0: 0, y0: 0, x1: 1, y1: 1 };
@@ -830,7 +830,7 @@ test("does not retry failed analysis or expose provider diagnostics", async () =
 test("configuration validates the independent key and configured model profile", () => {
   const base = {
     LLM_API_KEY: "synthetic-provider-key",
-    DATABASE_URL: TEST_DATABASE_URL,
+    ...TEST_STORAGE_ENV,
     EMENDA_ANALYSIS_KEY: key,
   };
   const modelId = loadConfig(base).LLM_MODEL_PROFILES[0].id;

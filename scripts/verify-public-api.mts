@@ -4,7 +4,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { AwsClient } from "aws4fetch";
 import pg from "pg";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,27 @@ if (!adminUrl) {
   console.error("verify:public-api needs VERIFY_DATABASE_URL: an admin postgres:// URL of a disposable server");
   process.exit(1);
 }
+// A disposable S3-compatible store (CI starts MinIO); the check creates and removes its
+// own bucket there. Local example: docker run --rm -p 9000:9000 pgsty/minio server /data,
+// then VERIFY_S3_ENDPOINT=http://127.0.0.1:9000 (minioadmin/minioadmin by default).
+const s3Endpoint = process.env.VERIFY_S3_ENDPOINT;
+if (!s3Endpoint) {
+  console.error("verify:public-api needs VERIFY_S3_ENDPOINT: an S3-compatible endpoint whose credentials may create buckets");
+  process.exit(1);
+}
+const s3 = {
+  S3_ENDPOINT: s3Endpoint,
+  S3_REGION: "us-east-1",
+  S3_BUCKET: `ai-tutor-verify-${randomBytes(6).toString("hex")}`,
+  S3_ACCESS_KEY_ID: process.env.VERIFY_S3_ACCESS_KEY_ID ?? "minioadmin",
+  S3_SECRET_ACCESS_KEY: process.env.VERIFY_S3_SECRET_ACCESS_KEY ?? "minioadmin",
+  S3_PREFIX: "verify/",
+};
+const s3Admin = new AwsClient({ accessKeyId: s3.S3_ACCESS_KEY_ID, secretAccessKey: s3.S3_SECRET_ACCESS_KEY, region: s3.S3_REGION, service: "s3" });
+const bucketUrl = `${s3Endpoint.replace(/\/+$/, "")}/${s3.S3_BUCKET}`;
+const bucketKeys = async () => [...(await (await s3Admin.fetch(`${bucketUrl}?list-type=2`)).text()).matchAll(/<Key>([^<]+)<\/Key>/g)].map((match) => match[1]);
+const IMAGE_DATA = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
+const IMAGE = `data:image/png;base64,${IMAGE_DATA}`;
 const databaseName = `ai_tutor_verify_${randomBytes(6).toString("hex")}`;
 const admin = new pg.Client({ connectionString: adminUrl });
 await admin.connect();
@@ -68,6 +90,7 @@ async function freePort(): Promise<number> {
 try {
   // Inside the try, so the finally drops the database whatever fails later.
   await admin.query(`CREATE DATABASE ${databaseName}`);
+  assert.equal((await s3Admin.fetch(bucketUrl, { method: "PUT" })).status, 200);
   directory = await mkdtemp(path.join(tmpdir(), "ai-tutor-agent-verify-"));
   await mkdir(path.join(directory, "runtime/server"), { recursive: true });
   await copyFile(path.join(root, "apps/server/dist/index.js"), path.join(directory, "runtime/server/index.mjs"));
@@ -79,7 +102,7 @@ try {
   const compatPort = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const compatBase = `http://127.0.0.1:${compatPort}`;
-  const start = async (env: Record<string, string | undefined> = { DATABASE_URL: databaseUrl.href }) => {
+  const start = async (env: Record<string, string | undefined> = { DATABASE_URL: databaseUrl.href, ...s3 }) => {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
@@ -132,7 +155,7 @@ try {
     }
     text += decoder.decode();
     assert.equal(text.trim().split("\n").map((line) => JSON.parse(line).text).join(""), "答案：x=2😀，两边减1。");
-    const saved = await post("tutoring/chat", { messages: [{ role: "user", content: "saved-question", image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==" }] }, compatBase, "saved-owner");
+    const saved = await post("tutoring/chat", { messages: [{ role: "user", content: "saved-question", image: IMAGE }] }, compatBase, "saved-owner");
     assert.equal(saved.status, 200);
     const conversationId = saved.headers.get("X-Conversation-Id");
     assert.ok(conversationId);
@@ -153,21 +176,37 @@ try {
     await stop();
     // A deployment still configured for SQLite refuses to start instead of losing data.
     await assert.rejects(start({ AGENT_DATABASE_PATH: path.join(directory, "learning.sqlite") }), /不再使用 SQLite/);
+    // Without a reachable bucket the service refuses to start rather than lose images.
+    await assert.rejects(start({ DATABASE_URL: databaseUrl.href, ...s3, S3_BUCKET: `${s3.S3_BUCKET}-missing` }), /对象存储不可用/);
     await start();
     assert.equal((await post("problems/recognize", { text: "still-exhausted" })).status, 429);
     assert.equal(calls, dailyCallLimit);
     const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
-    assert.equal(restored.messages[0].image, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==");
+    assert.equal(restored.messages[0].image, IMAGE);
     const db = new pg.Client({ connectionString: databaseUrl.href });
     await db.connect();
     try {
       const names = (await db.query("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public'")).rows.map((row) => String(row.name));
       assert.ok(names.every((name) => /^(llm_|agent_|schema_migrations$)/.test(name)), names.join(","));
       assert.equal((await db.query("SELECT count(*)::int AS n FROM agent_conversations")).rows[0].n, 1);
+      // Image bytes are in the object store only: no inline copy in any persisted field.
+      const columns = (await db.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND data_type IN ('text','jsonb','character varying')")).rows;
+      for (const { table_name, column_name } of columns) {
+        const inline = await db.query(`SELECT 1 FROM "${table_name}" WHERE "${column_name}"::text LIKE '%base64,%' OR "${column_name}"::text LIKE '%iVBORw0KGgo%' LIMIT 1`);
+        assert.equal(inline.rowCount, 0, `${table_name}.${column_name} holds image bytes`);
+      }
+      const bytes = Buffer.from(IMAGE_DATA, "base64");
+      const sha = createHash("sha256").update(bytes).digest("hex");
+      assert.equal((await db.query("SELECT image FROM agent_messages WHERE position=0")).rows[0].image, `blob:image/png:${sha}`);
+      // Besides the startup probe object, exactly one image object.
+      const keys = (await bucketKeys()).filter((key) => key !== "verify/health-check");
+      assert.equal(keys.length, 1);
+      assert.ok(keys[0].startsWith("verify/images/") && keys[0].endsWith(`/${sha}`), keys[0]);
+      assert.deepEqual(Buffer.from(await (await s3Admin.fetch(`${bucketUrl}/${keys[0]}`)).arrayBuffer()), bytes);
     } finally { await db.end(); }
-    console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, persistent quotas, saved sessions/images after restart and owner isolation");
+    console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, persistent quotas, saved sessions/images (S3 by reference) after restart and owner isolation");
   } finally { await stop(); }
 } finally {
   continueReply();
@@ -175,5 +214,9 @@ try {
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
   if (directory) await rm(directory, { recursive: true, force: true });
   await admin.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`).catch(() => {});
+  try {
+    for (const key of await bucketKeys()) await s3Admin.fetch(`${bucketUrl}/${key}`, { method: "DELETE" });
+    await s3Admin.fetch(bucketUrl, { method: "DELETE" });
+  } catch { /* The bucket was never created. */ }
   await admin.end();
 }

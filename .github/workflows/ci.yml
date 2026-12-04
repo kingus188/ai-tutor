@@ -14,7 +14,7 @@ jobs:
     name: CI
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The built API is verified against a real PostgreSQL; unit tests use in-process PGlite.
+    # The built API is verified against a real PostgreSQL and MinIO; unit tests use in-process PGlite.
     services:
       postgres:
         image: postgres:18-alpine
@@ -32,11 +32,23 @@ jobs:
           node-version: 22.19.0
           cache: npm
 
+      # Image bytes go to S3-compatible storage; MinIO stands in for it.
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
+          docker logs minio; exit 1
+
       - run: npm ci
       - run: npm test
+        env:
+          TEST_S3_ENDPOINT: http://127.0.0.1:9000
       - run: npm run typecheck
       - run: npm run format:check
       - run: npm run build
       - run: npm run verify:public-api
         env:
           VERIFY_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          VERIFY_S3_ENDPOINT: http://127.0.0.1:9000
