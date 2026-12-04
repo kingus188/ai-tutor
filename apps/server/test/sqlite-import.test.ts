@@ -263,14 +263,14 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   conversation(f.old, foreign, [["user", "题", null]]);
   f.old.prepare("INSERT INTO agent_question_assets VALUES(?,?,?,?,?,?)").run("a-foreign", "ruoyu:student:b", foreign, 0, "{}", IMAGE);
   const report = await f.run();
-  // Bad JSON holds back its conversation only, found before any upload. The one
-  // deleted in the target changed in the source: its re-upload is unreferenced.
+  // Bad JSON holds back its conversation only, found before any upload; the one
+  // deleted in the target is skipped before uploading. Nothing is unreferenced.
   assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key]).sort(), [
     ["undecodable-image", "agent_conversations", bad],
   ]);
   // A row of another owner is imported, and noted without blocking the run.
   assert.deepEqual(report.warnings.map((d) => [d.kind, d.table, d.key]), [["owner-mismatch", "agent_question_assets", `${foreign}:a-foreign`]]);
-  assert.equal(report.images.unreferenced, 1);
+  assert.equal(report.images.unreferenced, 0);
   assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [bad]), undefined);
   // The foreign asset's image is stored in its own owner's space.
   assert.ok(f.store.objects.has(blobKey("ruoyu:student:b", sha(PNG))));
@@ -285,7 +285,8 @@ test("re-runs after the service moves on: reused log IDs, raised counters, delet
   const puts = f.store.puts;
   const again = await f.run();
   assert.equal(again.warnings.length, 1);
-  assert.equal(f.store.puts - puts, 1, "only the held-back conversation's image");
+  // The held-back conversation fails before uploading; nothing is uploaded at all.
+  assert.equal(f.store.puts - puts, 0);
   for (const source of again.sources)
     for (const table of source.tables.filter((table) => table.status === "migrated"))
       assert.equal((table.inserted ?? 0) + (table.updated ?? 0), 0, `${source.label}.${table.table}`);
@@ -346,6 +347,8 @@ test("a row the target refuses is a conflict, a read-only WAL backup is readable
   const refill = await f.run();
   assert.equal(refill.ok, true, JSON.stringify(refill.discrepancies));
   assert.equal(f.store.objects.size, 2);
+  // The re-uploads are counted and read back.
+  assert.deepEqual([refill.images.stored, refill.images.verified], [2, 2]);
   // A new source job whose (conversation, position) the target already uses.
   f.old.prepare("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,status,updated_at) VALUES('j2',?,?,2,'pending',1)").run(OWNER, ID.image);
   await f.db.run("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,updated_at) VALUES('j-live',$1,$2,2,1)", [OWNER, ID.image]);
@@ -361,4 +364,25 @@ test("a row the target refuses is a conflict, a read-only WAL backup is readable
   // Nothing of that conversation changed; the live job stays.
   assert.equal(await f.db.one("SELECT 1 FROM agent_question_jobs WHERE id='j2'"), undefined);
   assert.ok(await f.db.one("SELECT 1 FROM agent_question_jobs WHERE id='j-live'"));
+});
+
+test("values PostgreSQL refuses are conflicts of their rows, and log batches still report each orphan", async (t) => {
+  const f = await fixture(t);
+  // SQLite kept text in an integer column, and an integer beyond int4.
+  f.old.prepare("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,status,updated_at) VALUES('j-bad',?,?,'abc','pending',1)").run(OWNER, ID.image);
+  f.current.prepare("INSERT INTO llm_calls(at,operation,model_id,model,mode,status,error,attempt,duration_ms) VALUES(2,'chat','m','m','stream','ok','',1,?)").run(2n ** 60n);
+  // Many memories in one batch, one of them pointing at no conversation.
+  for (let i = 0; i < 30; i++)
+    f.current.prepare("INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)").run(`mm${i}`, OWNER, "记忆", "fact", i === 7 ? "00000000-0000-4000-8000-0000000000ff" : ID.text, 0, "1+1", 2000);
+  const report = await f.run();
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key?.split(":")[0]]).sort(), [
+    ["conflict", "agent_question_jobs", ID.image],
+    ["conflict", "llm_calls", "2"],
+    ["orphan", "agent_memories", "mm7"],
+    // Its conversation was held back by the bad job.
+    ["orphan", "agent_memories", "m1"],
+  ].sort());
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_memories WHERE id LIKE 'mm%'"))!.n, 29);
+  // Every other conversation and row is imported.
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_conversations"))!.n, 2);
 });

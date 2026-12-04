@@ -357,8 +357,9 @@ export interface ImportReport {
 class ConflictError extends Error {}
 
 /**
- * A row the target refuses (unique, check, not-null or foreign key: SQLSTATE class
- * 23) is a conflict of its unit, reported, not a failure of the whole run.
+ * A row the target refuses (SQLSTATE class 23: unique, check, not-null, foreign
+ * key; class 22: bad data) is a conflict of its unit, reported, not a failure of
+ * the whole run.
  */
 async function merging(
   spec: Spec,
@@ -372,7 +373,9 @@ async function merging(
       code?: unknown;
       constraint?: unknown;
     };
-    if (typeof code === "string" && code.startsWith("23")) {
+    // Class 23 (constraints) and 22 (data: a value out of range or of the wrong
+    // type, which SQLite never enforced) are faults of the row, not of the run.
+    if (typeof code === "string" && /^2[23]/.test(code)) {
       counters.conflicts++;
       throw new ConflictError(
         `rejected by the target (${typeof constraint === "string" ? constraint : code})`,
@@ -396,7 +399,13 @@ const storable = (value: unknown) =>
     ? value.replaceAll("\u0000", "�")
     : value;
 const normalize = (value: unknown) => {
-  if (typeof value === "bigint") return Number(value);
+  // Integers are read as BigInt so none is silently rounded; beyond 2^53 they
+  // go as text, for PostgreSQL to accept (int8) or refuse (reported).
+  if (typeof value === "bigint")
+    return value >= BigInt(Number.MIN_SAFE_INTEGER) &&
+      value <= BigInt(Number.MAX_SAFE_INTEGER)
+      ? Number(value)
+      : value.toString();
   if (value instanceof Uint8Array) return Buffer.from(value).toString("base64");
   return storable(value) ?? null;
 };
@@ -545,16 +554,16 @@ class Images {
   }
 
   /**
-   * The unit committed. Uploads count, and are verified later, only when its rows
-   * changed: an unchanged conversation's images were counted by an earlier run.
+   * The unit committed: its uploads count and are read back later. A conversation
+   * imported unchanged with its objects present uploaded nothing.
    */
-  commit(changed: boolean) {
-    for (const { owner, hash } of changed ? this.pending : []) {
+  commit() {
+    for (const { owner, hash } of this.pending) {
       let set = this.written.get(owner);
       if (!set) this.written.set(owner, (set = new Set()));
       set.add(hash);
     }
-    if (changed) for (const ref of this.pendingShared) this.shared.add(ref);
+    for (const ref of this.pendingShared) this.shared.add(ref);
     this.pending = [];
     this.pendingShared = new Set();
   }
@@ -947,7 +956,10 @@ export async function importSqlite(
       sha256: snapshotSha256,
       sourceSha256,
     } of snapshots) {
-      const source = new DatabaseSync(copy, { readOnly: true });
+      const source = new DatabaseSync(copy, {
+        readOnly: true,
+        readBigInts: true,
+      });
       opened.push(source);
       const tables = (
         source
@@ -1063,6 +1075,8 @@ export async function importSqlite(
       for (const conversation of conversations) {
         const id = String(conversation.id);
         const owner = String(conversation.owner_id);
+        // Added once the conversation is imported.
+        const warnings: Discrepancy[] = [];
         const convertAll = async () => {
           const converted: Converted[] = [
             {
@@ -1082,7 +1096,7 @@ export async function importSqlite(
                   ? owner
                   : String(row.owner_id);
               if (rowOwner !== owner && !images.writing)
-                report.warnings.push({
+                warnings.push({
                   source: label,
                   kind: "owner-mismatch",
                   table: spec.table,
@@ -1105,6 +1119,23 @@ export async function importSqlite(
           images.seen = [];
           converted = await convertAll();
           images.writing = true;
+          // Imported before and deleted in the target since: it stays deleted, and
+          // nothing of it is uploaded again.
+          if (
+            !(await reader.one(
+              "SELECT 1 FROM agent_conversations WHERE id=$1",
+              [id],
+            )) &&
+            (await reader.one(
+              "SELECT 1 FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
+              [label, CONVERSATION.table, id],
+            ))
+          ) {
+            summary.unchanged++;
+            counters.get(CONVERSATION.table)!.keptTarget++;
+            log(`${label}: conversation ${id} removed in target, kept removed`);
+            continue;
+          }
           if (
             !(await importedUnchanged(reader, label, converted)) ||
             !(await images.present())
@@ -1190,7 +1221,8 @@ export async function importSqlite(
           log(`${label}: conversation ${id} removed in target, kept removed`);
           continue;
         }
-        images.commit(changed);
+        images.commit();
+        report.warnings.push(...warnings);
         if (changed) summary.committed++;
         else summary.unchanged++;
         imported.push({ source, id, label });
@@ -1202,44 +1234,72 @@ export async function importSqlite(
         for (const spec of OTHERS) {
           const counter = counters.get(spec.table);
           if (!counter) continue;
-          for (const raw of rows(spec)) {
-            const key = keyOf(spec, raw);
-            const row = await convertRow(spec, raw, "", images);
+          const mergeOne = async (tx: Queryable, key: string, row: Row) => {
+            if (
+              spec.table === "agent_memories" &&
+              row.source_conversation_id !== null &&
+              !(await tx.one("SELECT 1 FROM agent_conversations WHERE id=$1", [
+                row.source_conversation_id,
+              ]))
+            )
+              throw new Orphan();
+            await merging(spec, counter, () =>
+              mergeRow(tx, label, spec, key, row, counter),
+            );
+          };
+          const report1 = (error: unknown, key: string) => {
+            if (error instanceof Orphan)
+              discrepancies.push({
+                source: label,
+                kind: "orphan",
+                table: spec.table,
+                key,
+                detail: "source conversation not in target",
+              });
+            else if (error instanceof ConflictError)
+              discrepancies.push({
+                source: label,
+                kind: "conflict",
+                table: spec.table,
+                key,
+                detail: error.message,
+              });
+            else throw error;
+          };
+          // Logs can be long: rows are streamed and committed in batches; a batch
+          // that meets an orphan or conflict is redone row by row to report it.
+          const flush = async (batch: { key: string; row: Row }[]) => {
+            const before = { ...counter };
             try {
               await unit(async (tx) => {
-                if (
-                  spec.table === "agent_memories" &&
-                  row.source_conversation_id !== null &&
-                  !(await tx.one(
-                    "SELECT 1 FROM agent_conversations WHERE id=$1",
-                    [row.source_conversation_id],
-                  ))
-                )
-                  throw new Orphan();
-                await merging(spec, counter, () =>
-                  mergeRow(tx, label, spec, key, row, counter),
-                );
+                for (const { key, row } of batch) await mergeOne(tx, key, row);
               });
             } catch (error) {
-              if (error instanceof Orphan)
-                discrepancies.push({
-                  source: label,
-                  kind: "orphan",
-                  table: spec.table,
-                  key,
-                  detail: "source conversation not in target",
-                });
-              else if (error instanceof ConflictError)
-                discrepancies.push({
-                  source: label,
-                  kind: "conflict",
-                  table: spec.table,
-                  key,
-                  detail: error.message,
-                });
-              else throw error;
+              if (!(error instanceof Orphan || error instanceof ConflictError))
+                throw error;
+              Object.assign(counter, before);
+              for (const { key, row } of batch)
+                await unit((tx) => mergeOne(tx, key, row)).catch((rowError) =>
+                  report1(rowError, key),
+                );
+            }
+          };
+          let batch: { key: string; row: Row }[] = [];
+          for (const raw of source
+            .prepare(
+              `SELECT rowid AS __rowid, * FROM "${spec.table}" ${spec.order ? `ORDER BY ${spec.order}` : ""}`,
+            )
+            .iterate() as Iterable<Row>) {
+            batch.push({
+              key: keyOf(spec, raw),
+              row: await convertRow(spec, raw, "", images),
+            });
+            if (batch.length === 500) {
+              await flush(batch);
+              batch = [];
             }
           }
+          if (batch.length) await flush(batch);
         }
         for (const table of tableReports)
           Object.assign(table, counters.get(table.table));
