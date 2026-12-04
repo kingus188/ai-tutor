@@ -218,6 +218,19 @@ export function tutoringRoutes(
       await executions.register(scope, executionId, () => operation.abort());
     } catch (error) {
       clearTimeout(deadline);
+      // The row was committed as running: end it, or it blocks resume until restart.
+      await executions
+        .fail(
+          scope,
+          executionId,
+          error instanceof AppError ? error.code : "GENERATION_FAILED",
+        )
+        .catch((failure) =>
+          console.error(
+            "tutoring: failed to end an unregistered execution",
+            failure,
+          ),
+        );
       executions.release(executionId);
       turn.release();
       throw error;

@@ -116,31 +116,42 @@ export class ConversationRepository {
     );
   }
 
-  clear(owner: string): Promise<number> {
-    return this.db.transaction(async (tx) => {
-      const rows = await tx.query<{ id: string }>(
+  async clear(owner: string): Promise<number> {
+    const ids = (
+      await this.db.query<{ id: string }>(
         "SELECT id FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL",
         [owner],
-      );
-      if (
-        rows.some((row) => this.active.has(row.id)) ||
-        (await tx.one(
-          "SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND e.status='running' LIMIT 1",
-          [owner],
-        ))
       )
-        throw new AppError(
-          409,
-          "CONVERSATION_BUSY",
-          "仍有回答正在生成，请先停止再清除",
-        );
-      const changed = await tx.run(
-        "UPDATE agent_conversations SET deleted_at=$1 WHERE owner_id=$2 AND deleted_at IS NULL",
-        [Date.now(), owner],
+    ).map((row) => row.id);
+    const busy = () =>
+      new AppError(
+        409,
+        "CONVERSATION_BUSY",
+        "仍有回答正在生成，请先停止再清除",
       );
-      await this.memories.invalidateDetached(owner, tx);
-      return changed;
-    });
+    if (ids.some((id) => this.active.has(id))) throw busy();
+    // Hold the conversations' locks until the soft delete commits, so a turn that
+    // starts meanwhile is refused instead of answering a conversation being cleared.
+    for (const id of ids) this.active.add(id);
+    try {
+      return await this.db.transaction(async (tx) => {
+        if (
+          await tx.one(
+            "SELECT 1 FROM agent_executions WHERE conversation_id=ANY($1::text[]) AND status='running' LIMIT 1",
+            [ids],
+          )
+        )
+          throw busy();
+        const changed = await tx.run(
+          "UPDATE agent_conversations SET deleted_at=$1 WHERE id=ANY($2::text[]) AND owner_id=$3 AND deleted_at IS NULL",
+          [Date.now(), ids, owner],
+        );
+        await this.memories.invalidateDetached(owner, tx);
+        return changed;
+      });
+    } finally {
+      for (const id of ids) this.active.delete(id);
+    }
   }
 
   async detail(owner: string, id: string): Promise<ConversationDetail> {
@@ -210,8 +221,8 @@ export class ConversationRepository {
   ): Promise<ConversationTurn> {
     const id =
       request.conversationId ?? originals?.conversationId ?? randomUUID();
-    if (request.conversationId) await this.row(owner, id);
-    // Take the lock before any further await, so two turns cannot both pass the check.
+    // Take the lock before any await, so neither a second turn nor a concurrent clear
+    // can pass its check while this one is still reading the conversation.
     if (this.active.has(id))
       throw new AppError(
         409,
@@ -226,6 +237,7 @@ export class ConversationRepository {
       this.active.delete(id);
     };
     try {
+      if (request.conversationId) await this.row(owner, id);
       return await this.prepare(
         owner,
         id,

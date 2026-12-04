@@ -17,7 +17,7 @@ if [ ! -f .env ]; then
   echo "Missing .env: configure the model and DATABASE_URL before starting the Agent API." >&2
   exit 1
 fi
-if ! grep -q '^DATABASE_URL=postgres' .env; then
+if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?DATABASE_URL=["'\'']?postgres(ql)?://' .env; then
   echo "Missing DATABASE_URL in .env: the Agent API stores all data in PostgreSQL." >&2
   exit 1
 fi

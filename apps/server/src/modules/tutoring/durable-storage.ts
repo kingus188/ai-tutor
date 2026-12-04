@@ -46,15 +46,20 @@ export class TutoringStorage extends MemoryStorage {
     conversationId: string,
     originals: SharedOriginals,
   ) {
-    // Legacy journals are bare JSON arrays; only envelopes list original IDs.
-    const rows = await db.query<{ id: string }>(
-      `SELECT DISTINCT i.value AS id FROM agent_durable_commits c,
-        jsonb_array_elements_text(CASE WHEN jsonb_typeof(c.writes::jsonb)='object'
-          THEN c.writes::jsonb->'originalIds' ELSE '[]'::jsonb END) AS i(value)
-      WHERE c.conversation_id=$1`,
+    // Legacy journals are bare JSON arrays; only envelopes list original IDs. Parsed
+    // here rather than cast to jsonb, which rejects the \u0000 escapes JSON allows.
+    const rows = await db.query<{ writes: string }>(
+      `SELECT writes FROM agent_durable_commits
+      WHERE conversation_id=$1 AND left(writes, 1)='{'`,
       [conversationId],
     );
-    for (const row of rows) await originals.read(String(row.id));
+    const ids = new Set<string>();
+    for (const row of rows) {
+      const record = JSON.parse(row.writes) as { originalIds?: unknown };
+      if (Array.isArray(record.originalIds))
+        for (const id of record.originalIds) ids.add(String(id));
+    }
+    for (const id of ids) await originals.read(id);
   }
 
   /** Load the conversation's committed journal; the database is not touched again until commit. */

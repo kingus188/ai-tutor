@@ -29,16 +29,27 @@ interface Driver {
   ): Promise<{ rows: Row[]; affected: number }>;
 }
 
+// PostgreSQL text cannot hold U+0000 (SQLite could). User input with it is rejected at
+// the API; model output or tool text that still carries one is stored with U+FFFD.
+const storable = (params: unknown[]) =>
+  params.map((value) =>
+    typeof value === "string" && value.includes("\u0000")
+      ? value.replaceAll("\u0000", "\uFFFD")
+      : value,
+  );
+
 function session(driver: Driver): Queryable {
+  const execute = (sql: string, params: unknown[]) =>
+    driver.execute(sql, storable(params));
   return {
     async query<T>(sql: string, params: unknown[] = []) {
-      return (await driver.execute(sql, params)).rows as T[];
+      return (await execute(sql, params)).rows as T[];
     },
     async one<T>(sql: string, params: unknown[] = []) {
-      return (await driver.execute(sql, params)).rows[0] as T | undefined;
+      return (await execute(sql, params)).rows[0] as T | undefined;
     },
     async run(sql: string, params: unknown[] = []) {
-      return (await driver.execute(sql, params)).affected;
+      return (await execute(sql, params)).affected;
     },
   };
 }
@@ -67,6 +78,10 @@ export async function openDatabase(url: string): Promise<Database> {
   const pool = new pg.Pool({
     connectionString: url,
     max: 10,
+    // A stalled connection or lock wait must fail, not hold the transaction queue.
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 30_000,
+    idle_in_transaction_session_timeout: 60_000,
     types: {
       getTypeParser: ((oid: number, format?: "text" | "binary") =>
         oid === INT8

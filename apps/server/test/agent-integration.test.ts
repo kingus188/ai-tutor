@@ -377,7 +377,9 @@ test("oversized partial and complete answers fail before replacing the last vali
     { messages: [{ role: "user", content: "x" }] },
     turn.revision,
   );
+  await f.conversations.executions.register(owner, id, () => {});
   f.conversations.executions.progress(owner, id, "valid partial");
+  await f.conversations.executions.settled(id);
   assert.throws(
     () =>
       f.conversations.executions.progress(
@@ -393,5 +395,6 @@ test("oversized partial and complete answers fail before replacing the last vali
   );
   await assert.rejects(async () => await turn.complete("x".repeat(REQUEST_MAX_BYTES)), /保存上限/);
   assert.deepEqual((await f.conversations.detail(owner, turn.id)).messages, []);
+  f.conversations.executions.release(id);
   turn.release();
 });

@@ -15,6 +15,7 @@ interface ExecutionRow {
   error_code: string | null;
   base_revision: number;
   updated_at: number;
+  start_order: number;
 }
 
 export function assertAnswerSize(answer: string) {
@@ -32,6 +33,8 @@ export class ExecutionRepository {
     string,
     {
       retrying?: boolean;
+      /** start_order of this run; checkpoints of an earlier run never land on a resumed one. */
+      run?: number;
       reasoning: { text: string };
       abort: () => void;
       done: Promise<void>;
@@ -39,6 +42,7 @@ export class ExecutionRepository {
     }
   >();
   private closing = false;
+  private readonly starting = new Set<Promise<string>>();
   private readonly checkpoints = new Map<
     string,
     { next?: string; done: Promise<void> }
@@ -129,7 +133,7 @@ export class ExecutionRepository {
   ): Promise<string> {
     if (this.closing)
       throw new AppError(503, "SERVICE_STOPPING", "服务正在停止");
-    return this.db.transaction(async (tx) => {
+    const started = this.db.transaction(async (tx) => {
       const order = Number(
         (await tx.one<{ n: number }>(
           "SELECT COALESCE(MAX(start_order),0)+1 AS n FROM agent_executions WHERE conversation_id=$1",
@@ -178,17 +182,33 @@ export class ExecutionRepository {
       );
       return id;
     });
+    this.starting.add(started);
+    void started.catch(() => {}).finally(() => this.starting.delete(started));
+    return started;
   }
 
   async register(owner: string, id: string, abort: () => void) {
+    // A turn that started while the service was stopping is refused: shutdown has
+    // already taken its list of executions to stop.
+    if (this.closing)
+      throw new AppError(503, "SERVICE_STOPPING", "服务正在停止");
     // Register before reading, so a concurrent stop either finds this entry or
     // has already changed the status this read observes.
     let release!: () => void;
     const done = new Promise<void>((resolve) => {
       release = resolve;
     });
-    this.active.set(id, { abort, done, release, reasoning: { text: "" } });
-    if ((await this.row(owner, id)).status !== "running") abort();
+    const entry: {
+      abort: () => void;
+      done: Promise<void>;
+      release: () => void;
+      reasoning: { text: string };
+      run?: number;
+    } = { abort, done, release, reasoning: { text: "" } };
+    this.active.set(id, entry);
+    const row = await this.row(owner, id);
+    entry.run = row.start_order;
+    if (row.status !== "running") abort();
   }
 
   markRetry(id: string) {
@@ -227,11 +247,12 @@ export class ExecutionRepository {
   /**
    * Checkpoint the partial answer. The size check is synchronous; the write runs in
    * the background with at most one statement in flight per execution, and newer text
-   * replaces text still waiting, so streaming never waits for the database. The
-   * status guard makes a late write after completion or failure a no-op.
+   * replaces text still waiting, so streaming never waits for the database.
    */
   progress(owner: string, id: string, answer: string): void {
     assertAnswerSize(answer);
+    const run = this.active.get(id)?.run;
+    if (run === undefined) return;
     const pending = this.checkpoints.get(id);
     if (pending) {
       pending.next = answer;
@@ -245,9 +266,11 @@ export class ExecutionRepository {
       let current: string | undefined = answer;
       try {
         while (current !== undefined) {
+          // Also after a stop or failure, so the partial answer stays current; never
+          // over a completed answer or a later (resumed) run.
           await this.db.run(
-            "UPDATE agent_executions SET answer=$1,updated_at=$2 WHERE id=$3 AND owner_id=$4 AND status='running'",
-            [current, Date.now(), id, owner],
+            "UPDATE agent_executions SET answer=$1,updated_at=$2 WHERE id=$3 AND owner_id=$4 AND start_order=$5 AND status<>'completed'",
+            [current, Date.now(), id, owner, run],
           );
           current = state.next;
           state.next = undefined;
@@ -284,6 +307,8 @@ export class ExecutionRepository {
   }
 
   async fail(owner: string, id: string, code: string) {
+    // The stream has ended: let its last checkpoint land before the status changes.
+    await this.settled(id);
     await this.db.run(
       "UPDATE agent_executions SET status=$1,error_code=$2,updated_at=$3 WHERE id=$4 AND owner_id=$5 AND status='running'",
       [
@@ -316,6 +341,8 @@ export class ExecutionRepository {
 
   async shutdown(): Promise<void> {
     this.closing = true;
+    // Starts already in their transaction finish first; their register then refuses.
+    await Promise.allSettled([...this.starting]);
     const pending = [...this.active.values()];
     for (const execution of pending) execution.abort();
     await Promise.all(pending.map((execution) => execution.done));
