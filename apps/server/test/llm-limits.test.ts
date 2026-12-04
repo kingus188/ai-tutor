@@ -10,6 +10,7 @@ import { APICallError, generateText, simulateReadableStream, wrapLanguageModel }
 import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp, JSON_HEADERS } from "./test-app";
+import { loadConfig } from "../src/config";
 import { llmRateLimit } from "../src/http/llm-rate-limit";
 import { llmUsageLimit } from "../src/infra/llm/usage-limit";
 
@@ -20,9 +21,9 @@ const usage = {
 const finishReason = { unified: "stop", raw: undefined } as const;
 const text = "<subject>数学</subject><question>1+1</question><answer>2</answer><steps>相加得到2</steps><points>加法</points>";
 
-function mockModel() {
+function mockModel(output = text) {
   return new MockLanguageModelV4({
-    doGenerate: async () => ({ content: [{ type: "text", text }], finishReason, usage, warnings: [] }),
+    doGenerate: async () => ({ content: [{ type: "text", text: output }], finishReason, usage, warnings: [] }),
     doStream: async () => ({
       stream: simulateReadableStream({ chunks: [
         { type: "text-start", id: "t" },
@@ -163,18 +164,37 @@ test("output caps preserve lower limits, aborted calls consume nothing, and fail
   } finally { db.close(); }
 });
 
-test("a configured worksheet output budget only applies to tagged analysis calls", async () => {
+test("chat and whole-worksheet routes share the global cap even with a legacy worksheet setting", async () => {
+  const config = loadConfig({
+    LLM_API_KEY: "test",
+    LLM_MAX_OUTPUT_TOKENS: "16384",
+    WORKSHEET_MAX_OUTPUT_TOKENS: "32768",
+  });
+  assert.equal("WORKSHEET_MAX_OUTPUT_TOKENS" in config, false);
   const db = new DatabaseSync(":memory:");
-  const mock = mockModel();
+  const mock = mockModel('{"questions":[]}');
   const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({
-    db, dailyCalls: 3, maxOutputTokens: 4096, worksheetMaxOutputTokens: 24000,
+    db, dailyCalls: 2, maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   }) });
+  const key = "k".repeat(32);
+  const app = createApp({ model, imageAnalysis: { key, modelId: "vision", enabledModels: () => [{ id: "vision" }] } });
   try {
-    const providerOptions = { aiTutor: { operation: "solve", worksheet: true } };
-    await generateText({ model, prompt: "whole exam", providerOptions });
-    await generateText({ model, prompt: "short exam", providerOptions, maxOutputTokens: 128 });
-    await generateText({ model, prompt: "single problem", providerOptions: { aiTutor: { operation: "solve" } } });
-    assert.deepEqual(mock.doGenerateCalls.map(call => call.maxOutputTokens), [24000, 128, 4096]);
+    const chat = await app.request("/api/v1/tutoring/chat", {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: "1+1" }] }),
+    });
+    assert.equal(chat.status, 200);
+    assert.equal(await chat.text(), "2");
+    const worksheet = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST", headers: { ...JSON_HEADERS, "X-Emenda-Analysis-Key": key },
+      body: JSON.stringify({ images: [{
+        sourceId: "11111111-1111-4111-8111-111111111111",
+        dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==",
+        width: 3, height: 2, regions: [],
+      }] }),
+    });
+    assert.equal(worksheet.status, 200);
+    assert.equal(mock.doStreamCalls[0].maxOutputTokens, 16384);
+    assert.equal(mock.doGenerateCalls[0].maxOutputTokens, 16384);
   } finally { db.close(); }
 });
 

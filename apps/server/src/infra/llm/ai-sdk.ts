@@ -52,17 +52,32 @@ export function createChatModel({
       },
     }),
     transformRequestBody: (body) => {
-      // OpenAI reasoning models reject the legacy cap used by compatible providers.
-      let next = body;
-      if (
-        /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model) &&
-        body.max_tokens !== undefined
-      ) {
-        const { max_tokens, ...rest } = body;
-        next = { ...rest, max_completion_tokens: max_tokens };
-      }
-      // Model-level requestOverrides merge last and win ties (thinking, reasoning_effort, ...).
-      return requestOverrides ? { ...next, ...requestOverrides } : next;
+      const {
+        max_tokens,
+        max_completion_tokens,
+        max_output_tokens,
+        ...request
+      } = {
+        ...body,
+        ...requestOverrides,
+      };
+      // The SDK's max_tokens already includes the global and per-call limits.
+      // A profile can tighten it, regardless of the spelling used by the gateway.
+      const limits = [
+        body.max_tokens,
+        max_tokens,
+        max_completion_tokens,
+        max_output_tokens,
+      ].filter(
+        (value): value is number =>
+          typeof value === "number" && Number.isSafeInteger(value) && value > 0,
+      );
+      const field = /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model)
+        ? "max_completion_tokens"
+        : "max_tokens";
+      return limits.length
+        ? { ...request, [field]: Math.min(...limits) }
+        : request;
     },
   }).chatModel(model);
 }

@@ -54,6 +54,7 @@ test("output token caps use the model's supported wire field for generation and 
         apiKey: "test-only",
         baseURL: `http://127.0.0.1:${address.port}/v1`,
         model: name,
+        requestOverrides: { max_tokens: 32768, max_completion_tokens: 65536, reasoning_effort: "low" },
       });
       for (const streaming of [false, true]) {
         const options = {
@@ -68,6 +69,7 @@ test("output token caps use the model's supported wire field for generation and 
           : (await generateText(options)).text;
         assert.equal(text, "2");
         const sent = requests.at(-1)!;
+        assert.equal(sent.reasoning_effort, "low");
         assert.equal(sent[field], 128, `${name}, streaming=${streaming}`);
         assert.equal(
           sent[field === "max_tokens" ? "max_completion_tokens" : "max_tokens"],
@@ -75,6 +77,15 @@ test("output token caps use the model's supported wire field for generation and 
         );
       }
     }
+    const model = createChatModel({
+      apiKey: "test-only",
+      baseURL: `http://127.0.0.1:${address.port}/v1`,
+      model: "o3-mini",
+      requestOverrides: { max_tokens: 64, max_completion_tokens: 4096 },
+    });
+    await generateText({ model, prompt: "1+1", maxOutputTokens: 128 });
+    assert.equal(requests.at(-1)!.max_completion_tokens, 64);
+    assert.equal(requests.at(-1)!.max_tokens, undefined);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) =>

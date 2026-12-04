@@ -660,7 +660,6 @@ test("returns validated contract and rejects malformed provider response", async
     assert.equal(model.doGenerateCalls.length, 1);
     assert.deepEqual(model.doGenerateCalls[0].providerOptions?.aiTutor, {
       operation: "solve",
-      worksheet: true,
       attempt: 1,
       model: "vision",
     });
