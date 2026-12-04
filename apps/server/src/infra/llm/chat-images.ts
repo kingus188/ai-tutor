@@ -1,10 +1,47 @@
-import { tool, type ModelMessage } from "ai";
+import { tool, type FilePart, type ModelMessage } from "ai";
 import { z } from "zod";
 import { modelImage } from "./model-image";
 
 export const chatPhotoBytes = 4 * 1024 * 1024;
 export const chatPhotoPixels = 2560 * 1920;
 const coordinate = z.number().int().min(0).max(1000);
+
+// Chat Completions serializes tool responses as text. Send the actual crops
+// in a user image message after acknowledging every call in the tool message.
+export function attachPhotoDetails(messages: ModelMessage[]) {
+  const last = messages.at(-1);
+  if (last?.role !== "tool") return;
+  const crops: FilePart[] = [];
+  const content = last.content.map((part) => {
+    if (
+      part.type !== "tool-result" ||
+      part.toolName !== "inspect_chat_photo" ||
+      part.output.type !== "content"
+    )
+      return part;
+    const [file] = part.output.value;
+    if (file?.type !== "file" || file.data.type !== "data") return part;
+    crops.push({
+      type: "file",
+      mediaType: file.mediaType,
+      data: file.data.data,
+    });
+    return {
+      ...part,
+      output: {
+        type: "text" as const,
+        value: `See attached crop ${crops.length}.`,
+      },
+    };
+  });
+  if (crops.length)
+    return [
+      ...messages.slice(0, -1),
+      { ...last, content },
+      { role: "user" as const, content: crops },
+    ];
+}
+
 export async function prepareChatImages(
   messages: ModelMessage[],
   signal: AbortSignal,
