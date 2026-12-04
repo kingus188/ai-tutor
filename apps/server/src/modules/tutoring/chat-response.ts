@@ -66,14 +66,15 @@ export async function streamTutoringResponse(
   options: {
     storage?: Storage;
     tools?: ToolSet;
-    complete?: (answer: string) => void;
+    /** Commits history and completion together; rejects if the turn was stopped. */
+    complete?: (answer: string) => Promise<void> | void;
     release?: () => void;
     executionId?: string;
     conversationId?: string;
     progress?: (text: string) => void;
     onReasoning?: (delta: string) => void;
     onRetry?: () => void;
-    failed?: (code: string) => void;
+    failed?: (code: string) => Promise<void> | void;
     execution?: AbortController;
     /** Bound a stateless turn that has no execution deadline of its own. */
     deadlineMs?: number;
@@ -97,6 +98,15 @@ export async function streamTutoringResponse(
   const release = () => {
     clearTimeout(deadline);
     options.release?.();
+  };
+  // Recording the failure must not hide the original error or skip cleanup. Call it
+  // only when a callback exists, so stateless cleanup stays synchronous.
+  const markFailed = async (code: string) => {
+    try {
+      await options.failed?.(code);
+    } catch (error) {
+      console.error("tutoring chat: failed to record the execution end", error);
+    }
   };
   const interruption = () =>
     operation.signal.reason instanceof AppError
@@ -140,13 +150,14 @@ export async function streamTutoringResponse(
         flushMs: options.streamEventFlushMs ?? DEFAULT_STREAM_EVENT_FLUSH_MS,
       });
   } catch (err) {
-    options.failed?.(
-      operation.signal.aborted
-        ? interruption()
-        : err instanceof AppError && err.code === "UPSTREAM_BUSY"
-          ? err.code
-          : "GENERATION_FAILED",
-    );
+    if (options.failed)
+      await markFailed(
+        operation.signal.aborted
+          ? interruption()
+          : err instanceof AppError && err.code === "UPSTREAM_BUSY"
+            ? err.code
+            : "GENERATION_FAILED",
+      );
     try {
       await chunks?.[Symbol.asyncIterator]().return?.();
     } finally {
@@ -203,8 +214,9 @@ export async function streamTutoringResponse(
       if (operation.signal.aborted) return;
       if (!answer.trim()) throw new Error("Model completed without an answer");
       saving = true;
-      // The final cancellation check and history transaction are synchronous.
-      options.complete?.(answer);
+      // A stop that lands during the history transaction makes it roll back: the
+      // execution's completion is guarded on its running status in the same transaction.
+      await options.complete?.(answer);
       committed = true;
       if (options.learnMemories) {
         try {
@@ -226,13 +238,14 @@ export async function streamTutoringResponse(
         else await write(done);
       }
     } catch (err) {
-      options.failed?.(
-        operation.signal.aborted
-          ? interruption()
-          : saving
-            ? "CONVERSATION_SAVE_FAILED"
-            : "GENERATION_FAILED",
-      );
+      if (options.failed)
+        await markFailed(
+          operation.signal.aborted
+            ? interruption()
+            : saving
+              ? "CONVERSATION_SAVE_FAILED"
+              : "GENERATION_FAILED",
+        );
       if (!operation.signal.aborted) {
         console.error("tutoring chat: stream or persistence failed", err);
         if (saving) {
@@ -248,8 +261,8 @@ export async function streamTutoringResponse(
     } finally {
       // After the answer is saved, a late abort (e.g. during memory learning) is not
       // a failure: the execution is completed and the history holds the answer.
-      if (operation.signal.aborted && !committed)
-        options.failed?.(interruption());
+      if (operation.signal.aborted && !committed && options.failed)
+        await markFailed(interruption());
       // A deadline is not a viewer's choice: say so, or the caller sees a clean end
       // of stream and takes a truncated answer as complete. Bounded against backpressure.
       if (

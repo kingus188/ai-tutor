@@ -4,9 +4,10 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { createAllowedClients, isAllowedClient } from "../src/modules/integration/allowed-clients";
+import { TEST_DATABASE_URL } from "./support/database";
 
 test("published BFF listener requires a valid source allowlist", () => {
-  const base = { LLM_API_KEY: "synthetic-key", RUOYU_COMPAT_PORT: "8788" };
+  const base = { LLM_API_KEY: "synthetic-key", RUOYU_COMPAT_PORT: "8788", DATABASE_URL: TEST_DATABASE_URL };
   const local = loadConfig({ ...base, RUOYU_COMPAT_HOST: "127.0.0.1" });
   assert.deepEqual(local.RUOYU_COMPAT_ALLOWED_IPS, []);
   const published = loadConfig({ ...base, RUOYU_COMPAT_ALLOWED_IPS: " 192.168.31.20, 172.16.0.0/12 ,fd00::/8" });

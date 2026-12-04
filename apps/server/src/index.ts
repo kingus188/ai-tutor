@@ -5,7 +5,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { worksheetAdmission } from "./modules/problem/image-analysis.routes";
 import { loadConfig } from "./config";
-import { openAgentDatabase } from "./infra/db/agent.database";
+import { openDatabase } from "./infra/db/database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
 import { ConversationRepository } from "./modules/tutoring/conversation.repository";
@@ -21,9 +21,10 @@ const envFile = [
 if (envFile) process.loadEnvFile(envFile);
 
 const config = loadConfig();
-const db = openAgentDatabase(config.AGENT_DATABASE_PATH);
+// Connects, then applies pending schema migrations under an advisory lock.
+const db = await openDatabase(config.DATABASE_URL);
 const log = createCallLog({ db });
-const models = createModels({
+const models = await createModels({
   profiles: config.LLM_MODEL_PROFILES,
   db,
   log,
@@ -32,6 +33,8 @@ const models = createModels({
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
 });
 const conversations = new ConversationRepository(db);
+// Mark executions left running by a previous process as interrupted.
+await conversations.init();
 const dependencies = {
   conversations,
   tutoringAdmission: new TutoringAdmission(config.TUTORING_MAX_CONCURRENT),
@@ -100,9 +103,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     for (const server of servers) {
       server.close(() => {
         if (--remaining === 0)
-          void Promise.allSettled([organizer?.stop(), executionsStopped]).then(
-            () => db.close(),
-          );
+          void Promise.allSettled([organizer?.stop(), executionsStopped])
+            .then(() => log.flush())
+            .then(() => db.close());
       });
       if ("closeAllConnections" in server) server.closeAllConnections();
     }

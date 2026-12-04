@@ -29,15 +29,17 @@ For student-requested mistake review, set `RUOYU_LEARNING_URL` to the trusted Us
 
 ## 会话保存
 
-受信任后端通过 `X-Agent-Owner` 传入会话归属标识（去首尾空白后 1–128 字符），服务不自行管理账号。首轮调用原聊天接口时携带该头，响应返回 `X-Conversation-Id`；完成后题目、原图和答案保存到 SQLite。续聊携带相同归属头、`conversationId` 和本轮用户消息，由服务读取历史。`GET /api/v1/tutoring/conversations` 列出该归属的完整会话，`GET /api/v1/tutoring/conversations/:id` 读取详情；跨归属访问返回 404。
+受信任后端通过 `X-Agent-Owner` 传入会话归属标识（去首尾空白后 1–128 字符），服务不自行管理账号。首轮调用原聊天接口时携带该头，响应返回 `X-Conversation-Id`；完成后题目、原图和答案保存到 PostgreSQL。续聊携带相同归属头、`conversationId` 和本轮用户消息，由服务读取历史。`GET /api/v1/tutoring/conversations` 列出该归属的完整会话，`GET /api/v1/tutoring/conversations/:id` 读取详情；跨归属访问返回 404。
 
 归属标识应由后端根据已认证的用户或租户生成，不能直接信任浏览器传入的值。取消、模型失败和保存失败的回合不会进入完整历史；推理过程只转发，不持久化。Pi 检查点保存在同一数据库，重启后可读取历史；崩溃中断的执行可用原会话 ID 和原输入重试恢复，具体边界见 [API](docs/api.md#saved-sessions)。
 
-会话、执行状态和辅导记忆按同一归属隔离。归属 SSE 调用在完成后提炼有原文证据的文字记忆，答疑前由模型选择相关条目；提供版本化更正/删除接口，记忆失败不撤销已保存回答。额外调用只发送问题/回答文字和已有记忆，不附加图片、背景资料、归属标识或登录凭据，沿用现有模型路由与额度；详情见 [辅导记忆](docs/api.md#tutoring-memory)。执行仓库按单 Node 写入进程设计，两个监听器共享它；不能直接以多个独立进程共同写入同一执行库。
+会话、执行状态和辅导记忆按同一归属隔离。归属 SSE 调用在完成后提炼有原文证据的文字记忆，答疑前由模型选择相关条目；提供版本化更正/删除接口，记忆失败不撤销已保存回答。额外调用只发送问题/回答文字和已有记忆，不附加图片、背景资料、归属标识或登录凭据，沿用现有模型路由与额度；详情见 [辅导记忆](docs/api.md#tutoring-memory)。服务只支持单实例：回答中锁、执行停止/恢复、限流和答疑名额保存在进程内存，两个监听器共享；不能以多个进程共用同一数据库对外服务。
 
 ## 运行状态与升级
 
-`AGENT_DATABASE_PATH` 用于模型运行状态和新 Agent 会话。默认沿用 `data/learning.sqlite`，并接受旧 `LEARNING_DATABASE_PATH` 作为升级回退，以保留既有模型设置和每日额度。新会话使用独立 `agent_*` 表，不依赖账号表。旧账号、学习数据和旧账号库内的对话不自动迁移、不删除；旧用户与新归属标识之间的映射需要另行确认。更换数据库路径会使用新的运行状态和会话库。
+所有在线数据（会话、消息、执行、恢复日志、记忆、题图，以及模型设置、调用记录、额度和审计）保存在 `DATABASE_URL` 指定的 PostgreSQL 中，启动时自动执行版本化表结构迁移。必须配置 `DATABASE_URL`；不再读取 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH`，仅配置了旧 SQLite 路径时服务拒绝启动，不会新建或回退到 SQLite。
+
+从 SQLite 版本升级需要停服迁移历史数据，见 [部署](docs/deploy.md#从-sqlite-升级到-postgresql)。在迁移工具完成并对账之前，不要把生产环境切换到本版本。
 
 这是后端服务化变更：旧网页和账号/学习接口已移除。升级时停止旧 Web 服务及公网代理，配置私有连通性，保留原持久卷。代码修改不代表服务器已升级。
 
@@ -46,8 +48,10 @@ npm test
 npm run typecheck
 npm run format:check
 npm run build
-npm run verify:public-api
+VERIFY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres npm run verify:public-api
 ```
+
+单元测试使用进程内 PGlite，不需要外部数据库。`verify:public-api` 需要一个可丢弃的 PostgreSQL 管理连接，检查期间会自行创建并删除临时库。
 
 最后一条命令保留原名称，实际验证构建后的私有 Agent API，使用模拟供应商，不调用付费模型。
 

@@ -2,23 +2,23 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
-import { openAgentDatabase } from "../src/infra/db/agent.database";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { MemoryService } from "../src/modules/tutoring/memory.service";
 import { memoryPlanSchema } from "../src/modules/tutoring/memory.schema";
+import { testDatabase, testRepository } from "./support/database";
 
 for (const action of ["delete", "correct", "concurrent-delete"] as const) {
   test(`manual ${action} during the main answer prevents later learning from that admitted turn`, async (t) => {
-    const f = fixture(t),
-      source = f.saved();
+    const f = await fixture(t),
+      source = await f.saved();
     if (action !== "concurrent-delete")
-      f.repo.apply(
+      await f.repo.apply(
         owner,
         source,
         memoryPlanSchema.parse([addition]),
-        f.repo.snapshot(owner),
+        await f.repo.snapshot(owner),
       );
-    let [item] = f.repo.list(owner);
+    let [item] = await f.repo.list(owner);
     f.output(async () =>
       item ? JSON.stringify([item.id]) : JSON.stringify([addition]),
     );
@@ -48,13 +48,13 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
     if (action === "concurrent-delete") {
       // One owner runs one admitted turn at a time (#71), but an earlier turn's
       // post-answer learning may still land while this answer is streaming.
-      f.repo.apply(
+      await f.repo.apply(
         owner,
-        f.saved(),
+        await f.saved(),
         memoryPlanSchema.parse([addition]),
-        f.repo.snapshot(owner),
+        await f.repo.snapshot(owner),
       );
-      [item] = f.repo.list(owner);
+      [item] = await f.repo.list(owner);
     }
     const mutation = await f.request(
       "/memories/" + item.id,
@@ -81,12 +81,16 @@ for (const action of ["delete", "correct", "concurrent-delete"] as const) {
       "stale snapshot is rejected before another model call",
     );
     assert.deepEqual(
-      f.repo.list(owner).map((value) => value.content),
+      (await f.repo.list(owner)).map((value) => value.content),
       action !== "correct" ? [] : ["更正内容"],
     );
     assert.equal(
-      f.conversations.detail(owner, response.headers.get("X-Conversation-Id")!)
-        .messages.length,
+      (
+        await f.conversations.detail(
+          owner,
+          response.headers.get("X-Conversation-Id")!,
+        )
+      ).messages.length,
       2,
     );
   });
@@ -109,49 +113,50 @@ const addition = {
   sourceQuote: "喜欢分步讲解",
 };
 
-test("clearing history invalidates source memories and rejects late extraction while keeping manual corrections", (t) => {
-  const f = fixture(t);
-  const source = f.saved();
-  f.repo.apply(
+test("clearing history invalidates source memories and rejects late extraction while keeping manual corrections", async (t) => {
+  const f = await fixture(t);
+  const source = await f.saved();
+  await f.repo.apply(
     owner,
     source,
     [addition] as Parameters<typeof f.repo.apply>[2],
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const manualSource = f.saved("我喜欢分步讲解，也喜欢图示");
-  f.repo.apply(
+  const manualSource = await f.saved("我喜欢分步讲解，也喜欢图示");
+  await f.repo.apply(
     owner,
     manualSource,
     [
       { ...addition, content: "喜欢图示", sourceQuote: "喜欢图示" },
     ] as Parameters<typeof f.repo.apply>[2],
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const manual = f.repo
-    .list(owner)
-    .find((item) => item.content === "喜欢图示")!;
-  f.repo.correct(owner, manual.id, {
+  const manual = (await f.repo.list(owner)).find(
+    (item) => item.content === "喜欢图示",
+  )!;
+  await f.repo.correct(owner, manual.id, {
     content: "用户确认的偏好",
     kind: "fact",
     version: manual.version,
   });
-  const lateSource = f.saved("我喜欢分步讲解，需要慢一点");
-  const snapshot = f.repo.snapshot(owner);
-  const before = f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!
-    .n;
-  assert.equal(f.conversations.clear(owner), 3);
-  const remaining = f.repo.list(owner);
+  const lateSource = await f.saved("我喜欢分步讲解，需要慢一点");
+  const snapshot = await f.repo.snapshot(owner);
+  const before = (await f.db.one<any>(
+    "SELECT count(*) AS n FROM agent_memories",
+  ))!.n;
+  assert.equal(await f.conversations.clear(owner), 3);
+  const remaining = await f.repo.list(owner);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].provenance, "user-correction");
   assert.equal(
-    f.db.prepare("SELECT count(*) AS n FROM agent_memories").get()!.n,
+    (await f.db.one<any>("SELECT count(*) AS n FROM agent_memories"))!.n,
     before,
   );
-  assert.throws(
+  await assert.rejects(
     () => f.repo.source(owner, source.conversationId, source.position),
     { code: "CONVERSATION_NOT_FOUND" },
   );
-  assert.throws(() =>
+  await assert.rejects(() =>
     f.repo.apply(
       owner,
       lateSource,
@@ -161,11 +166,9 @@ test("clearing history invalidates source memories and rejects late extraction w
   );
 });
 
-function fixture(t: TestContext) {
-  const db = openAgentDatabase(":memory:");
-  t.after(() => db.close());
-  const conversations = new ConversationRepository(db),
-    repo = conversations.memories;
+async function fixture(t: TestContext) {
+  const { db, conversations } = await testRepository(t);
+  const repo = conversations.memories;
   let output: () => Promise<string> = async () => JSON.stringify([addition]);
   const model = new MockLanguageModelV4({
     doGenerate: async () => ({
@@ -207,15 +210,15 @@ function fixture(t: TestContext) {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-  const saved = (content = "我喜欢分步讲解", scope = owner) => {
-    const turn = conversations.begin(scope, {
+  const saved = async (content = "我喜欢分步讲解", scope = owner) => {
+    const turn = await conversations.begin(scope, {
       messages: [
         { role: "user", content, image: "data:image/png;base64,c2VjcmV0" },
       ],
     });
-    turn.complete("saved answer");
+    await turn.complete("saved answer");
     turn.release();
-    return repo.source(scope, turn.id);
+    return await repo.source(scope, turn.id);
   };
   return {
     db,
@@ -232,8 +235,8 @@ function fixture(t: TestContext) {
 }
 
 test("completed text extraction excludes images and owner; processed sources cannot resurrect deleted memories", async (t) => {
-  const f = fixture(t),
-    source = f.saved(),
+  const f = await fixture(t),
+    source = await f.saved(),
     signal = new AbortController().signal;
   assert.equal(
     await f.memory.learn(owner, source.conversationId, 0, signal),
@@ -250,17 +253,17 @@ test("completed text extraction excludes images and owner; processed sources can
     f.model.doGenerateCalls[0].providerOptions?.aiTutor.operation,
     "memory",
   );
-  const [item] = f.repo.list(owner);
+  const [item] = await f.repo.list(owner);
   assert.equal(item.kind, "fact");
   assert.equal(item.sourceQuote, addition.sourceQuote);
-  f.repo.remove(owner, item.id, item.version);
+  await f.repo.remove(owner, item.id, item.version);
   assert.equal(
     await f.memory.learn(owner, source.conversationId, 0, signal),
     "unchanged",
   );
-  assert.deepEqual(f.repo.list(owner), []);
+  assert.deepEqual(await f.repo.list(owner), []);
   assert.equal(f.model.doGenerateCalls.length, 1);
-  const empty = f.saved("new source");
+  const empty = await f.saved("new source");
   f.output(async () => "[]");
   await f.memory.learn(owner, empty.conversationId, 0, signal);
   await f.memory.learn(owner, empty.conversationId, 0, signal);
@@ -268,15 +271,15 @@ test("completed text extraction excludes images and owner; processed sources can
 });
 
 test("memory API enforces owner, correction versions and tombstones", async (t) => {
-  const f = fixture(t),
-    source = f.saved();
-  f.repo.apply(
+  const f = await fixture(t),
+    source = await f.saved();
+  await f.repo.apply(
     owner,
     source,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const [item] = f.repo.list(owner);
+  const [item] = await f.repo.list(owner);
   assert.deepEqual(
     await (await f.request("/memories", "GET", undefined, "other")).json(),
     [],
@@ -313,8 +316,9 @@ test("memory API enforces owner, correction versions and tombstones", async (t) 
     200,
   );
   assert.equal(
-    f.db.prepare("SELECT content FROM agent_memories WHERE id=?").get(item.id)!
-      .content,
+    (await f.db.one<any>("SELECT content FROM agent_memories WHERE id=$1", [
+      item.id,
+    ]))!.content,
     "",
   );
   assert.equal(
@@ -324,16 +328,16 @@ test("memory API enforces owner, correction versions and tombstones", async (t) 
 });
 
 test("manual corrections and deletions beat delayed extraction including add operations", async (t) => {
-  const f = fixture(t),
-    source = f.saved();
-  f.repo.apply(
+  const f = await fixture(t),
+    source = await f.saved();
+  await f.repo.apply(
     owner,
     source,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const [item] = f.repo.list(owner),
-    next = f.saved("喜欢详细解释");
+  const [item] = await f.repo.list(owner),
+    next = await f.saved("喜欢详细解释");
   let release!: (value: string) => void;
   f.output(
     () =>
@@ -348,7 +352,7 @@ test("manual corrections and deletions beat delayed extraction including add ope
     new AbortController().signal,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  f.repo.correct(owner, item.id, {
+  await f.repo.correct(owner, item.id, {
     content: "用户更正",
     kind: "fact",
     version: 1,
@@ -359,12 +363,12 @@ test("manual corrections and deletions beat delayed extraction including add ope
     ]),
   );
   await assert.rejects(pending, /记忆已变更/);
-  assert.equal(f.repo.list(owner)[0].content, "用户更正");
-  const snapshot = f.repo.snapshot(owner);
-  f.repo.remove(owner, item.id, 2);
-  assert.throws(
-    () =>
-      f.repo.apply(
+  assert.equal((await f.repo.list(owner))[0].content, "用户更正");
+  const snapshot = await f.repo.snapshot(owner);
+  await f.repo.remove(owner, item.id, 2);
+  await assert.rejects(
+    async () =>
+      await f.repo.apply(
         owner,
         next,
         memoryPlanSchema.parse([{ ...addition, sourceQuote: "喜欢详细解释" }]),
@@ -375,23 +379,23 @@ test("manual corrections and deletions beat delayed extraction including add ope
 });
 
 test("selection uses only owned, relevant, unchanged candidates", async (t) => {
-  const f = fixture(t),
-    source = f.saved();
-  f.repo.apply(
+  const f = await fixture(t),
+    source = await f.saved();
+  await f.repo.apply(
     owner,
     source,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const [item] = f.repo.list(owner),
-    foreign = f.saved("我喜欢分步讲解", "other");
-  f.repo.apply(
+  const [item] = await f.repo.list(owner),
+    foreign = await f.saved("我喜欢分步讲解", "other");
+  await f.repo.apply(
     "other",
     foreign,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot("other"),
+    await f.repo.snapshot("other"),
   );
-  const [other] = f.repo.list("other");
+  const [other] = await f.repo.list("other");
   f.output(async () => JSON.stringify([item.id, other.id]));
   const selected = await f.memory.select(
     owner,
@@ -419,31 +423,31 @@ test("selection uses only owned, relevant, unchanged candidates", async (t) => {
     new AbortController().signal,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  f.repo.remove(owner, item.id, item.version);
+  await f.repo.remove(owner, item.id, item.version);
   release(JSON.stringify([item.id]));
   assert.deepEqual(await pending, []);
 });
 
 test("full-capacity Unicode candidates remain usable for selection and learning", async (t) => {
-  const f = fixture(t),
+  const f = await fixture(t),
     signal = new AbortController().signal;
   for (let i = 0; i < 50; i++)
-    f.repo.apply(
+    await f.repo.apply(
       owner,
-      f.saved(),
+      await f.saved(),
       memoryPlanSchema.parse([
         { ...addition, content: String(i) + "😀".repeat(398) },
       ]),
-      f.repo.snapshot(owner),
+      await f.repo.snapshot(owner),
     );
-  const [item] = f.repo.list(owner);
+  const [item] = await f.repo.list(owner);
   f.output(async () => JSON.stringify([item.id]));
   assert.equal(
     (await f.memory.select(owner, "😀".repeat(2000), signal))[0].id,
     item.id,
   );
   f.output(async () => "[]");
-  const source = f.saved();
+  const source = await f.saved();
   assert.equal(
     await f.memory.learn(owner, source.conversationId, 0, signal),
     "unchanged",
@@ -452,8 +456,8 @@ test("full-capacity Unicode candidates remain usable for selection and learning"
 });
 
 test("invalid evidence, malformed output and incomplete sources never create memories", async (t) => {
-  const f = fixture(t),
-    source = f.saved(),
+  const f = await fixture(t),
+    source = await f.saved(),
     signal = new AbortController().signal;
   f.output(async () =>
     JSON.stringify([{ ...addition, sourceQuote: "not in source" }]),
@@ -464,7 +468,7 @@ test("invalid evidence, malformed output and incomplete sources never create mem
   );
   f.output(async () => "not JSON");
   await assert.rejects(f.memory.learn(owner, source.conversationId, 0, signal));
-  const partial = f.conversations.begin(owner, {
+  const partial = await f.conversations.begin(owner, {
     messages: [{ role: "user", content: "partial" }],
   });
   partial.release();
@@ -472,12 +476,12 @@ test("invalid evidence, malformed output and incomplete sources never create mem
     f.memory.learn(owner, partial.id, 0, signal),
     /完整回合/,
   );
-  assert.deepEqual(f.repo.list(owner), []);
-  assert.equal(f.repo.processed(owner, source), false);
+  assert.deepEqual(await f.repo.list(owner), []);
+  assert.equal(await f.repo.processed(owner, source), false);
 });
 
-test("Unicode limits, source invalidation and active count are enforced", (t) => {
-  const f = fixture(t);
+test("Unicode limits, source invalidation and active count are enforced", async (t) => {
+  const f = await fixture(t);
   assert.equal(
     memoryPlanSchema.safeParse([{ ...addition, content: "😀".repeat(400) }])
       .success,
@@ -488,43 +492,42 @@ test("Unicode limits, source invalidation and active count are enforced", (t) =>
       .success,
     false,
   );
-  const invalid = f.saved();
-  f.repo.apply(
+  const invalid = await f.saved();
+  await f.repo.apply(
     owner,
     invalid,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  f.db
-    .prepare(
-      "UPDATE agent_messages SET content='changed' WHERE conversation_id=? AND role='user'",
-    )
-    .run(invalid.conversationId);
-  assert.deepEqual(f.repo.list(owner), []);
+  await f.db.run(
+    "UPDATE agent_messages SET content='changed' WHERE conversation_id=$1 AND role='user'",
+    [invalid.conversationId],
+  );
+  assert.deepEqual(await f.repo.list(owner), []);
   for (let i = 0; i < 50; i++)
-    f.repo.apply(
+    await f.repo.apply(
       owner,
-      f.saved(),
+      await f.saved(),
       memoryPlanSchema.parse([{ ...addition, content: String(i) }]),
-      f.repo.snapshot(owner),
+      await f.repo.snapshot(owner),
     );
-  const source = f.saved();
-  assert.throws(
-    () =>
-      f.repo.apply(
+  const source = await f.saved();
+  await assert.rejects(
+    async () =>
+      await f.repo.apply(
         owner,
         source,
         memoryPlanSchema.parse([addition]),
-        f.repo.snapshot(owner),
+        await f.repo.snapshot(owner),
       ),
     /已满/,
   );
-  assert.equal(f.repo.processed(owner, source), false);
-  assert.equal(f.repo.list(owner).length, 50);
+  assert.equal(await f.repo.processed(owner, source), false);
+  assert.equal((await f.repo.list(owner)).length, 50);
 });
 
 test("memory failures preserve saved history and done; next chat receives selected context", async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   f.output(async () => {
     throw new Error("model quota exhausted");
   });
@@ -537,22 +540,24 @@ test("memory failures preserve saved history and done; next chat receives select
     /event: done\ndata: .*"memoryStatus":"unavailable"/,
   );
   const cid = response.headers.get("X-Conversation-Id")!;
-  assert.equal(f.conversations.detail(owner, cid).messages.length, 2);
+  assert.equal((await f.conversations.detail(owner, cid)).messages.length, 2);
   assert.equal(
-    f.conversations.executions.detail(
-      owner,
-      response.headers.get("X-Execution-Id")!,
+    (
+      await f.conversations.executions.detail(
+        owner,
+        response.headers.get("X-Execution-Id")!,
+      )
     ).status,
     "completed",
   );
-  const source = f.repo.source(owner, cid);
-  f.repo.apply(
+  const source = await f.repo.source(owner, cid);
+  await f.repo.apply(
     owner,
     source,
     memoryPlanSchema.parse([addition]),
-    f.repo.snapshot(owner),
+    await f.repo.snapshot(owner),
   );
-  const [item] = f.repo.list(owner);
+  const [item] = await f.repo.list(owner);
   let selection = true;
   f.output(async () => {
     if (selection) {
@@ -574,13 +579,12 @@ test("memory failures preserve saved history and done; next chat receives select
 });
 
 test("large sources are skipped and aborted extraction never applies output", async (t) => {
-  const f = fixture(t),
-    source = f.saved();
-  f.db
-    .prepare(
-      "UPDATE agent_messages SET content=? WHERE conversation_id=? AND role='assistant'",
-    )
-    .run("x".repeat(65536), source.conversationId);
+  const f = await fixture(t),
+    source = await f.saved();
+  await f.db.run(
+    "UPDATE agent_messages SET content=$1 WHERE conversation_id=$2 AND role='assistant'",
+    ["x".repeat(65536), source.conversationId],
+  );
   assert.equal(
     await f.memory.learn(
       owner,
@@ -591,7 +595,7 @@ test("large sources are skipped and aborted extraction never applies output", as
     "skipped",
   );
   assert.equal(f.model.doGenerateCalls.length, 0);
-  const next = f.saved(),
+  const next = await f.saved(),
     controller = new AbortController();
   let release!: (value: string) => void;
   f.output(
@@ -610,13 +614,13 @@ test("large sources are skipped and aborted extraction never applies output", as
   controller.abort();
   release(JSON.stringify([addition]));
   await assert.rejects(pending);
-  assert.deepEqual(f.repo.list(owner), []);
+  assert.deepEqual(await f.repo.list(owner), []);
 });
 
 test("learning for a conversation cleared after its answer is skipped, not unavailable", async (t) => {
-  const f = fixture(t);
-  const source = f.saved();
-  f.conversations.clear(owner);
+  const f = await fixture(t);
+  const source = await f.saved();
+  await f.conversations.clear(owner);
   assert.equal(
     await f.memory.learn(
       owner,
@@ -629,10 +633,10 @@ test("learning for a conversation cleared after its answer is skipped, not unava
 });
 
 test("learning for a conversation cleared while the model extracts is skipped", async (t) => {
-  const f = fixture(t);
-  const source = f.saved();
+  const f = await fixture(t);
+  const source = await f.saved();
   f.output(async () => {
-    f.conversations.clear(owner);
+    await f.conversations.clear(owner);
     return JSON.stringify([addition]);
   });
   assert.equal(
@@ -644,13 +648,13 @@ test("learning for a conversation cleared while the model extracts is skipped", 
     ),
     "skipped",
   );
-  assert.deepEqual(f.repo.list(owner), []);
+  assert.deepEqual(await f.repo.list(owner), []);
 });
 
 test("a learning pass queued behind another stops waiting when its turn is aborted", async (t) => {
-  const f = fixture(t);
-  const first = f.saved("我喜欢分步讲解"),
-    second = f.saved("我喜欢图示讲解");
+  const f = await fixture(t);
+  const first = await f.saved("我喜欢分步讲解"),
+    second = await f.saved("我喜欢图示讲解");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   f.output(async () => {
@@ -677,11 +681,11 @@ test("a learning pass queued behind another stops waiting when its turn is abort
 });
 
 test("an aborted queued pass does not let a later pass overlap the running one", async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const sources = [
-    f.saved("我喜欢分步讲解"),
-    f.saved("我喜欢图示讲解"),
-    f.saved("我喜欢先讲思路"),
+    await f.saved("我喜欢分步讲解"),
+    await f.saved("我喜欢图示讲解"),
+    await f.saved("我喜欢先讲思路"),
   ];
   let running = 0,
     overlapped = false;
@@ -718,9 +722,9 @@ test("an aborted queued pass does not let a later pass overlap the running one",
 });
 
 test("an already aborted pass does not wait for the earlier one", async (t) => {
-  const f = fixture(t);
-  const first = f.saved("我喜欢分步讲解"),
-    second = f.saved("我喜欢图示讲解");
+  const f = await fixture(t);
+  const first = await f.saved("我喜欢分步讲解"),
+    second = await f.saved("我喜欢图示讲解");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   f.output(async () => {

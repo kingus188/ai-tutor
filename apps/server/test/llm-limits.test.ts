@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { serve } from "@hono/node-server";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { APICallError, generateText, simulateReadableStream, wrapLanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -13,6 +9,8 @@ import { createApp, JSON_HEADERS } from "./test-app";
 import { loadConfig } from "../src/config";
 import { llmRateLimit } from "../src/http/llm-rate-limit";
 import { llmUsageLimit } from "../src/infra/llm/usage-limit";
+import type { Database } from "../src/infra/db/database";
+import { testDatabase, TEST_DATABASE_URL } from "./support/database";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -91,36 +89,26 @@ test("real Node connections cannot evade the rate limit with forged forwarding h
   }
 });
 
-test("daily quota persists across connections and restart, admits concurrent calls atomically, and rolls over at UTC midnight", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ai-tutor-quota-"));
-  const path = join(dir, "usage.sqlite");
-  let first = new DatabaseSync(path);
-  const second = new DatabaseSync(path);
+test("daily quota persists across connections and restart, admits concurrent calls atomically, and rolls over at UTC midnight", async (t) => {
+  const db = await testDatabase(t);
   let time = Date.UTC(2026, 9, 22, 23, 59);
   const mock = mockModel();
-  const wrap = (db: DatabaseSync) => wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db, dailyCalls: 3, maxOutputTokens: 128, now: () => time }) });
-  try {
-    const models = [wrap(first), wrap(second)];
-    const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => generateText({ model: models[i % 2], prompt: "test", maxRetries: 0 })));
-    assert.equal(results.filter((r) => r.status === "fulfilled").length, 3);
-    assert.equal(mock.doGenerateCalls.length, 3);
-    first.close();
-    first = new DatabaseSync(path);
-    await assert.rejects(generateText({ model: wrap(first), prompt: "test" }), { code: "LLM_DAILY_LIMIT" });
-    assert.equal(mock.doGenerateCalls.length, 3);
-    time += 60_000;
-    await generateText({ model: wrap(first), prompt: "test" });
-    assert.equal(mock.doGenerateCalls.length, 4);
-    assert.equal(first.prepare("SELECT calls FROM llm_daily_usage").get()!.calls, 1);
-  } finally {
-    first.close();
-    second.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const wrap = (database: Database) => wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db: database, dailyCalls: 3, maxOutputTokens: 128, now: () => time }) });
+  // Two independently constructed limiters share the persistent counter.
+  const models = [wrap(db), wrap(db)];
+  const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => generateText({ model: models[i % 2], prompt: "test", maxRetries: 0 })));
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 3);
+  assert.equal(mock.doGenerateCalls.length, 3);
+  await assert.rejects(generateText({ model: wrap(db), prompt: "test" }), { code: "LLM_DAILY_LIMIT" });
+  assert.equal(mock.doGenerateCalls.length, 3);
+  time += 60_000;
+  await generateText({ model: wrap(db), prompt: "test" });
+  assert.equal(mock.doGenerateCalls.length, 4);
+  assert.equal((await db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 1);
 });
 
-test("recognition, solving and streaming return the same quota error before dispatch", async () => {
-  const db = new DatabaseSync(":memory:");
+test("recognition, solving and streaming return the same quota error before dispatch", async (t) => {
+  const db = await testDatabase(t);
   const mock = mockModel();
   const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db, dailyCalls: 1, maxOutputTokens: 128 }) });
   const app = createApp({ model });
@@ -141,18 +129,18 @@ test("recognition, solving and streaming return the same quota error before disp
     }
     assert.equal(mock.doGenerateCalls.length, 0);
     assert.equal(mock.doStreamCalls.length, 1);
-  } finally { db.close(); }
+  } finally { await db.close(); }
 });
 
-test("output caps preserve lower limits, aborted calls consume nothing, and failed provider calls consume quota", async () => {
-  const db = new DatabaseSync(":memory:");
+test("output caps preserve lower limits, aborted calls consume nothing, and failed provider calls consume quota", async (t) => {
+  const db = await testDatabase(t);
   const mock = mockModel();
   const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({ db, dailyCalls: 3, maxOutputTokens: 128 }) });
   try {
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(generateText({ model, prompt: "test", abortSignal: controller.signal }));
-    assert.equal(db.prepare("SELECT count(*) AS n FROM llm_daily_usage").get()!.n, 0);
+    assert.equal((await db.one<{ n: number }>("SELECT count(*) AS n FROM llm_daily_usage"))!.n, 0);
     await generateText({ model, prompt: "test", maxOutputTokens: 64 });
     await generateText({ model, prompt: "test", maxOutputTokens: 256 });
     assert.deepEqual(mock.doGenerateCalls.map((call) => call.maxOutputTokens), [64, 128]);
@@ -161,17 +149,18 @@ test("output caps preserve lower limits, aborted calls consume nothing, and fail
     await assert.rejects(generateText({ model: failedModel, prompt: "test" }), /upstream failed/);
     await assert.rejects(generateText({ model: failedModel, prompt: "test" }), { code: "LLM_DAILY_LIMIT" });
     assert.equal(failed.doGenerateCalls.length, 1);
-  } finally { db.close(); }
+  } finally { await db.close(); }
 });
 
-test("chat and whole-worksheet routes share the global cap even with a legacy worksheet setting", async () => {
+test("chat and whole-worksheet routes share the global cap even with a legacy worksheet setting", async (t) => {
   const config = loadConfig({
     LLM_API_KEY: "test",
+    DATABASE_URL: TEST_DATABASE_URL,
     LLM_MAX_OUTPUT_TOKENS: "16384",
     WORKSHEET_MAX_OUTPUT_TOKENS: "32768",
   });
   assert.equal("WORKSHEET_MAX_OUTPUT_TOKENS" in config, false);
-  const db = new DatabaseSync(":memory:");
+  const db = await testDatabase(t);
   const mock = mockModel('{"questions":[]}');
   const model = wrapLanguageModel({ model: mock, middleware: llmUsageLimit({
     db, dailyCalls: 2, maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
@@ -195,12 +184,12 @@ test("chat and whole-worksheet routes share the global cap even with a legacy wo
     assert.equal(worksheet.status, 200);
     assert.equal(mock.doStreamCalls[0].maxOutputTokens, 16384);
     assert.equal(mock.doGenerateCalls[0].maxOutputTokens, 16384);
-  } finally { db.close(); }
+  } finally { await db.close(); }
 });
 
-test("SDK retries reserve another attempt and cannot pass an exhausted daily quota", async () => {
+test("SDK retries reserve another attempt and cannot pass an exhausted daily quota", async (t) => {
   for (const path of ["/problems/recognize", "/tutoring/chat"]) {
-    const db = new DatabaseSync(":memory:");
+    const db = await testDatabase(t);
     const fail = async (): Promise<never> => {
       throw new APICallError({ message: "retryable upstream failure", url: "https://example.invalid", requestBodyValues: {}, statusCode: 503, isRetryable: true });
     };
@@ -212,7 +201,7 @@ test("SDK retries reserve another attempt and cannot pass an exhausted daily quo
       assert.equal(response.status, 429);
       assert.equal((await response.json()).error.code, "LLM_DAILY_LIMIT");
       assert.equal(mock.doGenerateCalls.length + mock.doStreamCalls.length, 1);
-      assert.equal(db.prepare("SELECT calls FROM llm_daily_usage").get()!.calls, 1);
-    } finally { db.close(); }
+      assert.equal((await db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 1);
+    } finally { await db.close(); }
   }
 });

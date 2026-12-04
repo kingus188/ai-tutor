@@ -1,6 +1,6 @@
 import { provisionalTitle } from "./conversation-title";
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database, Queryable } from "../../infra/db/database";
 import {
   CHAT_HISTORY_IMAGE_CHARS,
   type ChatMessage,
@@ -41,11 +41,15 @@ export interface ConversationTurn {
   revision: number;
   messages: StoredChatMessage[];
   storage: Storage;
+  /**
+   * Commit the answer in one transaction. `receipt` runs inside it with the
+   * transaction session, so execution completion commits with the history.
+   */
   complete(
     answer: string,
-    receipt?: () => void,
+    receipt?: (tx: Queryable) => Promise<void>,
     questions?: { meta: QuestionMeta; assets: QuestionAsset[] },
-  ): void;
+  ): Promise<void>;
   release(): void;
 }
 
@@ -65,113 +69,104 @@ export class ConversationRepository {
   readonly memories: MemoryRepository;
   readonly questions: QuestionRepository;
 
-  constructor(private readonly db: DatabaseSync) {
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS agent_conversations (
-        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
-        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-        revision INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS agent_conversations_owner_updated ON agent_conversations(owner_id,updated_at DESC);
-      CREATE TABLE IF NOT EXISTS agent_messages (
-        conversation_id TEXT NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
-        position INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','assistant')),
-        content TEXT NOT NULL, image TEXT, PRIMARY KEY(conversation_id,position)
-      );
-    `);
-    // Existing databases keep their history; the additive column defaults to visible.
-    if (
-      !db
-        .prepare("PRAGMA table_info(agent_conversations)")
-        .all()
-        .some((column) => column.name === "deleted_at")
-    )
-      db.exec("ALTER TABLE agent_conversations ADD COLUMN deleted_at INTEGER");
+  constructor(private readonly db: Database) {
     this.executions = new ExecutionRepository(db);
     this.memories = new MemoryRepository(db);
     this.questions = new QuestionRepository(db);
   }
 
-  private row(owner: string, id: string): ConversationRow {
-    const row = this.db
-      .prepare(
-        "SELECT * FROM agent_conversations WHERE id=? AND owner_id=? AND deleted_at IS NULL",
-      )
-      .get(id, owner) as unknown as ConversationRow | undefined;
+  /** Mark the previous process's running executions interrupted; call once at startup. */
+  async init(): Promise<this> {
+    await this.executions.init();
+    return this;
+  }
+
+  private async row(
+    owner: string,
+    id: string,
+    q: Queryable = this.db,
+  ): Promise<ConversationRow> {
+    const row = await q.one<ConversationRow>(
+      "SELECT * FROM agent_conversations WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL",
+      [id, owner],
+    );
     if (!row) throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
     return row;
   }
 
-  list(owner: string, includeIncomplete = false): ConversationSummary[] {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM agent_conversations WHERE owner_id=? AND deleted_at IS NULL AND (revision>0 OR (? AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
-      )
-      .all(owner, includeIncomplete ? 1 : 0) as unknown as ConversationRow[];
+  async list(
+    owner: string,
+    includeIncomplete = false,
+  ): Promise<ConversationSummary[]> {
+    const rows = await this.db.query<ConversationRow>(
+      "SELECT * FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL AND (revision>0 OR ($2::boolean AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
+      [owner, includeIncomplete],
+    );
     return rows.map(summary);
   }
 
-  saveFirstTurnTitle(owner: string, id: string, title: string): void {
-    this.db
-      .prepare(
-        "UPDATE agent_conversations SET title=? WHERE id=? AND owner_id=? AND deleted_at IS NULL AND revision>0",
-      )
-      .run(title, id, owner);
+  async saveFirstTurnTitle(
+    owner: string,
+    id: string,
+    title: string,
+  ): Promise<void> {
+    await this.db.run(
+      "UPDATE agent_conversations SET title=$1 WHERE id=$2 AND owner_id=$3 AND deleted_at IS NULL AND revision>0",
+      [title, id, owner],
+    );
   }
 
-  clear(owner: string): number {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const rows = this.db
-        .prepare(
-          "SELECT id FROM agent_conversations WHERE owner_id=? AND deleted_at IS NULL",
-        )
-        .all(owner);
+  clear(owner: string): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const rows = await tx.query<{ id: string }>(
+        "SELECT id FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL",
+        [owner],
+      );
       if (
-        rows.some((row) => this.active.has(String(row.id))) ||
-        this.db
-          .prepare(
-            "SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE c.owner_id=? AND c.deleted_at IS NULL AND e.status='running' LIMIT 1",
-          )
-          .get(owner)
+        rows.some((row) => this.active.has(row.id)) ||
+        (await tx.one(
+          "SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND e.status='running' LIMIT 1",
+          [owner],
+        ))
       )
         throw new AppError(
           409,
           "CONVERSATION_BUSY",
           "仍有回答正在生成，请先停止再清除",
         );
-      const result = this.db
-        .prepare(
-          "UPDATE agent_conversations SET deleted_at=? WHERE owner_id=? AND deleted_at IS NULL",
-        )
-        .run(Date.now(), owner);
-      this.memories.invalidateDetached(owner);
-      this.db.exec("COMMIT");
-      return Number(result.changes);
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+      const changed = await tx.run(
+        "UPDATE agent_conversations SET deleted_at=$1 WHERE owner_id=$2 AND deleted_at IS NULL",
+        [Date.now(), owner],
+      );
+      await this.memories.invalidateDetached(owner, tx);
+      return changed;
+    });
   }
 
-  detail(owner: string, id: string): ConversationDetail {
-    const row = this.row(owner, id);
-    const messages = this.db
-      .prepare(
-        `SELECT m.role,m.content,m.image,m.position,m.meta FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id WHERE c.id=? AND c.owner_id=? ORDER BY m.position`,
+  async detail(owner: string, id: string): Promise<ConversationDetail> {
+    const row = await this.row(owner, id);
+    const messages = (
+      await this.db.query<{
+        role: ChatMessage["role"];
+        content: string;
+        image: string | null;
+        position: number;
+        meta: string | null;
+      }>(
+        `SELECT m.role,m.content,m.image,m.position,m.meta FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id WHERE c.id=$1 AND c.owner_id=$2 ORDER BY m.position`,
+        [id, owner],
       )
-      .all(id, owner)
-      .map((message) => ({
-        role: message.role as ChatMessage["role"],
-        content: String(message.content),
-        ...(message.image === null ? {} : { image: String(message.image) }),
-        ...(message.meta === null
-          ? {}
-          : {
-              position: Number(message.position),
-              meta: questionMetaSchema.parse(JSON.parse(String(message.meta))),
-            }),
-      }));
+    ).map((message) => ({
+      role: message.role,
+      content: message.content,
+      ...(message.image === null ? {} : { image: message.image }),
+      ...(message.meta === null
+        ? {}
+        : {
+            position: message.position,
+            meta: questionMetaSchema.parse(JSON.parse(message.meta)),
+          }),
+    }));
     return { ...summary(row), messages };
   }
 
@@ -183,7 +178,7 @@ export class ConversationRepository {
     if (originals && request.conversationId) {
       // Verify owner and visibility before spending the scoped callback capability.
       await restoreImages(
-        this.detail(owner, request.conversationId).messages,
+        (await this.detail(owner, request.conversationId)).messages,
         originals,
       );
       await TutoringStorage.prepareReplay(
@@ -192,7 +187,7 @@ export class ConversationRepository {
         originals,
       );
     }
-    const turn = this.begin(owner, request, originals);
+    const turn = await this.begin(owner, request, originals);
     try {
       if (originals)
         for (const message of turn.messages) {
@@ -208,32 +203,62 @@ export class ConversationRepository {
     }
   }
 
-  begin(
+  async begin(
     owner: string,
     request: TutoringChatRequest,
     originals?: SharedOriginals,
-  ): ConversationTurn {
+  ): Promise<ConversationTurn> {
     const id =
       request.conversationId ?? originals?.conversationId ?? randomUUID();
-    if (request.conversationId) this.row(owner, id);
+    if (request.conversationId) await this.row(owner, id);
+    // Take the lock before any further await, so two turns cannot both pass the check.
     if (this.active.has(id))
       throw new AppError(
         409,
         "CONVERSATION_BUSY",
         "这段对话正在回答中，请稍后重试",
       );
+    this.active.add(id);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.active.delete(id);
+    };
+    try {
+      return await this.prepare(
+        owner,
+        id,
+        request,
+        originals,
+        release,
+        () => released,
+      );
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  private async prepare(
+    owner: string,
+    id: string,
+    request: TutoringChatRequest,
+    originals: SharedOriginals | undefined,
+    release: () => void,
+    isReleased: () => boolean,
+  ): Promise<ConversationTurn> {
     if (!request.conversationId) {
       const title = provisionalTitle(request.messages);
       const now = Date.now();
       // Empty first-turn shells remain retryable but never appear in history lists.
-      this.db
-        .prepare(
-          "INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at) VALUES(?,?,?,?,?)",
-        )
-        .run(id, owner, title, now, now);
+      await this.db.run(
+        "INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at) VALUES($1,$2,$3,$4,$5)",
+        [id, owner, title, now, now],
+      );
     }
-    const row = this.row(owner, id);
-    const persisted = this.detail(owner, id).messages.map((message) =>
+    const row = await this.row(owner, id);
+    const persisted = (await this.detail(owner, id)).messages.map((message) =>
       message.image
         ? { ...message, image: restoredImage(message.image, originals) }
         : message,
@@ -284,54 +309,49 @@ export class ConversationRepository {
         "HISTORY_IMAGES_FULL",
         "本题图片已满，请开始新题上传更多图片",
       );
-    const storage = new TutoringStorage(this.db, id, originals);
-    this.active.add(id);
-    let released = false;
+    const storage = await TutoringStorage.open(this.db, id, originals);
     return {
       id,
       revision: row.revision,
       messages,
       storage,
       complete: (answer, receipt, questions) => {
-        if (released) throw new Error("Conversation turn has already ended");
+        if (isReleased())
+          return Promise.reject(
+            new Error("Conversation turn has already ended"),
+          );
         assertAnswerSize(answer);
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
-          const changed = this.db
-            .prepare(
-              "UPDATE agent_conversations SET revision=revision+1,updated_at=? WHERE id=? AND owner_id=? AND revision=? AND deleted_at IS NULL",
-            )
-            .run(
-              Math.max(Date.now(), row.updated_at + 1),
-              id,
-              owner,
-              row.revision,
-            );
-          if (changed.changes !== 1)
+        return this.db.transaction(async (tx) => {
+          const changed = await tx.run(
+            "UPDATE agent_conversations SET revision=revision+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND revision=$4 AND deleted_at IS NULL",
+            [Math.max(Date.now(), row.updated_at + 1), id, owner, row.revision],
+          );
+          if (changed !== 1)
             throw new AppError(
               409,
               "CONVERSATION_CONTEXT_MISMATCH",
               "对话已更新，本轮未保存，请重新加载后重试",
             );
-          const insert = this.db.prepare(
-            "INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES(?,?,?,?,?)",
-          );
           const appended: ChatMessage[] = [
             ...incoming,
             { role: "assistant", content: answer },
           ];
           for (const [index, message] of appended.entries())
-            insert.run(
-              id,
-              persisted.length + index,
-              message.role,
-              message.content,
-              message.image
-                ? (originals?.stored(message.image) ?? message.image)
-                : null,
+            await tx.run(
+              "INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,$2,$3,$4,$5)",
+              [
+                id,
+                persisted.length + index,
+                message.role,
+                message.content,
+                message.image
+                  ? (originals?.stored(message.image) ?? message.image)
+                  : null,
+              ],
             );
           if (questions)
-            this.questions.commit(
+            await this.questions.commit(
+              tx,
               owner,
               id,
               messages.map((message) => message.role).lastIndexOf("user"),
@@ -339,20 +359,12 @@ export class ConversationRepository {
               questions.assets,
               originals,
             );
-          receipt?.();
-          this.db.exec("COMMIT");
-        } catch (error) {
-          this.db.exec("ROLLBACK");
-          throw error;
-        }
+          await receipt?.(tx);
+        });
       },
       // Idempotent: a committed turn unlocks early, and its final cleanup must not
       // remove the lock of a follow-up turn that has since started.
-      release: () => {
-        if (released) return;
-        released = true;
-        this.active.delete(id);
-      },
+      release,
     };
   }
 }

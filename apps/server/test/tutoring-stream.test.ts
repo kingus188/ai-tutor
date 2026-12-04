@@ -9,11 +9,11 @@ import { MockLanguageModelV4 } from "ai/test";
 import { Hono } from "hono";
 import { createApp, JSON_HEADERS } from "./test-app";
 import { randomUUID } from "node:crypto";
-import { openAgentDatabase } from "../src/infra/db/agent.database";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { handleError } from "../src/http/errors";
 import type { StreamPiece } from "../src/infra/llm/ai-sdk";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
+import { testDatabase } from "./support/database";
 
 const PATH = `${API_PREFIX}/tutoring/chat`;
 const NOTICE = "\n\n（连接中断了，请再发一次）";
@@ -183,7 +183,7 @@ function startingWith(first: IteratorResult<StreamPiece>, rest: ReturnType<typeo
 }
 const delta = (text: string): IteratorResult<TextStreamPart<ToolSet>> => ({ done: false, value: { type: "text-delta", id: "text", text } });
 
-test("chat preserves incremental UTF-8 output and releases normal provider resources", async () => {
+test("chat preserves incremental UTF-8 output and releases normal provider resources", async (t) => {
   const s = setup();
   const started = s.nextCall();
   const response = s.post();
@@ -314,8 +314,9 @@ test("actual Node HTTP disconnect aborts the model before and during output", as
 test("a disconnected owned HTTP turn completes once, or stops only on explicit replacement", { timeout: 15000 }, async t => {
   for (const phase of ["before headers", "during answer", "stop before headers", "stop offline", "fail offline", "finish races stop"] as const) {
     await t.test(phase, async t => {
-      const db = openAgentDatabase(":memory:");
-      const repo = new ConversationRepository(db);
+      const db = await testDatabase(t);
+      const repo = await new ConversationRepository(db).init();
+      db.onClose(() => repo.executions.shutdown());
       const s = setup(), id = randomUUID(), owner = "student-a";
       const app = createApp({ model: s.model, conversations: repo, streamEventFlushMs: 0 });
       const detached = deferred();
@@ -333,7 +334,7 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
         res.on("data", () => first.resolve()); res.on("error", () => {});
       });
       req.on("error", () => {});
-      t.after(async () => { req.destroy(); if ("closeAllConnections" in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); db.close(); });
+      t.after(async () => { req.destroy(); if ("closeAllConnections" in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await db.close(); });
       req.end(JSON.stringify(s.body));
       const call = await started;
       const mid = phase !== "before headers" && phase !== "stop before headers";
@@ -390,9 +391,9 @@ test("a disconnected owned HTTP turn completes once, or stops only on explicit r
 });
 
 test("a reloaded viewer receives the live summary once, then reasoning and answer deltas", async t => {
-  const db = openAgentDatabase(":memory:");
-  t.after(() => db.close());
-  const repo = new ConversationRepository(db);
+  const db = await testDatabase(t);
+  const repo = await new ConversationRepository(db).init();
+  db.onClose(() => repo.executions.shutdown());
   const disconnect = deferred(), buffered = deferred(), finish = deferred();
   let calls = 0;
   const app = new Hono().route("/", tutoringRoutes({
@@ -442,17 +443,15 @@ test("a reloaded viewer receives the live summary once, then reasoning and answe
 });
 
 test("an invalid client execution ID is rejected before a conversation or model call", async t => {
-  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
-  const repo = new ConversationRepository(db), s = setup();
+  const db = await testDatabase(t);  const repo = await new ConversationRepository(db).init(), s = setup();
   const app = createApp({ model: s.model, conversations: repo });
   const res = await app.request(PATH, { method: "POST", headers: { ...JSON_HEADERS, "X-Agent-Owner": "a", "X-Client-Execution-Id": "not-a-uuid" }, body: JSON.stringify(s.body) });
   assert.equal(res.status, 400); assert.equal(s.calls.length, 0);
-  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agent_conversations").get()!.n, 0);
+  assert.equal((await db.one<any>("SELECT COUNT(*) AS n FROM agent_conversations"))!.n, 0);
 });
 
 test("shutdown interrupts detached work and waits for its final database writes", async t => {
-  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
-  const repo = new ConversationRepository(db), s = setup(), id = randomUUID();
+  const db = await testDatabase(t);  const repo = await new ConversationRepository(db).init(), s = setup(), id = randomUUID();
   const app = createApp({ model: s.model, conversations: repo });
   const started = s.nextCall();
   const controller = new AbortController();
@@ -460,15 +459,14 @@ test("shutdown interrupts detached work and waits for its final database writes"
   const call = await started; controller.abort();
   await bounded(repo.executions.shutdown());
   assert.equal(call.signal.aborted, true);
-  assert.equal(repo.executions.detail("a", id).status, "interrupted");
-  assert.equal(repo.clear("a"), 1);
+  assert.equal((await repo.executions.detail("a", id)).status, "interrupted");
+  assert.equal(await repo.clear("a"), 1);
   await pending;
 });
 
 test("an offline execution still times out before its first answer and releases the turn", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const db = openAgentDatabase(":memory:"); t.after(() => db.close());
-  const repo = new ConversationRepository(db), s = setup(), id = randomUUID();
+  const db = await testDatabase(t);  const repo = await new ConversationRepository(db).init(), s = setup(), id = randomUUID();
   const app = createApp({ model: s.model, conversations: repo });
   const controller = new AbortController();
   const started = s.nextCall();
@@ -477,10 +475,10 @@ test("an offline execution still times out before its first answer and releases 
   t.mock.timers.tick(5 * 60_000);
   const res = await pending; assert.equal(res.status, 504);
   assert.equal(call.signal.aborted, true);
-  const saved = repo.executions.detail("a", id);
+  const saved = await repo.executions.detail("a", id);
   assert.equal(saved.status, "failed"); assert.equal(saved.errorCode, "EXECUTION_TIMEOUT");
-  assert.deepEqual(repo.detail("a", saved.conversationId).messages, []);
-  assert.equal(repo.clear("a"), 1);
+  assert.deepEqual((await repo.detail("a", saved.conversationId)).messages, []);
+  assert.equal(await repo.clear("a"), 1);
 });
 
 test("genuine upstream errors retain JSON-before-text and notice-after-text behavior", async (t) => {
@@ -591,7 +589,7 @@ test("route removes its listeners on completion, failure and cancellation", asyn
   }
 });
 
-test("invalid history and unsupported system roles are rejected before the model", async () => {
+test("invalid history and unsupported system roles are rejected before the model", async (t) => {
   const s = setup();
   for (const body of [
     { messages: [] },

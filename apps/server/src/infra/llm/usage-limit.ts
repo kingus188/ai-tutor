@@ -1,33 +1,32 @@
 import type { LanguageModelMiddleware } from "ai";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
 export function llmUsageLimit(options: {
-  db: DatabaseSync;
+  db: Database;
   dailyCalls: number;
   maxOutputTokens: number;
   now?: () => number;
 }): LanguageModelMiddleware {
   const { db, dailyCalls, maxOutputTokens } = options;
   const now = options.now ?? Date.now;
-  db.exec(`CREATE TABLE IF NOT EXISTS llm_daily_usage (
-    id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL, calls INTEGER NOT NULL
-  )`);
-  const reserve =
-    db.prepare(`INSERT INTO llm_daily_usage(id,day,calls) VALUES (1,?,1)
+  // Atomic reservation: a new UTC day resets the counter, otherwise only below the limit.
+  const reserve = (day: string) =>
+    db.one(
+      `INSERT INTO llm_daily_usage(id,day,calls) VALUES (1,$1,1)
     ON CONFLICT(id) DO UPDATE SET day=excluded.day,
-      calls=CASE WHEN day=excluded.day THEN calls+1 ELSE 1 END
-    WHERE day<>excluded.day OR calls<?
-    RETURNING calls`);
+      calls=CASE WHEN llm_daily_usage.day=excluded.day THEN llm_daily_usage.calls+1 ELSE 1 END
+    WHERE llm_daily_usage.day<>excluded.day OR llm_daily_usage.calls<$2
+    RETURNING calls`,
+      [day, dailyCalls],
+    );
 
   return {
     specificationVersion: "v4",
     async transformParams({ params }) {
       params.abortSignal?.throwIfAborted();
       // Reserve before dispatch: concurrent calls, retries and failed attempts all consume quota.
-      if (
-        !reserve.get(new Date(now()).toISOString().slice(0, 10), dailyCalls)
-      ) {
+      if (!(await reserve(new Date(now()).toISOString().slice(0, 10)))) {
         throw new AppError(
           429,
           "LLM_DAILY_LIMIT",

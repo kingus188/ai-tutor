@@ -13,11 +13,12 @@ if [ -n "$RUOYU_PORT" ]; then
 else
   NETWORK_MODE="${NETWORK_MODE:-host}"
 fi
-# Retain an explicitly configured former volume name during upgrades.
-DATA_VOLUME="${DATA_VOLUME:-${AUTH_VOLUME:-${NAME}-data}}"
-
 if [ ! -f .env ]; then
-  echo "Missing .env: configure the model before starting the Agent API." >&2
+  echo "Missing .env: configure the model and DATABASE_URL before starting the Agent API." >&2
+  exit 1
+fi
+if ! grep -q '^DATABASE_URL=postgres' .env; then
+  echo "Missing DATABASE_URL in .env: the Agent API stores all data in PostgreSQL." >&2
   exit 1
 fi
 
@@ -25,7 +26,5 @@ docker run -d --name "$NAME" --restart unless-stopped \
   --network "$NETWORK_MODE" \
   ${RUOYU_ARGS[@]+"${RUOYU_ARGS[@]}"} \
   --env-file .env \
-  -v "${DATA_VOLUME}:/app/data" \
-  -e AGENT_DATABASE_PATH=/app/data/learning.sqlite \
   "$IMAGE"
 echo "Started ${NAME}. Agent API is private; no web port is published."

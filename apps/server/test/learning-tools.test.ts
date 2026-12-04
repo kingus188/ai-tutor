@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
@@ -8,8 +7,8 @@ import { Hono } from "hono";
 import { learningTools, learningBaseUrl, LEARNING_TOKEN_HEADER } from "../src/modules/tutoring/learning-tools";
 import { tutoringRoutes } from "../src/modules/tutoring/tutoring.routes";
 import { createTutoringService } from "../src/modules/tutoring/tutoring.service";
-import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { tutorPrompt } from "../src/modules/tutoring/tutor.prompt";
+import { testRepository } from "./support/database";
 
 const id = "22222222-2222-4222-8222-222222222222";
 const token = "a".repeat(64);
@@ -99,7 +98,7 @@ test("learning configuration rejects credentials, redirects in URLs and non-HTTP
 const usage = { inputTokens: { total: 8, noCache: 8, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 4, text: 4, reasoning: 0 } };
 const finish = (unified: "stop" | "tool-calls"): LanguageModelV4StreamPart => ({ type: "finish", finishReason: { unified, raw: unified }, usage });
 
-test("real Agent route performs list-detail-image tool loop, streams and persists the sourced answer without capability or tool images", async () => {
+test("real Agent route performs list-detail-image tool loop, streams and persists the sourced answer without capability or tool images", async (t) => {
   const seen: string[] = [];
   const server = createServer((request, response) => {
     assert.equal(request.headers[LEARNING_TOKEN_HEADER.toLowerCase()], token);
@@ -110,7 +109,7 @@ test("real Agent route performs list-detail-image tool loop, streams and persist
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address(); assert.ok(address && typeof address !== "string");
-  const db = new DatabaseSync(":memory:");
+  const { conversations: repository } = await testRepository(t);
   try {
     let step = 0;
     const answer = `请先尝试这道题。[查看错题来源](mistake:${id})`;
@@ -126,7 +125,6 @@ test("real Agent route performs list-detail-image tool loop, streams and persist
         : [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: answer }, { type: "text-end", id: "t" }, finish("stop")];
       return { stream: new ReadableStream({ start(controller) { parts.forEach(part => controller.enqueue(part)); controller.close(); } }) };
     } });
-    const repository = new ConversationRepository(db);
     const app = new Hono().route("/api/v1/tutoring", tutoringRoutes(createTutoringService({ model: provider }), { conversations: repository, learningUrl: `http://127.0.0.1:${address.port}/` }));
     const response = await app.request("/api/v1/tutoring/chat", { method: "POST", headers: {
       "Content-Type": "application/json", Accept: "text/event-stream", "X-Agent-Owner": "student-fixture", [LEARNING_TOKEN_HEADER]: token,
@@ -136,7 +134,7 @@ test("real Agent route performs list-detail-image tool loop, streams and persist
     assert.equal(step, 4); assert.equal(seen.length, 3);
     assert.ok(JSON.stringify(provider.doStreamCalls[3].prompt).includes(image.data));
     assert.ok(provider.doStreamCalls.every(call => !JSON.stringify(call).includes(token)));
-    const stored = repository.detail("student-fixture", response.headers.get("X-Conversation-Id")!);
+    const stored = await repository.detail("student-fixture", response.headers.get("X-Conversation-Id")!);
     assert.equal(stored.messages.at(-1)?.content, answer);
     assert.equal(JSON.stringify(stored).includes(token), false);
     assert.equal(JSON.stringify(stored).includes(image.data), false);
@@ -148,5 +146,5 @@ test("real Agent route performs list-detail-image tool loop, streams and persist
       assert.ok(tutorPrompt(undefined, [], learning).includes("不支持保存错题"));
       assert.equal(tutorPrompt(undefined, [], learning).includes("save_mistake"), false);
     }
-  } finally { db.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+  } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
 });

@@ -7,7 +7,7 @@ import type {
 } from "@ai-tutor/shared";
 import { APICallError, RetryError } from "ai";
 import type { LanguageModelMiddleware } from "ai";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
 export const CALL_LOG_RETENTION_DAYS = 30;
@@ -38,8 +38,11 @@ export interface CallLogEntry {
 }
 
 export interface CallLog {
+  /** Queues the write; recording failures never affect the student's request. */
   record(entry: CallLogEntry): void;
-  stats(hours: number, dailyCallLimit: number): LlmUsageStats;
+  /** Resolves once every queued write has settled (tests and shutdown). */
+  flush(): Promise<void>;
+  stats(hours: number, dailyCallLimit: number): Promise<LlmUsageStats>;
 }
 
 interface Row {
@@ -60,69 +63,69 @@ interface Row {
 // 只记录调用元数据：时间、用途、模型、耗时、token 数和错误分类。
 // 题目、图片和回答都不落库。
 export function createCallLog(options: {
-  db: DatabaseSync;
+  db: Database;
   now?: () => number;
 }): CallLog {
   const { db } = options;
   const now = options.now ?? Date.now;
-  db.exec(`CREATE TABLE IF NOT EXISTS llm_calls(
-    id INTEGER PRIMARY KEY, at INTEGER NOT NULL, operation TEXT NOT NULL,
-    model_id TEXT NOT NULL, model TEXT NOT NULL, mode TEXT NOT NULL,
-    status TEXT NOT NULL, error TEXT NOT NULL, attempt INTEGER NOT NULL,
-    first_output_ms INTEGER, duration_ms INTEGER NOT NULL,
-    input_tokens INTEGER, output_tokens INTEGER
-  );
-  CREATE INDEX IF NOT EXISTS llm_calls_at ON llm_calls(at);`);
-  const insert = db.prepare(`INSERT INTO llm_calls(at,operation,model_id,model,
-    mode,status,error,attempt,first_output_ms,duration_ms,input_tokens,output_tokens)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
-  const prune = db.prepare("DELETE FROM llm_calls WHERE at < ?");
   let nextPrune = 0;
+  const pending = new Set<Promise<void>>();
+
+  const write = async (entry: CallLogEntry) => {
+    await db.run(
+      `INSERT INTO llm_calls(at,operation,model_id,model,
+    mode,status,error,attempt,first_output_ms,duration_ms,input_tokens,output_tokens)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        entry.at,
+        entry.operation,
+        entry.modelId,
+        entry.model,
+        entry.mode,
+        entry.status,
+        entry.error,
+        entry.attempt,
+        entry.firstOutputMs,
+        entry.durationMs,
+        entry.inputTokens,
+        entry.outputTokens,
+      ],
+    );
+    if (entry.at >= nextPrune) {
+      nextPrune = entry.at + PRUNE_INTERVAL_MS;
+      await db.run("DELETE FROM llm_calls WHERE at < $1", [
+        entry.at - CALL_LOG_RETENTION_DAYS * DAY_MS,
+      ]);
+    }
+  };
 
   return {
     record(entry) {
       // 记录失败不能影响学生的请求
-      try {
-        insert.run(
-          entry.at,
-          entry.operation,
-          entry.modelId,
-          entry.model,
-          entry.mode,
-          entry.status,
-          entry.error,
-          entry.attempt,
-          entry.firstOutputMs,
-          entry.durationMs,
-          entry.inputTokens,
-          entry.outputTokens,
-        );
-        if (entry.at >= nextPrune) {
-          prune.run(entry.at - CALL_LOG_RETENTION_DAYS * DAY_MS);
-          nextPrune = entry.at + PRUNE_INTERVAL_MS;
-        }
-      } catch (error) {
-        console.error("llm call log: write failed", error);
-      }
+      const task = write(entry).catch((error) =>
+        console.error("llm call log: write failed", error),
+      );
+      pending.add(task);
+      void task.finally(() => pending.delete(task));
     },
-    stats(hours, dailyCallLimit) {
+    async flush() {
+      await Promise.all([...pending]);
+    },
+    async stats(hours, dailyCallLimit) {
       const time = now();
       const since = time - hours * 3_600_000;
-      const rows = db
-        .prepare(
-          `SELECT * FROM llm_calls WHERE at >= ? ORDER BY at LIMIT ${STATS_ROW_LIMIT}`,
-        )
-        .all(since) as unknown as Row[];
-      const recent = db
-        .prepare(
-          `SELECT * FROM llm_calls ORDER BY id DESC LIMIT ${RECENT_LIMIT}`,
-        )
-        .all() as unknown as Row[];
+      const rows = await db.query<Row>(
+        `SELECT * FROM llm_calls WHERE at >= $1 ORDER BY at, id LIMIT ${STATS_ROW_LIMIT}`,
+        [since],
+      );
+      const recent = await db.query<Row>(
+        `SELECT * FROM llm_calls ORDER BY id DESC LIMIT ${RECENT_LIMIT}`,
+      );
       return {
         hours,
         since: new Date(since).toISOString(),
         retentionDays: CALL_LOG_RETENTION_DAYS,
-        quota: quota(db, time, dailyCallLimit),
+        quota: await quota(db, time, dailyCallLimit),
         models: modelStats(rows),
         operations: [...group(rows, (row) => row.operation)].map(
           ([operation, items]) => ({
@@ -137,18 +140,12 @@ export function createCallLog(options: {
   };
 }
 
-function quota(db: DatabaseSync, time: number, limit: number) {
+async function quota(db: Database, time: number, limit: number) {
   const day = new Date(time).toISOString().slice(0, 10);
-  let used = 0;
-  try {
-    const row = db
-      .prepare("SELECT day, calls FROM llm_daily_usage WHERE id=1")
-      .get() as { day: string; calls: number } | undefined;
-    if (row?.day === day) used = row.calls;
-  } catch {
-    // 未启用每日额度时没有这张表
-  }
-  return { day, used, limit };
+  const row = await db.one<{ day: string; calls: number }>(
+    "SELECT day, calls FROM llm_daily_usage WHERE id=1",
+  );
+  return { day, used: row?.day === day ? row.calls : 0, limit };
 }
 
 function group<T>(rows: Row[], key: (row: Row) => T): Map<T, Row[]> {

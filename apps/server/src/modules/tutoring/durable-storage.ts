@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "../../infra/db/database";
 import type { Context } from "@earendil-works/chord";
 import {
   MemoryStorage,
@@ -32,43 +32,52 @@ export function encodeJournal(
     : encoded;
 }
 
+interface CommitRow {
+  seq: number;
+  format: number;
+  writes: string;
+}
+
 export class TutoringStorage extends MemoryStorage {
   private sequence = 0;
 
-  static install(db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS agent_durable_commits (
-      conversation_id TEXT NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
-      seq INTEGER NOT NULL, format INTEGER NOT NULL CHECK(format=1), writes TEXT NOT NULL,
-      PRIMARY KEY(conversation_id,seq)
-    )`);
-  }
-
   static async prepareReplay(
-    db: DatabaseSync,
+    db: Database,
     conversationId: string,
     originals: SharedOriginals,
   ) {
-    this.install(db);
-    const rows = db
-      .prepare(
-        `SELECT DISTINCT i.value AS id FROM agent_durable_commits c, json_each(c.writes,'$.originalIds') i WHERE c.conversation_id=?`,
-      )
-      .all(conversationId);
+    // Legacy journals are bare JSON arrays; only envelopes list original IDs.
+    const rows = await db.query<{ id: string }>(
+      `SELECT DISTINCT i.value AS id FROM agent_durable_commits c,
+        jsonb_array_elements_text(CASE WHEN jsonb_typeof(c.writes::jsonb)='object'
+          THEN c.writes::jsonb->'originalIds' ELSE '[]'::jsonb END) AS i(value)
+      WHERE c.conversation_id=$1`,
+      [conversationId],
+    );
     for (const row of rows) await originals.read(String(row.id));
   }
 
-  constructor(
-    private readonly db: DatabaseSync,
+  /** Load the conversation's committed journal; the database is not touched again until commit. */
+  static async open(
+    db: Database,
+    conversationId: string,
+    originals?: SharedOriginals,
+  ) {
+    const rows = await db.query<CommitRow>(
+      "SELECT seq,format,writes FROM agent_durable_commits WHERE conversation_id=$1 ORDER BY seq",
+      [conversationId],
+    );
+    return new TutoringStorage(db, conversationId, rows, originals);
+  }
+
+  private constructor(
+    private readonly db: Database,
     private readonly conversationId: string,
+    rows: CommitRow[],
     private readonly originals?: SharedOriginals,
   ) {
     super();
-    TutoringStorage.install(db);
-    for (const row of db
-      .prepare(
-        "SELECT seq,format,writes FROM agent_durable_commits WHERE conversation_id=? ORDER BY seq",
-      )
-      .all(conversationId)) {
+    for (const row of rows) {
       if (row.format !== 1)
         throw new Error("Unsupported Agent durable journal format");
       const record = JSON.parse(String(row.writes), (_key, value) => {
@@ -103,21 +112,20 @@ export class TutoringStorage extends MemoryStorage {
   ): Promise<Seq> {
     context.abortSignal?.throwIfAborted();
     const prepared = this.prepareCommit(writes);
-    const changed = this.db
-      .prepare(
-        `
-      INSERT INTO agent_durable_commits(conversation_id,seq,format,writes)
-      SELECT ?,?,1,? WHERE (SELECT COALESCE(MAX(seq),0) FROM agent_durable_commits WHERE conversation_id=?)=?
-    `,
-      )
-      .run(
-        this.conversationId,
-        prepared.seq,
-        encodeJournal(prepared.writes, this.originals),
-        this.conversationId,
-        this.sequence,
-      );
-    if (changed.changes !== 1)
+    // Serialized with other transactions, so the sequence check and insert cannot interleave.
+    const changed = await this.db.transaction((tx) =>
+      tx.run(
+        `INSERT INTO agent_durable_commits(conversation_id,seq,format,writes)
+      SELECT $1,$2,1,$3 WHERE (SELECT COALESCE(MAX(seq),0) FROM agent_durable_commits WHERE conversation_id=$1)=$4`,
+        [
+          this.conversationId,
+          prepared.seq,
+          encodeJournal(prepared.writes, this.originals),
+          this.sequence,
+        ],
+      ),
+    );
+    if (changed !== 1)
       throw new Error("Agent durable state changed by another writer");
     prepared.apply();
     this.sequence = prepared.seq;

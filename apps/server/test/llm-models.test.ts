@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { APICallError, generateText, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
@@ -9,8 +8,9 @@ import { loadConfig, type ModelProfile } from "../src/config";
 import { callLabel, createCallLog } from "../src/infra/llm/call-log";
 import { createModelSettings } from "../src/infra/llm/model-settings";
 import { createModels } from "../src/infra/llm/models";
+import { testDatabase, TEST_DATABASE_URL } from "./support/database";
 
-const base = {};
+const base = { DATABASE_URL: TEST_DATABASE_URL };
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
 const finishReason = { unified: "stop", raw: undefined } as const;
 const httpError = (status: number) => new APICallError({ message: "provider failure", url: "https://provider.test", requestBodyValues: {}, statusCode: status, isRetryable: false });
@@ -48,21 +48,21 @@ function provider(id: string, behaviour: () => Behaviour, events: string[]) {
   });
 }
 
-function fixture(ids: string[], behaviours: Record<string, () => Behaviour>, options: { dailyCalls?: number; profiles?: ModelProfile[] } = {}) {
-  const db = new DatabaseSync(":memory:");
+async function fixture(t: TestContext, ids: string[], behaviours: Record<string, () => Behaviour>, options: { dailyCalls?: number; profiles?: ModelProfile[] } = {}) {
+  const db = await testDatabase(t);
   const log = createCallLog({ db });
   const events: string[] = [];
-  const models = createModels({
+  const models = await createModels({
     profiles: options.profiles ?? ids.map((id) => profile(id)), db, log, dailyCalls: options.dailyCalls ?? 1000, maxOutputTokens: 4096,
     provider: (p) => provider(p.id, behaviours[p.id]!, events),
   });
-  const calls = () => (db.prepare("SELECT model_id, status, error, attempt FROM llm_calls ORDER BY id").all() as { model_id: string; status: string; error: string; attempt: number }[]).map((r) => `${r.model_id}#${r.attempt}:${r.status}${r.error ? `:${r.error}` : ""}`);
+  const calls = async () => { await log.flush(); return (await db.query<{ model_id: string; status: string; error: string; attempt: number }>("SELECT model_id, status, error, attempt FROM llm_calls ORDER BY id")).map((r) => `${r.model_id}#${r.attempt}:${r.status}${r.error ? `:${r.error}` : ""}`); };
   const admin = { id: "admin-id", name: "管理员" };
   const set = (order: string[], disabled: string[] = [], fallbackAfterSeconds = 60) => models.admin.settings.save({ order, disabled, fallbackAfterSeconds }, admin);
   return { db, models, events, calls, set };
 }
 
-test("config keeps the single-model variables and parses LLM_MODELS profiles", () => {
+test("config keeps the single-model variables and parses LLM_MODELS profiles", async (t) => {
   const single = loadConfig({ ...base, LLM_API_KEY: "key", LLM_MODEL: "qwen3-vl-plus" }).LLM_MODEL_PROFILES;
   assert.deepEqual(single, [{ id: "default", label: "qwen3-vl-plus", model: "qwen3-vl-plus", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", apiKey: "key", apiKeyEnv: "LLM_API_KEY" }]);
   assert.throws(() => loadConfig(base), /LLM_API_KEY: 缺少 LLM_API_KEY/);
@@ -84,72 +84,70 @@ test("config keeps the single-model variables and parses LLM_MODELS profiles", (
   ] as const) assert.throws(() => loadConfig({ ...base, LLM_API_KEY: "k", LLM_MODELS: value }), pattern);
 });
 
-test("settings normalise removed and new models, validate saves and keep an audit trail", () => {
-  const db = new DatabaseSync(":memory:");
+test("settings normalise removed and new models, validate saves and keep an audit trail", async (t) => {
+  const db = await testDatabase(t);
   let time = Date.UTC(2026, 9, 25);
-  const first = createModelSettings({ db, ids: ["a", "b", "c"], now: () => time });
+  const first = await createModelSettings({ db, ids: ["a", "b", "c"], now: () => time });
   assert.deepEqual(first.get(), { order: ["a", "b", "c"], disabled: [], fallbackAfterSeconds: 60, updatedAt: null, updatedBy: null });
   for (const input of [
     { order: ["a", "b"], disabled: [], fallbackAfterSeconds: 60 }, { order: ["a", "a", "b"], disabled: [], fallbackAfterSeconds: 60 },
     { order: ["a", "b", "x"], disabled: [], fallbackAfterSeconds: 60 }, { order: ["a", "b", "c"], disabled: ["x"], fallbackAfterSeconds: 60 },
     { order: ["a", "b", "c"], disabled: ["a", "b", "c"], fallbackAfterSeconds: 60 },
-  ]) assert.throws(() => first.save(input, { id: "u", name: "管理员" }), { code: "INVALID_REQUEST" });
+  ]) await assert.rejects(first.save(input, { id: "u", name: "管理员" }), { code: "INVALID_REQUEST" });
   time += 1000;
-  first.save({ order: ["c", "a", "b"], disabled: ["a"], fallbackAfterSeconds: 20 }, { id: "u", name: "管理员" });
+  await first.save({ order: ["c", "a", "b"], disabled: ["a"], fallbackAfterSeconds: 20 }, { id: "u", name: "管理员" });
   assert.deepEqual(first.candidates(), ["c", "b"]);
-  assert.deepEqual(first.audit().map((entry) => [entry.actor, entry.before.order, entry.after.order, entry.after.disabled]), [["管理员", ["a", "b", "c"], ["c", "a", "b"], ["a"]]]);
+  assert.deepEqual((await first.audit()).map((entry) => [entry.actor, entry.before.order, entry.after.order, entry.after.disabled]), [["管理员", ["a", "b", "c"], ["c", "a", "b"], ["a"]]]);
   // 重启后读取已保存设置；环境变量删掉 c、新增 d
-  const reopened = createModelSettings({ db, ids: ["a", "b", "d"] });
+  const reopened = await createModelSettings({ db, ids: ["a", "b", "d"] });
   assert.deepEqual(reopened.get(), { order: ["a", "b", "d"], disabled: ["a"], fallbackAfterSeconds: 20, updatedAt: new Date(time).toISOString(), updatedBy: "管理员" });
   assert.deepEqual(reopened.candidates(), ["b", "d"]);
   // 剩下的全被停用时不停服
-  const onlyA = createModelSettings({ db, ids: ["a"] });
+  const onlyA = await createModelSettings({ db, ids: ["a"] });
   assert.deepEqual(onlyA.candidates(), ["a"]);
 });
 
-test("an audit write failure rolls back the model settings", () => {
-  const db = new DatabaseSync(":memory:");
-  try {
-    const ids = ["a", "b"];
-    const settings = createModelSettings({ db, ids });
-    const actor = { id: "operator", name: "operator" };
-    const original = settings.save({ order: ids, disabled: [], fallbackAfterSeconds: 60 }, actor);
-    db.exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON llm_model_settings_audit
-      BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`);
+test("an audit write failure rolls back the model settings", async (t) => {
+  const db = await testDatabase(t);
+  const ids = ["a", "b"];
+  const settings = await createModelSettings({ db, ids });
+  const actor = { id: "operator", name: "operator" };
+  const original = await settings.save({ order: ids, disabled: [], fallbackAfterSeconds: 60 }, actor);
+  await db.run(`CREATE FUNCTION reject_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'audit unavailable'; END $$`);
+  await db.run(`CREATE TRIGGER reject_audit BEFORE INSERT ON llm_model_settings_audit
+    FOR EACH ROW EXECUTE FUNCTION reject_audit()`);
 
-    const change = { order: ["b", "a"], disabled: ["a"], fallbackAfterSeconds: 30 };
-    assert.throws(() => settings.save(change, actor), /audit unavailable/);
-    assert.deepEqual(settings.get(), original);
-    assert.deepEqual(createModelSettings({ db, ids }).get(), original);
-    assert.equal(settings.audit().length, 1);
+  const change = { order: ["b", "a"], disabled: ["a"], fallbackAfterSeconds: 30 };
+  await assert.rejects(settings.save(change, actor), /audit unavailable/);
+  assert.deepEqual(settings.get(), original);
+  assert.deepEqual((await createModelSettings({ db, ids })).get(), original);
+  assert.equal((await settings.audit()).length, 1);
 
-    db.exec("DROP TRIGGER reject_audit");
-    assert.deepEqual(settings.save(change, actor).order, change.order);
-    assert.equal(settings.audit().length, 2);
-  } finally {
-    db.close();
-  }
+  await db.run("DROP TRIGGER reject_audit ON llm_model_settings_audit");
+  assert.deepEqual((await settings.save(change, actor)).order, change.order);
+  assert.equal((await settings.audit()).length, 2);
 });
 
-test("generate falls back on provider errors in priority order and logs each attempt", async () => {
-  const f = fixture(["qwen", "doubao", "glm"], { qwen: () => ({ kind: "throw" }), doubao: () => ({ kind: "throw", status: 429 }), glm: () => ({ kind: "ok" }) });
+test("generate falls back on provider errors in priority order and logs each attempt", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao", "glm"], { qwen: () => ({ kind: "throw" }), doubao: () => ({ kind: "throw", status: 429 }), glm: () => ({ kind: "ok" }) });
   const result = await generateText({ model: f.models.model, prompt: "x", maxRetries: 0, providerOptions: callLabel("recognize") });
   assert.equal(result.text, "glm answer");
-  assert.deepEqual(f.calls(), ["qwen#1:error:http_503", "doubao#2:error:http_429", "glm#3:ok"]);
+  assert.deepEqual((await f.calls()), ["qwen#1:error:http_503", "doubao#2:error:http_429", "glm#3:ok"]);
   // 调整优先级并停用 glm，立即生效
-  f.set(["glm", "doubao", "qwen"], ["glm"]);
+  await f.set(["glm", "doubao", "qwen"], ["glm"]);
   await assert.rejects(generateText({ model: f.models.model, prompt: "x", maxRetries: 0 }), (error: unknown) => APICallError.isInstance(error) && error.statusCode === 503);
-  assert.deepEqual(f.calls().slice(3), ["doubao#1:error:http_429", "qwen#2:error:http_503"]);
+  assert.deepEqual((await f.calls()).slice(3), ["doubao#1:error:http_429", "qwen#2:error:http_503"]);
 });
 
-test("streams fall back on errors before first output but never after output starts", async () => {
-  const f = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "throw" }), doubao: () => ({ kind: "ok" }) });
+test("streams fall back on errors before first output but never after output starts", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "throw" }), doubao: () => ({ kind: "ok" }) });
   assert.equal(await streamText({ model: f.models.model, prompt: "x" }).text, "doubao answer");
-  const errorPart = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "error-part" }), doubao: () => ({ kind: "ok" }) });
+  const errorPart = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "error-part" }), doubao: () => ({ kind: "ok" }) });
   assert.equal(await streamText({ model: errorPart.models.model, prompt: "x" }).text, "doubao answer");
-  assert.deepEqual(errorPart.calls(), ["qwen#1:error:http_500", "doubao#2:ok"]);
+  assert.deepEqual((await errorPart.calls()), ["qwen#1:error:http_500", "doubao#2:ok"]);
   assert.ok(errorPart.events.includes("qwen:aborted") || errorPart.events.includes("qwen:cancelled"));
-  const started = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "fail-after-output" }), doubao: () => ({ kind: "ok" }) });
+  const started = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "fail-after-output" }), doubao: () => ({ kind: "ok" }) });
   const reader = streamText({ model: started.models.model, prompt: "x", maxRetries: 0, onError: () => {} });
   let text = "";
   // 已经开始输出后的错误照常抛给下游（对话接口会追加中断提示），不再换模型
@@ -158,59 +156,59 @@ test("streams fall back on errors before first output but never after output sta
   assert.deepEqual(started.events, ["qwen:stream:fail-after-output"]);
 });
 
-test("a silent model is abandoned after the configured wait, but the last model is never cut off", async () => {
-  const f = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
-  f.set(["qwen", "doubao"], [], 1);
+test("a silent model is abandoned after the configured wait, but the last model is never cut off", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
+  await f.set(["qwen", "doubao"], [], 1);
   const started = Date.now();
   assert.equal(await streamText({ model: f.models.model, prompt: "x", providerOptions: callLabel("chat") }).text, "doubao answer");
   assert.ok(Date.now() - started >= 950);
-  assert.deepEqual(f.calls(), ["qwen#1:error:timeout", "doubao#2:ok"]);
+  assert.deepEqual((await f.calls()), ["qwen#1:error:timeout", "doubao#2:ok"]);
   assert.ok(f.events.includes("qwen:cancelled"));
   // 只剩一个模型时不设等待；0 秒表示只在出错时切换
-  const solo = fixture(["qwen"], { qwen: () => ({ kind: "silent" }) });
-  solo.set(["qwen"], [], 1);
+  const solo = await fixture(t, ["qwen"], { qwen: () => ({ kind: "silent" }) });
+  await solo.set(["qwen"], [], 1);
   const controller = new AbortController();
   const pending = Promise.resolve(streamText({ model: solo.models.model, prompt: "x", abortSignal: controller.signal, onError: () => {} }).consumeStream()).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 1300));
-  assert.deepEqual(solo.calls(), []);
+  assert.deepEqual((await solo.calls()), []);
   controller.abort(); await pending;
-  const disabledWait = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
-  disabledWait.set(["qwen", "doubao"], [], 0);
+  const disabledWait = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
+  await disabledWait.set(["qwen", "doubao"], [], 0);
   const waitController = new AbortController();
   const waiting = Promise.resolve(streamText({ model: disabledWait.models.model, prompt: "x", abortSignal: waitController.signal, onError: () => {} }).consumeStream()).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 1200));
   assert.deepEqual(disabledWait.events, ["qwen:stream:silent"]);
   waitController.abort(); await waiting;
-  assert.deepEqual(disabledWait.calls(), ["qwen#1:cancelled:cancelled"]);
+  assert.deepEqual((await disabledWait.calls()), ["qwen#1:cancelled:cancelled"]);
 });
 
-test("quotas: the global limit stops routing, per-model limits move to the next model", async () => {
-  const global = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { dailyCalls: 1 });
+test("quotas: the global limit stops routing, per-model limits move to the next model", async (t) => {
+  const global = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { dailyCalls: 1 });
   assert.equal((await generateText({ model: global.models.model, prompt: "x", maxRetries: 0 })).text, "qwen answer");
   await assert.rejects(generateText({ model: global.models.model, prompt: "x", maxRetries: 0 }), { code: "LLM_DAILY_LIMIT" });
   assert.deepEqual(global.events, ["qwen:generate:ok"]);
-  const perModel = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { profiles: [profile("qwen", { dailyCalls: 1 }), profile("doubao", { dailyCalls: 1 })] });
+  const perModel = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { profiles: [profile("qwen", { dailyCalls: 1 }), profile("doubao", { dailyCalls: 1 })] });
   assert.equal((await generateText({ model: perModel.models.model, prompt: "x" })).text, "qwen answer");
   assert.equal(await streamText({ model: perModel.models.model, prompt: "x" }).text, "doubao answer");
   await assert.rejects(generateText({ model: perModel.models.model, prompt: "x", maxRetries: 0 }), (error: unknown) => (error as { code?: string }).code === "LLM_DAILY_LIMIT" && (error as { status?: number }).status === 429);
-  assert.deepEqual([perModel.models.admin.usage.usedToday("qwen"), perModel.models.admin.usage.usedToday("doubao")], [1, 1]);
+  assert.deepEqual([await perModel.models.admin.usage.usedToday("qwen"), await perModel.models.admin.usage.usedToday("doubao")], [1, 1]);
 });
 
-test("caller cancellation stops routing instead of trying the next model", async () => {
-  const f = fixture(["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
+test("caller cancellation stops routing instead of trying the next model", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "silent" }), doubao: () => ({ kind: "ok" }) });
   const controller = new AbortController();
   const pending = Promise.resolve(streamText({ model: f.models.model, prompt: "x", abortSignal: controller.signal, onError: () => {} }).consumeStream()).catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 50));
   controller.abort(); await pending;
   assert.deepEqual(f.events.filter((e) => e.includes(":stream:")), ["qwen:stream:silent"]);
-  assert.deepEqual(f.calls(), ["qwen#1:cancelled:cancelled"]);
+  assert.deepEqual((await f.calls()), ["qwen#1:cancelled:cancelled"]);
 });
 
-test("private model endpoints show profiles without keys, save settings with audit, and test one model", async () => {
-  const db = new DatabaseSync(":memory:");
+test("private model endpoints show profiles without keys, save settings with audit, and test one model", async (t) => {
+  const db = await testDatabase(t);
   const log = createCallLog({ db });
   const events: string[] = [];
-  const models = createModels({ profiles: [profile("qwen", { apiKey: "SECRET-KEY-qwen" }), profile("doubao", { dailyCalls: 50, apiKeyEnv: "DOUBAO_KEY", apiKey: "SECRET-KEY-doubao" })], db, log, dailyCalls: 1000, maxOutputTokens: 4096,
+  const models = await createModels({ profiles: [profile("qwen", { apiKey: "SECRET-KEY-qwen" }), profile("doubao", { dailyCalls: 50, apiKeyEnv: "DOUBAO_KEY", apiKey: "SECRET-KEY-doubao" })], db, log, dailyCalls: 1000, maxOutputTokens: 4096,
     provider: (p) => provider(p.id, () => (p.id === "qwen" ? { kind: "ok", text: "2" } : { kind: "throw", status: 401 }), events) });
   const app = createApp({ model: models.model, llmAdmin: { log, dailyCallLimit: 1000, models: models.admin } });
   const request = (path: string, method = "GET", body?: unknown) => app.request(`/api/v1${path}`, { method, headers: JSON_HEADERS, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -234,14 +232,15 @@ test("private model endpoints show profiles without keys, save settings with aud
     assert.deepEqual([failed.ok, failed.error], [false, "http_401"]);
     assert.equal((await request("/llm/models/nope/test", "POST", {})).status, 404);
     // 测试不走兜底，并标注为后台测试
-    const rows = db.prepare("SELECT operation, model_id, status FROM llm_calls ORDER BY id").all() as { operation: string; model_id: string; status: string }[];
+    await log.flush();
+    const rows = await db.query<{ operation: string; model_id: string; status: string }>("SELECT operation, model_id, status FROM llm_calls ORDER BY id");
     assert.deepEqual(rows.map((r) => `${r.operation}:${r.model_id}:${r.status}`), ["chat:doubao:error", "chat:qwen:ok", "admin-test:qwen:ok", "admin-test:doubao:error"]);
-  } finally { db.close(); }
+  } finally { await db.close(); }
 });
 
-test("callers can pin one enabled model by id; it never falls back and unknown ids cost nothing", async () => {
-  const f = fixture(["qwen", "doubao", "glm"], { qwen: () => ({ kind: "ok", text: "qwen answer" }), doubao: () => ({ kind: "throw", status: 503 }), glm: () => ({ kind: "ok" }) });
-  f.set(["qwen", "doubao", "glm"], ["glm"]);
+test("callers can pin one enabled model by id; it never falls back and unknown ids cost nothing", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao", "glm"], { qwen: () => ({ kind: "ok", text: "qwen answer" }), doubao: () => ({ kind: "throw", status: 503 }), glm: () => ({ kind: "ok" }) });
+  await f.set(["qwen", "doubao", "glm"], ["glm"]);
   const app = createApp({ model: f.models.model, modelCatalog: f.models.catalog });
   const post = (path: string, body: unknown) => app.request(`/api/v1${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
   const messages = [{ role: "user", content: "1+1" }];
@@ -267,11 +266,11 @@ test("callers can pin one enabled model by id; it never falls back and unknown i
   }
   for (const model of ["Qwen", "qwen model", "", 1]) assert.equal((await post("/tutoring/chat", { messages, model })).status, 400);
   assert.equal(f.events.length, before, "rejected models never reach a provider");
-  assert.deepEqual(f.calls(), ["qwen#1:ok", "doubao#1:error:http_503", "qwen#1:ok", "doubao#1:error:http_503"]);
-  assert.equal(f.db.prepare("SELECT calls FROM llm_daily_usage").get()!.calls, 4);
+  assert.deepEqual((await f.calls()), ["qwen#1:ok", "doubao#1:error:http_503", "qwen#1:ok", "doubao#1:error:http_503"]);
+  assert.equal((await f.db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 4);
 });
 
-test("the public model list is empty when the app has no catalog", async () => {
+test("the public model list is empty when the app has no catalog", async (t) => {
   const app = createApp({ model: new MockLanguageModelV4() });
   assert.deepEqual(await (await app.request("/api/v1/models")).json(), { models: [] });
 });

@@ -36,7 +36,7 @@ import { TutoringAdmission, type AdmissionTicket } from "./admission";
 const EXECUTION_DEADLINE_MS = 5 * 60_000;
 
 async function restoreExecution(
-  execution: ReturnType<ExecutionRepository["detail"]>,
+  execution: Awaited<ReturnType<ExecutionRepository["detail"]>>,
   originals?: SharedOriginals,
 ) {
   return {
@@ -73,14 +73,14 @@ export function tutoringRoutes(
     return options.conversations;
   };
   const router = new Hono();
-  router.delete("/conversations", (c) =>
-    c.json({ deletedCount: repository().clear(owner(c, true)) }),
+  router.delete("/conversations", async (c) =>
+    c.json({ deletedCount: await repository().clear(owner(c, true)) }),
   );
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
-  router.get("/conversations", (c) =>
+  router.get("/conversations", async (c) =>
     c.json(
-      repository().list(
+      await repository().list(
         owner(c, true),
         c.req.query("includeIncomplete") === "true",
       ),
@@ -91,11 +91,11 @@ export function tutoringRoutes(
   router.get("/conversations/:id", async (c) => {
     const scope = owner(c, true),
       id = c.req.param("id");
-    const detail = repository().detail(scope, id);
+    const detail = await repository().detail(scope, id);
     const originals = originalsFor(c, id);
     const latest =
       c.req.query("execution") === "true" &&
-      repository().executions.latest(scope, id);
+      (await repository().executions.latest(scope, id));
     return c.json({
       ...detail,
       messages: await restoreImages(detail.messages, originals),
@@ -135,9 +135,10 @@ export function tutoringRoutes(
           "INVALID_REQUEST",
           "执行编号必须是随机 UUID v4",
         );
-      executions.assertUnusedId(clientId);
+      await executions.assertUnusedId(clientId);
     }
-    // Reserve before any await; every exit until the stream owns `release` frees it.
+    // Reserved synchronously after the last check; every exit until the stream owns
+    // `release` frees it. `start` re-checks the client id inside its transaction.
     const ticket = resumeTicket ?? admission.admit(scope);
     try {
       return await admitted(
@@ -185,7 +186,7 @@ export function tutoringRoutes(
     try {
       if (c.req.raw.signal.aborted)
         throw new AppError(400, "REQUEST_CANCELLED", "已取消");
-      executionId = executions.start(
+      executionId = await executions.start(
         scope,
         turn.id,
         originals
@@ -213,7 +214,14 @@ export function tutoringRoutes(
       EXECUTION_DEADLINE_MS,
     );
     deadline.unref();
-    executions.register(scope, executionId, () => operation.abort());
+    try {
+      await executions.register(scope, executionId, () => operation.abort());
+    } catch (error) {
+      clearTimeout(deadline);
+      executions.release(executionId);
+      turn.release();
+      throw error;
+    }
     originals?.useExecutionSignal(operation.signal);
     let titleSaved: Promise<void> | undefined;
     const release = () => {
@@ -231,7 +239,12 @@ export function tutoringRoutes(
     try {
       const inputKey = turnIdentity({ ...request, messages: turn.messages });
       const initial = options.questionsEnabled
-        ? repository().questions.draft(scope, turn.id, executionId, inputKey)
+        ? await repository().questions.draft(
+            scope,
+            turn.id,
+            executionId,
+            inputKey,
+          )
         : undefined;
       const saveDraft = (state: NonNullable<typeof initial>) =>
         repository().questions.saveDraft(
@@ -249,27 +262,39 @@ export function tutoringRoutes(
         );
       if (initial) {
         initial.assets = await restoreImages(initial.assets, originals);
-        saveDraft(initial);
+        await saveDraft(initial);
       }
-      draft = options.questionsEnabled
-        ? new QuestionDraft(
-            turn.messages,
-            (id) => {
-              const asset = repository().questions.asset(scope, turn.id, id);
-              return { ...asset, image: restoredImage(asset.image, originals) };
-            },
-            saveDraft,
-            initial,
-          )
-        : undefined;
+      if (options.questionsEnabled) {
+        // Earlier turns' question images, loaded once for the draft's synchronous checks.
+        const persisted = await repository().questions.assets(
+          scope,
+          turn.id,
+          QuestionDraft.previousAssetIds(turn.messages),
+        );
+        draft = new QuestionDraft(
+          turn.messages,
+          (id) => {
+            const asset = persisted.get(id);
+            if (!asset)
+              throw new AppError(404, "QUESTION_ASSET_NOT_FOUND", "题图不存在");
+            return { ...asset, image: restoredImage(asset.image, originals) };
+          },
+          saveDraft,
+          initial,
+        );
+      }
     } catch (error) {
-      executions.fail(
-        scope,
-        executionId,
-        operation.signal.reason instanceof AppError
-          ? operation.signal.reason.code
-          : "QUESTION_PREPARATION_FAILED",
-      );
+      await executions
+        .fail(
+          scope,
+          executionId,
+          operation.signal.reason instanceof AppError
+            ? operation.signal.reason.code
+            : "QUESTION_PREPARATION_FAILED",
+        )
+        .catch((failure) =>
+          console.error("tutoring: failed to record preparation", failure),
+        );
       release();
       throw error;
     }
@@ -303,8 +328,8 @@ export function tutoringRoutes(
         executionId,
         selectMemories:
           memory &&
-          ((signal) => {
-            memorySnapshot = repository().memories.snapshot(scope);
+          (async (signal) => {
+            memorySnapshot = await repository().memories.snapshot(scope);
             return memory.select(
               scope,
               request.messages.at(-1)!.content,
@@ -329,13 +354,13 @@ export function tutoringRoutes(
         onReasoning: (delta) => executions.appendReasoning(executionId, delta),
         progress: (answer) => executions.progress(scope, executionId, answer),
         failed: (code) => executions.fail(scope, executionId, code),
-        complete: (answer) => {
+        complete: async (answer) => {
           const questions = draft?.finish();
-          turn.complete(
+          await turn.complete(
             answer,
-            () => {
-              executions.complete(scope, executionId, answer);
-              repository().questions.forgetDraft(scope, executionId);
+            async (tx) => {
+              await executions.complete(tx, scope, executionId, answer);
+              await repository().questions.forgetDraft(tx, scope, executionId);
             },
             questions,
           );
@@ -352,8 +377,9 @@ export function tutoringRoutes(
               questions?.meta.problems.map((p) => p.statement) ?? [],
               request.model,
             )
-              .then((title) => {
-                if (title) repository().saveFirstTurnTitle(scope, id, title);
+              .then(async (title) => {
+                if (title)
+                  await repository().saveFirstTurnTitle(scope, id, title);
               })
               .catch(() =>
                 console.warn(
@@ -367,11 +393,11 @@ export function tutoringRoutes(
     );
   };
   // Check ownership before exposing the live reasoning buffer or the answer checkpoint.
-  router.get("/executions/:id/events", (c) => {
+  router.get("/executions/:id/events", async (c) => {
     const scope = owner(c, true),
       id = c.req.param("id"),
       executions = repository().executions;
-    let state = executions.snapshot(scope, id);
+    let state = await executions.snapshot(scope, id);
     c.header("X-Conversation-Id", state.conversationId);
     c.header("X-Execution-Id", id);
     const response = streamSSE(c, async (out) => {
@@ -437,14 +463,14 @@ export function tutoringRoutes(
           if (signal.aborted) return;
           throw error;
         }
-        state = executions.snapshot(scope, id);
+        state = await executions.snapshot(scope, id);
       }
     });
     response.headers.set("Cache-Control", "no-store, no-transform");
     return response;
   });
   router.get("/executions/:id", async (c) => {
-    const execution = repository().executions.detail(
+    const execution = await repository().executions.detail(
       owner(c, true),
       c.req.param("id"),
     );
@@ -457,7 +483,10 @@ export function tutoringRoutes(
   });
   router.post("/executions/:id/stop", async (c) => {
     const scope = owner(c, true);
-    const execution = repository().executions.cancel(scope, c.req.param("id"));
+    const execution = await repository().executions.cancel(
+      scope,
+      c.req.param("id"),
+    );
     if (execution.status === "cancelled")
       admission.releaseExecution(scope, execution.id);
     return c.json(
@@ -472,16 +501,19 @@ export function tutoringRoutes(
       assetId = z.uuid().safeParse(c.req.param("assetId"));
     if (!id.success || !assetId.success)
       throw new AppError(400, "INVALID_REQUEST", "无效的题图");
-    const asset = repository().questions.asset(
+    const asset = await repository().questions.asset(
       owner(c, true),
       id.data,
       assetId.data,
     );
     return c.json((await restoreImages([asset], originalsFor(c, id.data)))[0]);
   });
-  router.get("/conversations/:id/questions", (c) =>
+  router.get("/conversations/:id/questions", async (c) =>
     c.json({
-      jobs: repository().questions.status(owner(c, true), c.req.param("id")),
+      jobs: await repository().questions.status(
+        owner(c, true),
+        c.req.param("id"),
+      ),
     }),
   );
   router.post("/executions/:id/resume", async (c) => {
@@ -490,7 +522,10 @@ export function tutoringRoutes(
       c,
       z.object({ studentContext: studentContextSchema.optional() }),
     );
-    const previous = repository().executions.resume(scope, c.req.param("id"));
+    const previous = await repository().executions.resume(
+      scope,
+      c.req.param("id"),
+    );
     const originals = originalsFor(c, previous.conversationId);
     // Admit a model-backed resume before restoring its original images.
     const ticket =

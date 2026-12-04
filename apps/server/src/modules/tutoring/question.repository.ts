@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database, Queryable } from "../../infra/db/database";
 import type {
   QuestionAsset,
   QuestionMeta,
@@ -10,53 +10,11 @@ import { AppError } from "../../http/errors";
 
 /** Conversation attachments and completion-local metadata share the history transaction. */
 export class QuestionRepository {
-  constructor(private readonly db: DatabaseSync) {
-    if (
-      !db
-        .prepare("PRAGMA table_info(agent_messages)")
-        .all()
-        .some((column) => column.name === "meta")
-    )
-      db.exec("ALTER TABLE agent_messages ADD COLUMN meta TEXT");
-    db.exec(`CREATE TABLE IF NOT EXISTS agent_question_assets (
-      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
-      source_position INTEGER NOT NULL, descriptor TEXT NOT NULL, image TEXT NOT NULL,
-      FOREIGN KEY(conversation_id) REFERENCES agent_conversations(id)
-    );
-    CREATE TABLE IF NOT EXISTS agent_question_jobs (
-      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
-      position INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-      attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL DEFAULT 0,
-      error_code TEXT, updated_at INTEGER NOT NULL,
-      UNIQUE(conversation_id,position),
-      FOREIGN KEY(conversation_id) REFERENCES agent_conversations(id)
-    );
-    CREATE TABLE IF NOT EXISTS agent_question_drafts (
-      execution_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, state TEXT NOT NULL
-    );
-    -- Emenda conversation collection (operation export) and conversation analysis were retired; their
-    -- bindings and analysis cache have no reader.
-    DROP TABLE IF EXISTS agent_question_operations;
-    DROP TABLE IF EXISTS agent_question_analyses;`);
-    if (
-      !this.db
-        .prepare("PRAGMA table_info(agent_question_jobs)")
-        .all()
-        .some((column) => column.name === "result")
-    )
-      this.db.exec("ALTER TABLE agent_question_jobs ADD COLUMN result TEXT");
-    if (
-      !this.db
-        .prepare("PRAGMA table_info(agent_question_drafts)")
-        .all()
-        .some((column) => column.name === "input_key")
-    )
-      this.db.exec(
-        "ALTER TABLE agent_question_drafts ADD COLUMN input_key TEXT NOT NULL DEFAULT ''",
-      );
-  }
+  constructor(private readonly db: Database) {}
 
-  commit(
+  /** Runs inside the history transaction `tx`. */
+  async commit(
+    tx: Queryable,
     owner: string,
     conversationId: string,
     position: number,
@@ -76,55 +34,76 @@ export class QuestionRepository {
         "题目资料超过保存上限",
       );
     for (const asset of assets) {
-      const source = this.db
-        .prepare(
-          "SELECT image FROM agent_messages WHERE conversation_id=? AND position=? AND role='user'",
-        )
-        .get(conversationId, asset.sourcePosition);
+      const source = await tx.one<{ image: string | null }>(
+        "SELECT image FROM agent_messages WHERE conversation_id=$1 AND position=$2 AND role='user'",
+        [conversationId, asset.sourcePosition],
+      );
       if (!source?.image || !asset.image.startsWith("data:image/"))
         throw new Error("Question image source is unavailable");
       const { image, ...descriptor } = asset;
-      this.db
-        .prepare(
-          "INSERT INTO agent_question_assets(id,owner_id,conversation_id,source_position,descriptor,image) VALUES(?,?,?,?,?,?)",
-        )
-        .run(
+      await tx.run(
+        "INSERT INTO agent_question_assets(id,owner_id,conversation_id,source_position,descriptor,image) VALUES($1,$2,$3,$4,$5,$6)",
+        [
           asset.id,
           owner,
           conversationId,
           asset.sourcePosition,
           JSON.stringify(descriptor),
           originals?.stored(image) ?? image,
-        );
+        ],
+      );
     }
-    this.db
-      .prepare(
-        "UPDATE agent_messages SET meta=? WHERE conversation_id=? AND position=? AND role='user'",
-      )
-      .run(JSON.stringify(parsed), conversationId, position);
+    await tx.run(
+      "UPDATE agent_messages SET meta=$1 WHERE conversation_id=$2 AND position=$3 AND role='user'",
+      [JSON.stringify(parsed), conversationId, position],
+    );
     const id = createHash("sha256")
       .update(`${owner}\n${conversationId}\n${position}`)
       .digest("hex");
-    this.db
-      .prepare(
-        "INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,updated_at) VALUES(?,?,?,?,?)",
-      )
-      .run(id, owner, conversationId, position, Date.now());
+    await tx.run(
+      "INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,updated_at) VALUES($1,$2,$3,$4,$5)",
+      [id, owner, conversationId, position, Date.now()],
+    );
   }
 
-  asset(owner: string, conversationId: string, id: string): QuestionAsset {
-    const row = this.db
-      .prepare(
-        `SELECT a.descriptor,a.image FROM agent_question_assets a
+  async asset(
+    owner: string,
+    conversationId: string,
+    id: string,
+  ): Promise<QuestionAsset> {
+    const row = await this.db.one<{ descriptor: string; image: string }>(
+      `SELECT a.descriptor,a.image FROM agent_question_assets a
       JOIN agent_conversations c ON c.id=a.conversation_id
-      WHERE a.id=? AND a.owner_id=? AND a.conversation_id=? AND c.deleted_at IS NULL`,
-      )
-      .get(id, owner, conversationId);
+      WHERE a.id=$1 AND a.owner_id=$2 AND a.conversation_id=$3 AND c.deleted_at IS NULL`,
+      [id, owner, conversationId],
+    );
     if (!row) throw new AppError(404, "QUESTION_ASSET_NOT_FOUND", "题图不存在");
-    return {
-      ...JSON.parse(String(row.descriptor)),
-      image: String(row.image),
-    } as QuestionAsset;
+    return { ...JSON.parse(row.descriptor), image: row.image } as QuestionAsset;
+  }
+
+  /** Preload a conversation's persisted question assets by ID (missing IDs are omitted). */
+  async assets(
+    owner: string,
+    conversationId: string,
+    ids: string[],
+  ): Promise<Map<string, QuestionAsset>> {
+    if (!ids.length) return new Map();
+    const rows = await this.db.query<{
+      id: string;
+      descriptor: string;
+      image: string;
+    }>(
+      `SELECT a.id,a.descriptor,a.image FROM agent_question_assets a
+      JOIN agent_conversations c ON c.id=a.conversation_id
+      WHERE a.id=ANY($1::text[]) AND a.owner_id=$2 AND a.conversation_id=$3 AND c.deleted_at IS NULL`,
+      [ids, owner, conversationId],
+    );
+    return new Map(
+      rows.map((row) => [
+        row.id,
+        { ...JSON.parse(row.descriptor), image: row.image } as QuestionAsset,
+      ]),
+    );
   }
 
   saveDraft(
@@ -133,88 +112,77 @@ export class QuestionRepository {
     executionId: string,
     state: { meta: QuestionMeta; assets: QuestionAsset[] },
     inputKey = "",
-  ) {
-    const execution = this.db
-      .prepare(
+  ): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      const execution = await tx.one(
         `SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id
-      WHERE e.id=? AND e.owner_id=? AND e.conversation_id=? AND e.status='running' AND c.deleted_at IS NULL`,
-      )
-      .get(executionId, owner, conversationId);
-    if (!execution)
-      throw new AppError(409, "EXECUTION_STATE_CHANGED", "执行已结束");
-    this.db
-      .prepare(
-        `INSERT INTO agent_question_drafts(execution_id,owner_id,conversation_id,state,input_key) VALUES(?,?,?,?,?)
-      ON CONFLICT(execution_id) DO UPDATE SET state=excluded.state WHERE owner_id=excluded.owner_id AND conversation_id=excluded.conversation_id`,
-      )
-      .run(executionId, owner, conversationId, JSON.stringify(state), inputKey);
+      WHERE e.id=$1 AND e.owner_id=$2 AND e.conversation_id=$3 AND e.status='running' AND c.deleted_at IS NULL`,
+        [executionId, owner, conversationId],
+      );
+      if (!execution)
+        throw new AppError(409, "EXECUTION_STATE_CHANGED", "执行已结束");
+      await tx.run(
+        `INSERT INTO agent_question_drafts(execution_id,owner_id,conversation_id,state,input_key) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(execution_id) DO UPDATE SET state=excluded.state
+      WHERE agent_question_drafts.owner_id=excluded.owner_id AND agent_question_drafts.conversation_id=excluded.conversation_id`,
+        [executionId, owner, conversationId, JSON.stringify(state), inputKey],
+      );
+    });
   }
 
-  draft(
+  async draft(
     owner: string,
     conversationId: string,
     executionId: string,
     inputKey = "",
-  ): { meta: QuestionMeta; assets: QuestionAsset[] } | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT d.state FROM agent_question_drafts d JOIN agent_conversations c ON c.id=d.conversation_id
-      WHERE d.execution_id=? AND d.owner_id=? AND d.conversation_id=? AND c.deleted_at IS NULL`,
-      )
-      .get(executionId, owner, conversationId);
-    if (row)
-      return JSON.parse(String(row.state)) as {
-        meta: QuestionMeta;
-        assets: QuestionAsset[];
-      };
+  ): Promise<{ meta: QuestionMeta; assets: QuestionAsset[] } | undefined> {
+    const row = await this.db.one<{ state: string }>(
+      `SELECT d.state FROM agent_question_drafts d JOIN agent_conversations c ON c.id=d.conversation_id
+      WHERE d.execution_id=$1 AND d.owner_id=$2 AND d.conversation_id=$3 AND c.deleted_at IS NULL`,
+      [executionId, owner, conversationId],
+    );
+    if (row) return JSON.parse(row.state);
     if (!inputKey) return undefined;
-    const previous = this.db
-      .prepare(
-        `SELECT d.state FROM agent_question_drafts d JOIN agent_executions e ON e.id=d.execution_id
-      JOIN agent_executions current ON current.id=? JOIN agent_conversations c ON c.id=d.conversation_id
-      WHERE d.owner_id=? AND d.conversation_id=? AND d.input_key=? AND e.base_revision=current.base_revision
+    const previous = await this.db.one<{ state: string }>(
+      `SELECT d.state FROM agent_question_drafts d JOIN agent_executions e ON e.id=d.execution_id
+      JOIN agent_executions current ON current.id=$1 JOIN agent_conversations c ON c.id=d.conversation_id
+      WHERE d.owner_id=$2 AND d.conversation_id=$3 AND d.input_key=$4 AND e.base_revision=current.base_revision
       AND current.owner_id=d.owner_id AND current.conversation_id=d.conversation_id AND c.deleted_at IS NULL
       AND e.status IN ('failed','interrupted','cancelled') ORDER BY e.start_order DESC LIMIT 1`,
-      )
-      .get(executionId, owner, conversationId, inputKey);
-    return previous
-      ? (JSON.parse(String(previous.state)) as {
-          meta: QuestionMeta;
-          assets: QuestionAsset[];
-        })
-      : undefined;
+      [executionId, owner, conversationId, inputKey],
+    );
+    return previous ? JSON.parse(previous.state) : undefined;
   }
 
-  forgetDraft(owner: string, executionId: string) {
-    this.db
-      .prepare(
-        "DELETE FROM agent_question_drafts WHERE execution_id=? AND owner_id=?",
-      )
-      .run(executionId, owner);
+  /** Runs inside the history transaction `tx`. */
+  async forgetDraft(tx: Queryable, owner: string, executionId: string) {
+    await tx.run(
+      "DELETE FROM agent_question_drafts WHERE execution_id=$1 AND owner_id=$2",
+      [executionId, owner],
+    );
   }
 
   claim() {
-    this.db
-      .prepare(
-        "UPDATE agent_question_jobs SET status='failed',error_code='ORGANIZATION_INTERRUPTED' WHERE status='running' AND attempts>=3 AND updated_at<?",
-      )
-      .run(Date.now() - 60_000);
-    return this.db
-      .prepare(
-        `UPDATE agent_question_jobs SET status='running',attempts=attempts+1,updated_at=?
+    return this.db.transaction(async (tx) => {
+      await tx.run(
+        "UPDATE agent_question_jobs SET status='failed',error_code='ORGANIZATION_INTERRUPTED' WHERE status='running' AND attempts>=3 AND updated_at<$1",
+        [Date.now() - 60_000],
+      );
+      return tx.one<Record<string, unknown>>(
+        `UPDATE agent_question_jobs SET status='running',attempts=attempts+1,updated_at=$1
       WHERE id=(SELECT j.id FROM agent_question_jobs j JOIN agent_conversations c ON c.id=j.conversation_id
-        WHERE c.deleted_at IS NULL AND j.attempts<3 AND ((j.status IN ('pending','retry') AND j.next_attempt_at<=?)
-        OR (j.status='running' AND j.updated_at<?)) ORDER BY j.updated_at LIMIT 1) RETURNING *`,
-      )
-      .get(Date.now(), Date.now(), Date.now() - 60_000);
+        WHERE c.deleted_at IS NULL AND j.attempts<3 AND ((j.status IN ('pending','retry') AND j.next_attempt_at<=$2)
+        OR (j.status='running' AND j.updated_at<$3)) ORDER BY j.updated_at LIMIT 1) RETURNING *`,
+        [Date.now(), Date.now(), Date.now() - 60_000],
+      );
+    });
   }
 
-  revision(owner: string, conversationId: string): number {
-    const row = this.db
-      .prepare(
-        "SELECT revision FROM agent_conversations WHERE id=? AND owner_id=? AND deleted_at IS NULL",
-      )
-      .get(conversationId, owner);
+  async revision(owner: string, conversationId: string): Promise<number> {
+    const row = await this.db.one<{ revision: number }>(
+      "SELECT revision FROM agent_conversations WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL",
+      [conversationId, owner],
+    );
     if (!row) throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
     return Number(row.revision);
   }
@@ -225,55 +193,49 @@ export class QuestionRepository {
     result: string,
     meta: QuestionMeta,
     revision: number,
-  ) {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const job = this.db
-        .prepare(
-          `UPDATE agent_question_jobs SET status='completed',result=?,error_code=NULL,updated_at=?
-      WHERE id=? AND status='running' AND attempts=? AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=conversation_id AND c.deleted_at IS NULL AND c.revision=?)`,
-        )
-        .run(result, Date.now(), id, attempt, revision);
-      if (!job.changes)
-        this.db
-          .prepare(
-            "UPDATE agent_question_jobs SET status='failed',error_code='SOURCE_CHANGED',updated_at=? WHERE id=? AND status='running' AND attempts=?",
-          )
-          .run(Date.now(), id, attempt);
-      if (job.changes)
-        this.db
-          .prepare(
-            `UPDATE agent_messages SET meta=? WHERE role='user' AND (conversation_id,position)=
-        (SELECT conversation_id,position FROM agent_question_jobs WHERE id=?)`,
-          )
-          .run(JSON.stringify(questionMetaSchema.parse(meta)), id);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+  ): Promise<void> {
+    return this.db.transaction(async (tx) => {
+      const job = await tx.run(
+        `UPDATE agent_question_jobs SET status='completed',result=$1,error_code=NULL,updated_at=$2
+      WHERE id=$3 AND status='running' AND attempts=$4 AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=agent_question_jobs.conversation_id AND c.deleted_at IS NULL AND c.revision=$5)`,
+        [result, Date.now(), id, attempt, revision],
+      );
+      if (!job)
+        await tx.run(
+          "UPDATE agent_question_jobs SET status='failed',error_code='SOURCE_CHANGED',updated_at=$1 WHERE id=$2 AND status='running' AND attempts=$3",
+          [Date.now(), id, attempt],
+        );
+      else
+        await tx.run(
+          `UPDATE agent_messages SET meta=$1 WHERE role='user' AND (conversation_id,position)=
+        (SELECT conversation_id,position FROM agent_question_jobs WHERE id=$2)`,
+          [JSON.stringify(questionMetaSchema.parse(meta)), id],
+        );
+    });
   }
 
-  failJob(id: string, attempt: number) {
-    this.db
-      .prepare(
-        "UPDATE agent_question_jobs SET status=?,error_code='ORGANIZATION_FAILED',next_attempt_at=?,updated_at=? WHERE id=? AND status='running' AND attempts=?",
-      )
-      .run(
+  async failJob(id: string, attempt: number) {
+    await this.db.run(
+      "UPDATE agent_question_jobs SET status=$1,error_code='ORGANIZATION_FAILED',next_attempt_at=$2,updated_at=$3 WHERE id=$4 AND status='running' AND attempts=$5",
+      [
         attempt >= 3 ? "failed" : "retry",
         Date.now() + 30_000 * attempt,
         Date.now(),
         id,
         attempt,
-      );
+      ],
+    );
   }
 
   status(owner: string, conversationId: string) {
-    return this.db
-      .prepare(
-        `SELECT j.position,j.status,j.error_code AS errorCode FROM agent_question_jobs j JOIN agent_conversations c ON c.id=j.conversation_id
-      WHERE c.id=? AND c.owner_id=? AND c.deleted_at IS NULL ORDER BY j.position`,
-      )
-      .all(conversationId, owner);
+    return this.db.query<{
+      position: number;
+      status: string;
+      errorCode: string | null;
+    }>(
+      `SELECT j.position,j.status,j.error_code AS "errorCode" FROM agent_question_jobs j JOIN agent_conversations c ON c.id=j.conversation_id
+      WHERE c.id=$1 AND c.owner_id=$2 AND c.deleted_at IS NULL ORDER BY j.position`,
+      [conversationId, owner],
+    );
   }
 }
