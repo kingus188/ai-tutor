@@ -70,10 +70,11 @@ export class MemoryRepository {
   }
 
   // Conversation memories outlive their source only while the quoted user message still exists.
-  async invalidateDetached(
-    owner: string,
-    q: Queryable = this.db,
-  ): Promise<void> {
+  async invalidateDetached(owner: string, q?: Queryable): Promise<void> {
+    // Without a caller's transaction, still through the queue: never concurrent with
+    // another memory write.
+    if (!q)
+      return this.db.transaction((tx) => this.invalidateDetached(owner, tx));
     await q.run(
       `UPDATE agent_memories SET status='invalid',version=version+1,updated_at=$1
       WHERE owner_id=$2 AND status='active' AND provenance='conversation' AND NOT EXISTS (
@@ -85,8 +86,9 @@ export class MemoryRepository {
     );
   }
 
-  async list(owner: string, q: Queryable = this.db): Promise<TutorMemory[]> {
-    await this.invalidateDetached(owner, q);
+  async list(owner: string, tx?: Queryable): Promise<TutorMemory[]> {
+    await this.invalidateDetached(owner, tx);
+    const q = tx ?? this.db;
     return (
       await q.query<Record<string, unknown>>(
         "SELECT * FROM agent_memories WHERE owner_id=$1 AND status='active' ORDER BY updated_at DESC,seq DESC LIMIT 50",
@@ -130,11 +132,12 @@ export class MemoryRepository {
   async assertCurrent(
     owner: string,
     snapshot: MemorySnapshot,
-    q: Queryable = this.db,
+    tx?: Queryable,
   ): Promise<void> {
-    const active = await this.list(owner, q);
+    const active = await this.list(owner, tx);
     if (
-      (await this.manualRevision(owner, q)) !== snapshot.manualRevision ||
+      (await this.manualRevision(owner, tx ?? this.db)) !==
+        snapshot.manualRevision ||
       active.length !== snapshot.items.length ||
       active.some(
         (item) =>

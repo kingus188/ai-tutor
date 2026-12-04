@@ -29,8 +29,8 @@ interface Driver {
   ): Promise<{ rows: Row[]; affected: number }>;
 }
 
-// PostgreSQL text cannot hold U+0000 (SQLite could). User input with it is rejected at
-// the API; model output or tool text that still carries one is stored with U+FFFD.
+// PostgreSQL text cannot hold U+0000 (SQLite could). Chat input is normalized to U+FFFD
+// by the request schema; model output or tool text that still carries one is too, here.
 const storable = (params: unknown[]) =>
   params.map((value) =>
     typeof value === "string" && value.includes("\u0000")

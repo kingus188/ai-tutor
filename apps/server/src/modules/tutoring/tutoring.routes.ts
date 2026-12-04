@@ -219,18 +219,21 @@ export function tutoringRoutes(
     } catch (error) {
       clearTimeout(deadline);
       // The row was committed as running: end it, or it blocks resume until restart.
-      await executions
-        .fail(
-          scope,
-          executionId,
-          error instanceof AppError ? error.code : "GENERATION_FAILED",
-        )
-        .catch((failure) =>
-          console.error(
-            "tutoring: failed to end an unregistered execution",
-            failure,
-          ),
-        );
+      // When the service is stopping, the next start marks it interrupted instead: the
+      // pool may already be closing.
+      if (!(error instanceof AppError && error.code === "SERVICE_STOPPING"))
+        await executions
+          .fail(
+            scope,
+            executionId,
+            error instanceof AppError ? error.code : "GENERATION_FAILED",
+          )
+          .catch((failure) =>
+            console.error(
+              "tutoring: failed to end an unregistered execution",
+              failure,
+            ),
+          );
       executions.release(executionId);
       turn.release();
       throw error;

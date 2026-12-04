@@ -22,10 +22,9 @@ if (!adminUrl) {
 const databaseName = `ai_tutor_verify_${randomBytes(6).toString("hex")}`;
 const admin = new pg.Client({ connectionString: adminUrl });
 await admin.connect();
-await admin.query(`CREATE DATABASE ${databaseName}`);
 const databaseUrl = new URL(adminUrl);
 databaseUrl.pathname = `/${databaseName}`;
-const directory = await mkdtemp(path.join(tmpdir(), "ai-tutor-agent-verify-"));
+let directory = "";
 let child: ChildProcess | undefined;
 let calls = 0;
 let cancellations = 0;
@@ -67,6 +66,9 @@ async function freePort(): Promise<number> {
 }
 
 try {
+  // Inside the try, so the finally drops the database whatever fails later.
+  await admin.query(`CREATE DATABASE ${databaseName}`);
+  directory = await mkdtemp(path.join(tmpdir(), "ai-tutor-agent-verify-"));
   await mkdir(path.join(directory, "runtime/server"), { recursive: true });
   await copyFile(path.join(root, "apps/server/dist/index.js"), path.join(directory, "runtime/server/index.mjs"));
   upstream.listen(0, "127.0.0.1");
@@ -171,7 +173,7 @@ try {
   continueReply();
   upstream.closeAllConnections();
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  await rm(directory, { recursive: true, force: true });
+  if (directory) await rm(directory, { recursive: true, force: true });
   await admin.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`).catch(() => {});
   await admin.end();
 }
