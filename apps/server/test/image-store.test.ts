@@ -150,14 +150,23 @@ test("a stopped turn with an image resumes with the same bytes, and clearing hid
   assert.ok(store.objects.has(blobKey("owner-a", SHA)));
 });
 
-test("non-canonical base64 is refused up front instead of coming back as a different string", async (t) => {
+test("a non-canonical new upload is refused, while earlier non-canonical history still continues", async (t) => {
   const f = await fixture(t);
   // "h" carries nonzero padding bits: it decodes to the same bytes as the canonical "g".
   const refused = await f.chat({ messages: [{ role: "user", content: "原题", image: `data:image/png;base64,${DATA.slice(0, -3)}h==` }] });
   assert.equal(refused.status, 400);
-  await refused.text();
+  assert.equal((await refused.json()).error.code, "INVALID_IMAGE");
   assert.equal(f.model.doStreamCalls.length, 0);
   assert.equal(f.store.objects.size, 0);
+  // History written inline before the rule (no object store then) still continues.
+  const legacy = `data:image/png;base64,${DATA.slice(0, -3)}h==`;
+  const plain = await testRepository(t);
+  const turn = await plain.conversations.begin("owner-a", { messages: [{ role: "user", content: "旧图", image: legacy }] }).catch(() => undefined);
+  assert.equal(turn, undefined);
+  await f.db.run("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision) VALUES('11111111-1111-4111-8111-111111111111','owner-a','t',1,2,1)");
+  await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES('11111111-1111-4111-8111-111111111111',0,'user','旧图',$1),('11111111-1111-4111-8111-111111111111',1,'assistant','答',NULL)", [legacy]);
+  const next = await f.chat({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ role: "user", content: "继续" }] });
+  assert.match(await next.text(), /event: done/);
 });
 
 test("an aborted operation stops object store requests and their retries", async () => {

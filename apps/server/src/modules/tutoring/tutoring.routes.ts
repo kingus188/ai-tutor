@@ -26,6 +26,7 @@ import { turnIdentity } from "./turn-identity";
 import { randomUUID } from "node:crypto";
 import {
   operationOriginals,
+  restoredImage,
   restoreImages,
   type SharedOriginals,
 } from "./shared-originals";
@@ -298,9 +299,12 @@ export function tutoringRoutes(
           turn.id,
           QuestionDraft.previousAssetIds(turn.messages),
         );
-        // Read stored images now: the draft's checks are synchronous.
+        // The draft's checks are synchronous: read AI Tutor's own stored crops now.
+        // Shared originals resolve as before, from what this operation already read.
         for (const asset of await restoreImages(
-          [...persisted.values()],
+          [...persisted.values()].filter((asset) =>
+            asset.image.startsWith("blob:"),
+          ),
           originals,
         ))
           persisted.set(asset.id, asset);
@@ -310,7 +314,7 @@ export function tutoringRoutes(
             const asset = persisted.get(id);
             if (!asset)
               throw new AppError(404, "QUESTION_ASSET_NOT_FOUND", "题图不存在");
-            return asset;
+            return { ...asset, image: restoredImage(asset.image, originals) };
           },
           saveDraft,
           initial,

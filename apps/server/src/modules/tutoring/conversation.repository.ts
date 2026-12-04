@@ -9,7 +9,10 @@ import {
   type TutoringChatRequest,
   type StoredChatMessage,
 } from "@ai-tutor/shared";
-import { tutoringChatRequestSchema } from "@ai-tutor/shared/schemas";
+import {
+  isCanonicalImage,
+  tutoringChatRequestSchema,
+} from "@ai-tutor/shared/schemas";
 import type { Storage } from "@earendil-works/pi-durable";
 import type { ObjectStore } from "../../infra/storage/object-store";
 import { AppError } from "../../http/errors";
@@ -312,6 +315,16 @@ export class ConversationRepository {
       )
         throw new AppError(400, "INVALID_REQUEST", "请只发送本轮用户消息");
     }
+    // New uploads must be canonical base64: they are stored as bytes and must come back
+    // as the same text. Earlier history is not re-checked.
+    if (
+      incoming.some(
+        (message) =>
+          message.image?.startsWith("data:") &&
+          !isCanonicalImage(message.image),
+      )
+    )
+      throw new AppError(400, "INVALID_IMAGE", "图片编码无效");
     const messages = [...persisted, ...incoming];
     if (!tutoringChatRequestSchema.safeParse({ ...request, messages }).success)
       throw new AppError(

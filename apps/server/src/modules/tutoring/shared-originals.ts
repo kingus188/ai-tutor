@@ -167,14 +167,9 @@ export class SharedOriginals {
     if (!this.vault || this.ids.has(imageKey(image))) return;
     const match = DATA_URL.exec(image);
     if (!match) throw new AppError(400, "INVALID_IMAGE", "图片格式无效");
+    // New uploads are canonical (checked with the request); earlier history may not
+    // be, and is stored as its bytes.
     const bytes = Buffer.from(match[2], "base64");
-    // Only canonical base64 survives the round trip through stored bytes unchanged;
-    // anything else would never again match the history the client resends.
-    if (
-      bytes.toString("base64").replace(/=+$/, "") !==
-      match[2].replace(/=+$/, "")
-    )
-      throw new AppError(400, "INVALID_IMAGE", "图片编码无效");
     const hash = createHash("sha256").update(bytes).digest("hex");
     const ref = `${blobPrefix}${match[1]}:${hash}`;
     try {
@@ -254,7 +249,10 @@ export class SharedOriginals {
       );
     } catch (error) {
       if (this.signal.aborted) throw error;
-      console.error("image store: read failed", error);
+      // The status in the message tells an outage (5xx) from a policy problem (403).
+      console.error(
+        `image store: read of ${match[2]} failed: ${(error as Error).message}`,
+      );
       throw storeUnavailable();
     }
     if (!bytes || createHash("sha256").update(bytes).digest("hex") !== match[2])
