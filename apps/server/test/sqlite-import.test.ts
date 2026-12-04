@@ -43,6 +43,9 @@ function legacy(path: string, options: { early?: boolean } = {}) {
     CREATE TABLE agent_question_assets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
       source_position INTEGER NOT NULL, descriptor TEXT NOT NULL, image TEXT NOT NULL);
     CREATE TABLE agent_question_drafts (execution_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, state TEXT NOT NULL);
+    CREATE TABLE agent_question_jobs (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, position INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL DEFAULT 0,
+      error_code TEXT, updated_at INTEGER NOT NULL, result TEXT, UNIQUE(conversation_id,position));
     CREATE TABLE llm_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, operation TEXT NOT NULL, model_id TEXT NOT NULL,
       model TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, attempt INTEGER NOT NULL,
       first_output_ms INTEGER, duration_ms INTEGER NOT NULL, input_tokens INTEGER, output_tokens INTEGER);
@@ -76,9 +79,11 @@ async function fixture(t: TestContext) {
   conversation(old, ID.image, [["user", `${SECRET} 看图`, IMAGE], ["assistant", "答", null], ["user", "原图", "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"], ["assistant", "答2", null]]);
   conversation(old, ID.cleared, [["user", "已清空", PNG2], ["assistant", "答", null]], { deleted: 3000 });
   old.prepare("INSERT INTO agent_executions VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("e1", OWNER, ID.image, "completed", JSON.stringify({ messages: [{ role: "user", content: SECRET, image: IMAGE }] }), 0, "答", null, "p", 2000, 1);
-  old.prepare("INSERT INTO agent_durable_commits VALUES(?,?,?,?)").run(ID.image, 1, 1, JSON.stringify({ version: 1, originalIds: ["4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"], writes: [{ op: "append", value: [{ type: "image", mimeType: "image/png", data: PNG }, { type: "image", mimeType: "image/png", data: "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33" }] }] }));
+  old.prepare("INSERT INTO agent_durable_commits VALUES(?,?,?,?)").run(ID.image, 1, 1, JSON.stringify({ version: 1, originalIds: ["4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"], writes: [{ op: "append", value: [{ type: "image", mimeType: "image/PNG", data: PNG }, { type: "image", mimeType: "image/png", data: "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33" }] }] }));
   old.prepare("INSERT INTO agent_question_assets VALUES(?,?,?,?,?,?)").run("a1", OWNER, ID.image, 0, "{}", `data:image/png;base64,${PNG2}`);
   old.prepare("INSERT INTO agent_question_drafts VALUES(?,?,?,?)").run("e1", OWNER, ID.image, JSON.stringify({ meta: {}, assets: [{ id: "a1", image: PNG2 }] }));
+  // A completed organizer job of the SQLite release exported its images inline.
+  old.prepare("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,status,updated_at,result) VALUES(?,?,?,?,?,?,?)").run("j1", OWNER, ID.image, 0, "completed", 2000, JSON.stringify({ version: 1, conversationId: ID.image, events: [], assets: [{ id: "a1", image: `data:image/png;base64,${PNG2}` }], sources: [{ position: 0, content: "看图", image: IMAGE }] }));
   old.prepare("INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)").run("m1", OWNER, "记忆", "fact", ID.image, 0, "看图", 2000);
   old.prepare("INSERT INTO agent_memory_sources VALUES(?,?,?,?)").run(OWNER, ID.image, 0, 2000);
   old.prepare("INSERT INTO agent_memory_revisions VALUES(?,?)").run(OWNER, 2);
@@ -122,6 +127,10 @@ test("imports every source with images by reference, archives retired tables and
   await assert.rejects(conversations.detail(OWNER, ID.cleared), { code: "CONVERSATION_NOT_FOUND" });
   const journal = (await f.db.one<{ writes: string }>("SELECT writes FROM agent_durable_commits"))!.writes;
   assert.match(journal, /^\{"version":2,"refs":\["original:4f2b8f6c/);
+  // An uppercase journal media type is stored under the form the service accepts.
+  assert.ok(journal.includes(`"data":"blob:image/png:${sha(PNG)}"`));
+  const job = JSON.parse((await f.db.one<{ result: string }>("SELECT result FROM agent_question_jobs"))!.result);
+  assert.deepEqual([job.sources[0].image, job.assets[0].image], [`blob:image/png:${sha(PNG)}`, `blob:image/png:${sha(PNG2)}`]);
   assert.match((await f.db.one<{ state: string }>("SELECT state FROM agent_question_drafts"))!.state, new RegExp(`blob:image/png:${sha(PNG2)}`));
   assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_memory_revisions"))!.revision, 2);
   assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM llm_calls"))!.n, 1);
@@ -206,6 +215,9 @@ test("a dry run reports the same counts without writing anything", async (t) => 
   assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_conversations"))!.n, 0);
   assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_import_ledger"))!.n, 0);
   const real = await f.run();
+  // The rehearsal reports the target as the run would leave it.
+  const targets = (r: typeof dry) => r.sources.map((s) => s.tables.map((table) => [table.table, table.targetRows]));
+  assert.deepEqual(targets(dry), targets(real));
   const counts = (r: typeof dry) => r.sources.map((s) => s.tables.map((table) => [table.table, table.inserted]));
   assert.deepEqual(counts(dry), counts(real));
 });

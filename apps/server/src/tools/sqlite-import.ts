@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -431,7 +432,12 @@ class Images {
   ) {
     const bytes = decodeBase64(base64);
     if (!bytes) throw new Undecodable("invalid base64");
-    const type = mimeType ?? sniff(bytes);
+    // Only a lowercase image type the service accepts in a reference; else sniff.
+    const declared = mimeType?.toLowerCase();
+    const type =
+      declared && /^image\/[a-z0-9.+-]{1,40}$/.test(declared)
+        ? declared
+        : sniff(bytes);
     if (!type) throw new Undecodable("unrecognized image content");
     const hash = sha256(bytes);
     if (!write) return blobReference(type, hash);
@@ -479,6 +485,14 @@ async function convertRow(
     case "agent_durable_commits":
       out.writes = await convertJournal(String(out.writes), owner, images);
       break;
+    case "agent_question_jobs": {
+      if (out.result === null) break;
+      const result = JSON.parse(String(out.result));
+      for (const item of [...(result.sources ?? []), ...(result.assets ?? [])])
+        if (item?.image) item.image = await images.ref(owner, item.image);
+      out.result = JSON.stringify(result);
+      break;
+    }
   }
   return out;
 }
@@ -639,9 +653,16 @@ async function mergeRow(
   );
 }
 
-function snapshot(path: string, directory: string) {
+/** SHA-256 of a file of any size (snapshots can exceed what one Buffer holds). */
+async function fileSha256(path: string) {
+  const hash = createHash("sha256");
+  await pipeline(createReadStream(path), hash);
+  return hash.digest("hex");
+}
+
+function snapshot(path: string, directory: string, index: number) {
   // A backup reads a consistent state, including transactions committed to the WAL.
-  const copy = join(directory, `${sha256(path).slice(0, 16)}.sqlite`);
+  const copy = join(directory, `${index}.sqlite`);
   const source = new DatabaseSync(path, { readOnly: true });
   return backup(source, copy)
     .then(() => copy)
@@ -680,9 +701,11 @@ export async function importSqlite(
   // dry run makes each a savepoint of one transaction that is rolled back at the end,
   // so later units still see earlier ones (e.g. a memory and its conversation).
   let unit = (fn: (tx: Queryable) => Promise<void>) => db.transaction(fn);
+  // Snapshots and their hashes are taken first: a dry run's single transaction
+  // must not sit idle while a large file is copied.
+  const snapshots: { label: string; copy: string; sha256: string }[] = [];
   const importAll = async () => {
-    for (const { label, path } of options.sources) {
-      const copy = await snapshot(path, directory);
+    for (const { label, copy, sha256: snapshotSha256 } of snapshots) {
       const source = new DatabaseSync(copy, { readOnly: true });
       opened.push(source);
       const tables = (
@@ -748,7 +771,20 @@ export async function importSqlite(
       // Rows that belong to no conversation of this source cannot be placed.
       for (const spec of CHILDREN) {
         if (!has(spec.table)) continue;
-        for (const row of rows(spec).filter(
+        // Key columns only: these tables hold the inline images.
+        const columns = [
+          ...new Set([
+            ...spec.key,
+            ...(spec.merge === "append" ? ["id"] : []),
+            spec.conversation!,
+          ]),
+        ]
+          .map((column) => `"${column}"`)
+          .join(",");
+        const keys = source
+          .prepare(`SELECT ${columns} FROM "${spec.table}"`)
+          .all() as Row[];
+        for (const row of keys.filter(
           (row) => !ids.has(String(row[spec.conversation!])),
         ))
           discrepancies.push({
@@ -894,13 +930,26 @@ export async function importSqlite(
         Object.assign(table, counters.get(table.table));
       report.sources.push({
         label,
-        snapshotSha256: sha256(readFileSync(copy)),
+        snapshotSha256,
         tables: tableReports,
         conversations: summary,
       });
     }
   };
+  const countTargets = async (q: Queryable) => {
+    for (const source of report.sources)
+      for (const table of source.tables.filter((t) => t.status === "migrated"))
+        table.targetRows = Number(
+          (await q.one<{ n: number }>(
+            `SELECT count(*)::int AS n FROM ${table.table}`,
+          ))!.n,
+        );
+  };
   try {
+    for (const [index, { label, path }] of options.sources.entries()) {
+      const copy = await snapshot(path, directory, index);
+      snapshots.push({ label, copy, sha256: await fileSha256(copy) });
+    }
     if (dryRun)
       await db
         .transaction(async (outer) => {
@@ -914,7 +963,11 @@ export async function importSqlite(
               throw error;
             }
           };
+          // The idle limit guards the service, not this one long rehearsal.
+          await outer.run("SET LOCAL idle_in_transaction_session_timeout = 0");
           await importAll();
+          // Counts as the run left them, before everything is rolled back.
+          await countTargets(outer);
           throw new Rollback();
         })
         .catch((error) => {
@@ -939,13 +992,7 @@ export async function importSqlite(
             });
         }
     }
-    for (const source of report.sources)
-      for (const table of source.tables.filter((t) => t.status === "migrated"))
-        table.targetRows = Number(
-          (await db.one<{ n: number }>(
-            `SELECT count(*)::int AS n FROM ${table.table}`,
-          ))!.n,
-        );
+    if (!dryRun) await countTargets(db);
     report.images.stored = images.stored;
     report.images.sharedOriginals = images.shared;
     report.ok = discrepancies.length === 0;
