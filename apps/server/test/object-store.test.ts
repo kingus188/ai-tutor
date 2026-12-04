@@ -39,6 +39,12 @@ test("S3 requests are signed, path-style, retried on 5xx and throttling, and not
   // The check writes and reads back a probe object; the fake returns other bytes.
   await assert.rejects(store.check(), /did not read back/);
   assert.deepEqual(seen.map((s) => [s.method, s.url]), [["PUT", "http://s3.test/bucket/env/health-check"], ["GET", "http://s3.test/bucket/env/health-check"]]);
+  // Without s3:ListBucket a missing object reads as 403: refused at startup.
+  const probe = s3ObjectStore(config, (async (request: Request) => request.method === "PUT" ? new Response(null) : request.url.endsWith("/health-check") ? new Response("ok") : new Response(null, { status: responses.shift() ?? 404 })) as typeof fetch);
+  responses = [403];
+  await assert.rejects(probe.check(), /s3:ListBucket/);
+  responses = [404];
+  await probe.check();
 });
 
 // Runs against a real S3-compatible store when one is configured (CI starts MinIO).

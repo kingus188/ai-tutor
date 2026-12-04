@@ -135,6 +135,8 @@ export class QuestionOrganizer {
           ...(source.image ? { image: source.image } : {}),
         };
       });
+      // Images in the export are references (`blob:` or `original:`), as stored, not
+      // bytes; they resolve only within the owner's space.
       const result = JSON.stringify({
         version: 1,
         conversationId,

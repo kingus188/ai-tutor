@@ -262,8 +262,16 @@ export class SharedOriginals {
       );
       throw storeUnavailable();
     }
-    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== match[2])
-      throw unavailable();
+    if (
+      !bytes ||
+      createHash("sha256").update(bytes).digest("hex") !== match[2]
+    ) {
+      // AI Tutor's own object, not a BFF original: point operators at the bucket.
+      console.error(
+        `image store: object ${match[2]} is ${bytes ? "corrupt" : "missing"}`,
+      );
+      throw new AppError(404, "IMAGE_NOT_FOUND", "图片已不可用");
+    }
     const image = `data:${match[1]};base64,${Buffer.from(bytes).toString("base64")}`;
     this.images.set(ref, image);
     this.ids.set(imageKey(image), ref);

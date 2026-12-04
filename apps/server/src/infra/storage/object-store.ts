@@ -113,6 +113,20 @@ export function s3ObjectStore(
       const read = await this.get("health-check");
       if (!read || Buffer.compare(Buffer.from(read), Buffer.from(probe)) !== 0)
         throw new Error("object store check object did not read back");
+      // A missing object must read as 404, not 403: without s3:ListBucket every
+      // missing image would look like a store outage.
+      try {
+        if ((await this.get("health-check-missing")) !== undefined)
+          throw new Error(
+            "object store check: unexpected health-check-missing object",
+          );
+      } catch (error) {
+        if (/ 403$/.test((error as Error).message))
+          throw new Error(
+            "object store answers 403 for a missing object: grant s3:ListBucket on the bucket",
+          );
+        throw error;
+      }
     },
   };
 }

@@ -77,9 +77,9 @@ test("a reference never resolves in another owner's space, and bytes must match 
   const fresh = forOwner("owner-a");
   await fresh.read(REF);
   assert.equal(fresh.cached(REF), IMAGE);
-  await assert.rejects(forOwner("owner-b").read(REF), { code: "SHARED_ORIGINAL_UNAVAILABLE" });
+  await assert.rejects(forOwner("owner-b").read(REF), { code: "IMAGE_NOT_FOUND" });
   store.objects.get(blobKey("owner-a", SHA))!.body[0] ^= 1;
-  await assert.rejects(forOwner("owner-a").read(REF), { code: "SHARED_ORIGINAL_UNAVAILABLE" });
+  await assert.rejects(forOwner("owner-a").read(REF), { code: "IMAGE_NOT_FOUND" });
   await assert.rejects(forOwner("owner-a").read("blob:image/png:not-a-hash"), { code: "SHARED_ORIGINAL_UNAVAILABLE" });
 });
 
