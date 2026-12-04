@@ -200,7 +200,8 @@ try {
       const bytes = Buffer.from(IMAGE_DATA, "base64");
       const sha = createHash("sha256").update(bytes).digest("hex");
       assert.equal((await db.query("SELECT image FROM agent_messages WHERE position=0")).rows[0].image, `blob:image/png:${sha}`);
-      const keys = await bucketKeys();
+      // Besides the startup probe object, exactly one image object.
+      const keys = (await bucketKeys()).filter((key) => key !== "verify/health-check");
       assert.equal(keys.length, 1);
       assert.ok(keys[0].startsWith("verify/images/") && keys[0].endsWith(`/${sha}`), keys[0]);
       assert.deepEqual(Buffer.from(await (await s3Admin.fetch(`${bucketUrl}/${keys[0]}`)).arrayBuffer()), bytes);
