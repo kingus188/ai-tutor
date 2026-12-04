@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { AwsClient } from "aws4fetch";
 import { s3ObjectStore } from "../src/infra/storage/object-store";
+import { loadConfig } from "../src/config";
+import { TEST_STORAGE_ENV } from "./support/database";
 
 const config = { endpoint: "http://s3.test", region: "us-east-1", bucket: "bucket", accessKeyId: "id", secretAccessKey: "secret", prefix: "env/" };
 
@@ -32,10 +34,11 @@ test("S3 requests are signed, path-style, retried on 5xx and throttling, and not
   assert.equal(await store.get("k"), undefined);
   responses = [200];
   assert.deepEqual(await store.get("k"), new Uint8Array([7, 8]));
-  responses = [200];
   seen.length = 0;
-  await store.check();
-  assert.deepEqual(seen.map((s) => [s.method, s.url]), [["HEAD", "http://s3.test/bucket"]]);
+  responses = [200, 200];
+  // The check writes and reads back a probe object; the fake returns other bytes.
+  await assert.rejects(store.check(), /did not read back/);
+  assert.deepEqual(seen.map((s) => [s.method, s.url]), [["PUT", "http://s3.test/bucket/env/health-check"], ["GET", "http://s3.test/bucket/env/health-check"]]);
 });
 
 // Runs against a real S3-compatible store when one is configured (CI starts MinIO).
@@ -53,10 +56,12 @@ test("a real S3-compatible store writes, reads back identical bytes and rejects 
     await store.put("images/x/y", bytes, "image/png");
     assert.deepEqual(await store.get("images/x/y"), bytes);
     assert.equal(await store.get("images/x/missing"), undefined);
+    await store.check();
     await assert.rejects(s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket, accessKeyId: credentials.accessKeyId, secretAccessKey: "wrong" }).check(), /403/);
     await assert.rejects(s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket: `${bucket}-missing`, ...credentials }).check(), /404/);
   } finally {
     await admin.fetch(`${endpoint}/${bucket}/t/images/x/y`, { method: "DELETE" });
+    await admin.fetch(`${endpoint}/${bucket}/t/health-check`, { method: "DELETE" });
     await admin.fetch(`${endpoint}/${bucket}`, { method: "DELETE" });
   }
 });
@@ -64,8 +69,18 @@ test("a real S3-compatible store writes, reads back identical bytes and rejects 
 test("a caller's abort ends an S3 request without further retries", async () => {
   let calls = 0;
   const controller = new AbortController();
-  const fetcher = (async () => { calls++; controller.abort(); return new Response(null, { status: 503 }); }) as unknown as typeof fetch;
+  const fetcher = (async () => { calls++; return new Response(null, { status: 503 }); }) as unknown as typeof fetch;
   const store = s3ObjectStore(config, fetcher);
+  // Aborted during the backoff wait: it ends at once, not after the wait.
+  setTimeout(() => controller.abort(), 50);
+  const started = Date.now();
   await assert.rejects(store.put("k", new Uint8Array([1]), "image/png", controller.signal), { name: "AbortError" });
   assert.equal(calls, 1);
+  assert.ok(Date.now() - started < 300);
+});
+
+test("an S3 prefix may not contain dot segments", () => {
+  for (const S3_PREFIX of ["../", "./", "a/../", "a/./"])
+    assert.throws(() => loadConfig({ LLM_API_KEY: "k", ...TEST_STORAGE_ENV, S3_PREFIX }), /S3_PREFIX/);
+  assert.equal(loadConfig({ LLM_API_KEY: "k", ...TEST_STORAGE_ENV, S3_PREFIX: "env.v2/a_b/" }).S3_PREFIX, "env.v2/a_b/");
 });

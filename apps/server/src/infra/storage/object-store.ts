@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { AwsClient } from "aws4fetch";
 
 /** Private object storage for image bytes (S3-compatible in production). */
@@ -11,7 +12,10 @@ export interface ObjectStore {
   ): Promise<void>;
   /** Returns undefined when the object does not exist. */
   get(key: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
-  /** Fails when the bucket is unreachable or the credentials are rejected. */
+  /**
+   * Writes and reads back a small object under the prefix: fails when the bucket is
+   * unreachable or the credentials cannot do what the service needs.
+   */
   check(): Promise<void>;
 }
 
@@ -72,7 +76,7 @@ export function s3ObjectStore(
         lastError = error;
       }
       if (attempt < RETRIES)
-        await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt));
+        await delay(200 * 2 ** attempt, undefined, { signal });
     }
     throw lastError;
   };
@@ -104,13 +108,11 @@ export function s3ObjectStore(
       return new Uint8Array(await response.arrayBuffer());
     },
     async check() {
-      const response = await send(
-        `${base}/${encodeURIComponent(config.bucket)}`,
-        { method: "HEAD" },
-      );
-      await response.body?.cancel().catch(() => {});
-      if (!response.ok)
-        throw new Error(`object store bucket check failed: ${response.status}`);
+      const probe = new TextEncoder().encode("ok");
+      await this.put("health-check", probe, "text/plain");
+      const read = await this.get("health-check");
+      if (!read || Buffer.compare(Buffer.from(read), Buffer.from(probe)) !== 0)
+        throw new Error("object store check object did not read back");
     },
   };
 }

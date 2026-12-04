@@ -150,13 +150,14 @@ test("a stopped turn with an image resumes with the same bytes, and clearing hid
   assert.ok(store.objects.has(blobKey("owner-a", SHA)));
 });
 
-test("non-canonical base64 is refused instead of coming back as a different string", async (t) => {
+test("non-canonical base64 is refused up front instead of coming back as a different string", async (t) => {
   const f = await fixture(t);
   // "h" carries nonzero padding bits: it decodes to the same bytes as the canonical "g".
   const refused = await f.chat({ messages: [{ role: "user", content: "原题", image: `data:image/png;base64,${DATA.slice(0, -3)}h==` }] });
   assert.equal(refused.status, 400);
-  assert.equal((await refused.json()).error.code, "INVALID_IMAGE");
+  await refused.text();
   assert.equal(f.model.doStreamCalls.length, 0);
+  assert.equal(f.store.objects.size, 0);
 });
 
 test("an aborted operation stops object store requests and their retries", async () => {

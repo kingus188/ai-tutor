@@ -146,6 +146,8 @@ export class TutoringStorage extends MemoryStorage {
     if (this.originals)
       for (const image of journalImages(writes))
         await this.originals.keep(image);
+    // The uploads may outlast a stop or deadline: never commit for an aborted turn.
+    context.abortSignal?.throwIfAborted();
     const prepared = this.prepareCommit(writes);
     // Serialized with other transactions, so the sequence check and insert cannot interleave.
     const changed = await this.db.transaction((tx) =>

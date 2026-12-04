@@ -59,6 +59,8 @@ export const solveProblemRequestSchema = z.object({
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
 // 完整解答可能较长，历史中的老师回复使用更大的上限。
+const BASE64 =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 export const chatImageSchema = z
   .string()
   .max(CHAT_IMAGE_MAX_CHARS)
@@ -68,7 +70,15 @@ export const chatImageSchema = z
     let end = value.length;
     while (end > start && value[end - 1] === "=") end--;
     const chars = end - start;
-    return chars % 4 !== 1 && Math.floor((chars * 3) / 4) <= 10 * 1024 * 1024;
+    // Canonical only: the unused low bits of the last character are zero, so the
+    // bytes encode back to the same text (images are stored as bytes).
+    const last = BASE64.indexOf(value[end - 1] ?? "A");
+    const unused = chars % 4 === 2 ? 0b1111 : chars % 4 === 3 ? 0b11 : 0;
+    return (
+      chars % 4 !== 1 &&
+      (last & unused) === 0 &&
+      Math.floor((chars * 3) / 4) <= 10 * 1024 * 1024
+    );
   }, "聊天图片超过单张限制或编码无效");
 // U+0000 cannot be stored (PostgreSQL text); history is stored and compared with U+FFFD.
 const withoutNul = (value: string) => value.replaceAll("\u0000", "\uFFFD");

@@ -124,7 +124,10 @@ const configSchema = z
       .min(1),
     S3_PREFIX: z
       .string()
-      .regex(/^(?:[A-Za-z0-9._-]+\/)*$/, "前缀须以 / 结尾，只含字母数字和 ._-")
+      .regex(
+        /^(?:(?!\.+\/)[A-Za-z0-9._-]+\/)*$/,
+        "前缀须以 / 结尾，只含字母数字和 ._-，且不能有 . 或 .. 段",
+      )
       .default(""),
   })
   .superRefine((config, ctx) => {
