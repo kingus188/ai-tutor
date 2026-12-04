@@ -65,9 +65,14 @@ export async function createModelSettings(options: {
     async save(input, actor) {
       const next = validate(input, ids);
       const time = now();
-      const before = JSON.stringify(current);
       const after = JSON.stringify(next);
       await db.transaction(async (tx) => {
+        // Read inside the (serialized) transaction: a concurrent save may have just
+        // committed, and the audit entry must name what this save replaced.
+        const stored = await tx.one<{ value: string }>(
+          "SELECT value FROM llm_model_settings WHERE id=1",
+        );
+        const before = JSON.stringify(normalize(parse(stored?.value), ids));
         await tx.run(
           `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,$1,$2,$3)
            ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,

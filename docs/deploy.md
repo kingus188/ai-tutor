@@ -25,7 +25,7 @@ npm run package
 - 版本：使用 PostgreSQL 14 及以上（在 18 上验证）。为服务建独立的库和用户，该用户需要在库内建表的权限。连接串只放在运行环境的 `.env` 中。
 - 表结构：服务启动时按版本自动迁移（`schema_migrations` 记录已应用的版本，迁移在一个事务里完成，并持有咨询锁）。数据库中的表结构版本比当前程序新时，服务拒绝启动，避免旧版本写坏新结构；回滚程序前要先确认表结构兼容。
 - 只支持单实例：回答中锁、执行停止/恢复、每分钟限流和答疑名额都保存在进程内存，不能同时运行两个连同一数据库的服务进程。连接池最多 10 个连接。
-- 配置错误立即退出：缺少 `DATABASE_URL`、不是 `postgres://` 连接串，或只配置了旧的 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH` 时，服务启动即报错，不会新建或回退到 SQLite。
+- 配置错误立即退出：缺少 `DATABASE_URL`、不是 `postgres://` 连接串，或仍配置着旧的 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH`（即使同时配置了 `DATABASE_URL`）时，服务启动即报错，不会新建或回退到 SQLite。迁移完成后从配置中删除这两项。
 - 备份：按 PostgreSQL 的常规方式（如 `pg_dump` 或持续归档）备份；会话中的图片目前也保存在数据库里。
 
 ## 从 SQLite 升级到 PostgreSQL

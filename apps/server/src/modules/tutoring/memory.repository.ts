@@ -271,18 +271,24 @@ export class MemoryRepository {
     id: string,
     edit: MemoryEdit,
   ): Promise<TutorMemory> {
-    const changed = await this.db.run(
-      "UPDATE agent_memories SET content=$1,kind=$2,provenance='user-correction',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$3 WHERE id=$4 AND owner_id=$5 AND status='active' AND version=$6",
-      [edit.content, edit.kind, Date.now(), id, owner, edit.version],
+    // Through the transaction queue, so it never lands inside an automatic update
+    // between that update's snapshot check and its writes.
+    const changed = await this.db.transaction((tx) =>
+      tx.run(
+        "UPDATE agent_memories SET content=$1,kind=$2,provenance='user-correction',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$3 WHERE id=$4 AND owner_id=$5 AND status='active' AND version=$6",
+        [edit.content, edit.kind, Date.now(), id, owner, edit.version],
+      ),
     );
     if (!changed) await this.conflict(owner, id);
     return (await this.list(owner)).find((item) => item.id === id)!;
   }
 
   async remove(owner: string, id: string, version: number): Promise<void> {
-    const changed = await this.db.run(
-      "UPDATE agent_memories SET status='deleted',content='',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND status='active' AND version=$4",
-      [Date.now(), id, owner, version],
+    const changed = await this.db.transaction((tx) =>
+      tx.run(
+        "UPDATE agent_memories SET status='deleted',content='',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND status='active' AND version=$4",
+        [Date.now(), id, owner, version],
+      ),
     );
     if (!changed) await this.conflict(owner, id);
   }

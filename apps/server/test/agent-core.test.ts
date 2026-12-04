@@ -24,7 +24,11 @@ test("Agent startup needs model credentials and PostgreSQL only and rejects publ
   assert.throws(() => loadConfig({ LLM_API_KEY: "k" }), /DATABASE_URL/);
   assert.throws(() => loadConfig({ ...env, DATABASE_URL: "data/learning.sqlite" }), /DATABASE_URL/);
   for (const legacy of ["AGENT_DATABASE_PATH", "LEARNING_DATABASE_PATH"])
+  {
     assert.throws(() => loadConfig({ LLM_API_KEY: "k", [legacy]: "data/learning.sqlite" }), /不再使用 SQLite/);
+    // Next to DATABASE_URL too: a forgotten SQLite setting must not start on an empty database.
+    assert.throws(() => loadConfig({ ...env, [legacy]: "data/learning.sqlite" }), /删除这两项设置/);
+  }
 });
 
 test("the schema holds only agent and model tables, no account or learning tables", async (t) => {

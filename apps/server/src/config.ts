@@ -245,12 +245,11 @@ function modelProfiles(
 
 // 启动时校验，配置缺失直接退出，而不是等到第一次请求才报错
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  if (
-    !env.DATABASE_URL &&
-    (env.AGENT_DATABASE_PATH || env.LEARNING_DATABASE_PATH)
-  )
+  // Also with DATABASE_URL set: starting on an empty database next to a forgotten
+  // SQLite setting would silently drop history. Remove the settings once migrated.
+  if (env.AGENT_DATABASE_PATH || env.LEARNING_DATABASE_PATH)
     throw new Error(
-      "配置错误：DATABASE_URL: 已不再使用 SQLite（AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH）。请配置 PostgreSQL，并按 docs/deploy.md 迁移历史数据",
+      `配置错误：${env.DATABASE_URL ? "AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH" : "DATABASE_URL"}: 已不再使用 SQLite（AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH）。请配置 PostgreSQL，按 docs/deploy.md 迁移历史数据后删除这两项设置`,
     );
   const result = configSchema.safeParse(env);
   if (!result.success) {

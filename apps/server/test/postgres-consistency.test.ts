@@ -3,6 +3,7 @@ import { test, type TestContext } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { testRepository } from "./support/database";
+import { createModelSettings } from "../src/infra/llm/model-settings";
 
 const PATH = "/api/v1/tutoring";
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
@@ -16,19 +17,18 @@ async function fixture(t: TestContext, stream: (abortSignal?: AbortSignal) => Re
   return { db, conversations, app, chat };
 }
 
-test("NUL is refused in student input, and a model answer containing it is saved and replayed", async (t) => {
+test("NUL in student input or a model answer is stored as U+FFFD, and the conversation still replays", async (t) => {
   const f = await fixture(t, () => new ReadableStream({ start(c) {
     c.enqueue({ type: "text-start", id: "a" }); c.enqueue({ type: "text-delta", id: "a", delta: "a\u0000b" }); c.enqueue({ type: "text-end", id: "a" }); c.enqueue(finish); c.close();
   } }));
-  const refused = await f.chat({ messages: [{ role: "user", content: "x\u0000y" }] });
-  assert.equal(refused.status, 400);
-  const saved = await f.chat({ messages: [{ role: "user", content: "问题" }] });
+  const saved = await f.chat({ messages: [{ role: "user", content: "x\u0000y" }] });
   const id = saved.headers.get("X-Conversation-Id")!;
   assert.match(await saved.text(), /event: done/);
-  assert.equal((await f.conversations.detail("owner-a", id)).messages[1].content, "a�b");
-  // The journal still holds the JSON escape; a follow-up replays it.
-  const followUp = await f.chat({ conversationId: id, messages: [{ role: "user", content: "继续" }] });
-  assert.match(await followUp.text(), /event: done/);
+  assert.deepEqual((await f.conversations.detail("owner-a", id)).messages.map((m) => m.content), ["x�y", "a�b"]);
+  // A client resending the history it saw (with NUL) still matches; the journal's JSON
+  // escapes replay.
+  const resent = await f.chat({ conversationId: id, messages: [{ role: "user", content: "x\u0000y" }, { role: "assistant", content: "a\u0000b" }, { role: "user", content: "再问" }] });
+  assert.match(await resent.text(), /event: done/);
 });
 
 test("a failed stream keeps its full partial answer, and an earlier run's checkpoint never lands on a resumed run", async (t) => {
@@ -123,4 +123,63 @@ test("fail waits for the latest checkpoint, and a stopped run's late checkpoint 
   await executions.fail("owner-a", id, "GENERATION_FAILED");
   assert.deepEqual(await executions.detail("owner-a", id).then(({ status, answer }) => ({ status, answer })), { status: "failed", answer: "第一段第二段" });
   executions.release(id); turn.release();
+});
+
+test("clearing refuses while a first turn is still creating its conversation, and new turns wait for a clear", async (t) => {
+  const { db, conversations } = await testRepository(t);
+  // Hold the first turn inside its conversation INSERT.
+  let open!: () => void, entered!: () => void;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const run = db.run;
+  const held = t.mock.method(db, "run", async (...args: Parameters<typeof run>) => {
+    if (args[0].startsWith("INSERT INTO agent_conversations")) { entered(); await gate; }
+    return run(...args);
+  });
+  const first = conversations.begin("owner-a", { messages: [{ role: "user", content: "问题" }] });
+  await waiting;
+  await assert.rejects(conversations.clear("owner-a"), { code: "CONVERSATION_BUSY" });
+  open();
+  (await first).release();
+  held.mock.restore();
+  assert.equal(await conversations.clear("owner-a"), 1);
+  assert.deepEqual(await conversations.list("owner-a", true), []);
+});
+
+test("a stop that commits while the answer is being saved ends the stream as a cancellation, not a save failure", async (t) => {
+  const f = await fixture(t, () => new ReadableStream({ start(c) {
+    c.enqueue({ type: "text-start", id: "a" }); c.enqueue({ type: "text-delta", id: "a", delta: "答" }); c.enqueue({ type: "text-end", id: "a" }); c.enqueue(finish); c.close();
+  } }));
+  const errors: unknown[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => errors.push(args));
+  // The stop's UPDATE commits just before the history transaction starts.
+  const begin = f.conversations.beginOperation.bind(f.conversations);
+  t.mock.method(f.conversations, "beginOperation", async (...args: Parameters<typeof begin>) => {
+    const turn = await begin(...args);
+    const complete = turn.complete;
+    turn.complete = async (...rest) => {
+      await f.db.run("UPDATE agent_executions SET status='cancelled' WHERE conversation_id=$1", [turn.id]);
+      return complete(...rest);
+    };
+    return turn;
+  });
+  const response = await f.chat({ messages: [{ role: "user", content: "问题" }] });
+  const body = await response.text().catch(() => "");
+  assert.doesNotMatch(body, /CONVERSATION_SAVE_FAILED|event: done/);
+  assert.equal(errors.length, 0);
+  const id = response.headers.get("X-Conversation-Id")!;
+  assert.deepEqual((await f.conversations.detail("owner-a", id)).messages, []);
+  assert.equal((await f.db.one<{ status: string }>("SELECT status FROM agent_executions"))!.status, "cancelled");
+});
+
+test("concurrent settings saves each audit the settings they actually replaced", async (t) => {
+  const { db } = await testRepository(t);
+  const settings = await createModelSettings({ db, ids: ["a", "b"] });
+  const admin = { id: "u", name: "管理员" };
+  await Promise.all([
+    settings.save({ order: ["b", "a"], disabled: [], fallbackAfterSeconds: 30 }, admin),
+    settings.save({ order: ["a", "b"], disabled: ["b"], fallbackAfterSeconds: 40 }, admin),
+  ]);
+  const audit = (await settings.audit()).reverse();
+  assert.deepEqual(audit[1].before, audit[0].after);
 });

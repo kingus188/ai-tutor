@@ -202,6 +202,9 @@ export async function streamTutoringResponse(
     let answer = "";
     let saving = false;
     let committed = false;
+    // A stop committed while the answer was being saved: the save rolled back, and the
+    // stream ends as a cancellation even if the stop's abort has not reached us yet.
+    let stopped = false;
     try {
       for await (const piece of chunks) {
         if (operation.signal.aborted) break;
@@ -238,6 +241,11 @@ export async function streamTutoringResponse(
         else await write(done);
       }
     } catch (err) {
+      stopped =
+        saving &&
+        err instanceof AppError &&
+        err.code === "EXECUTION_STATE_CHANGED";
+      if (stopped) return;
       if (options.failed)
         await markFailed(
           operation.signal.aborted
@@ -274,7 +282,7 @@ export async function streamTutoringResponse(
         await bounded(format.error("EXECUTION_TIMEOUT", "回答生成超时"));
       release();
       requestSignal.removeEventListener("abort", abortRequest);
-      if (operation.signal.aborted && !committed) out.abort();
+      if ((operation.signal.aborted || stopped) && !committed) out.abort();
     }
   });
 }

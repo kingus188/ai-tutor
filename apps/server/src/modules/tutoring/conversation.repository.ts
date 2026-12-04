@@ -64,7 +64,10 @@ function summary(row: ConversationRow): ConversationSummary {
 
 // Owners come from trusted backends; this store has no account-system dependency.
 export class ConversationRepository {
-  private readonly active = new Set<string>();
+  /** conversation id → owner of the turn holding it */
+  private readonly active = new Map<string, string>();
+  /** owners whose conversations are being cleared */
+  private readonly clearing = new Set<string>();
   readonly executions: ExecutionRepository;
   readonly memories: MemoryRepository;
   readonly questions: QuestionRepository;
@@ -117,40 +120,37 @@ export class ConversationRepository {
   }
 
   async clear(owner: string): Promise<number> {
-    const ids = (
-      await this.db.query<{ id: string }>(
-        "SELECT id FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL",
-        [owner],
-      )
-    ).map((row) => row.id);
-    const busy = () =>
-      new AppError(
+    // Refused while any of the owner's turns holds a lock, including a first turn
+    // whose conversation row is still being inserted; new turns wait for the clear.
+    if (this.clearing.has(owner) || [...this.active.values()].includes(owner))
+      throw new AppError(
         409,
         "CONVERSATION_BUSY",
         "仍有回答正在生成，请先停止再清除",
       );
-    if (ids.some((id) => this.active.has(id))) throw busy();
-    // Hold the conversations' locks until the soft delete commits, so a turn that
-    // starts meanwhile is refused instead of answering a conversation being cleared.
-    for (const id of ids) this.active.add(id);
+    this.clearing.add(owner);
     try {
       return await this.db.transaction(async (tx) => {
         if (
           await tx.one(
-            "SELECT 1 FROM agent_executions WHERE conversation_id=ANY($1::text[]) AND status='running' LIMIT 1",
-            [ids],
+            "SELECT 1 FROM agent_executions e JOIN agent_conversations c ON c.id=e.conversation_id WHERE c.owner_id=$1 AND c.deleted_at IS NULL AND e.status='running' LIMIT 1",
+            [owner],
           )
         )
-          throw busy();
+          throw new AppError(
+            409,
+            "CONVERSATION_BUSY",
+            "仍有回答正在生成，请先停止再清除",
+          );
         const changed = await tx.run(
-          "UPDATE agent_conversations SET deleted_at=$1 WHERE id=ANY($2::text[]) AND owner_id=$3 AND deleted_at IS NULL",
-          [Date.now(), ids, owner],
+          "UPDATE agent_conversations SET deleted_at=$1 WHERE owner_id=$2 AND deleted_at IS NULL",
+          [Date.now(), owner],
         );
         await this.memories.invalidateDetached(owner, tx);
         return changed;
       });
     } finally {
-      for (const id of ids) this.active.delete(id);
+      this.clearing.delete(owner);
     }
   }
 
@@ -223,13 +223,13 @@ export class ConversationRepository {
       request.conversationId ?? originals?.conversationId ?? randomUUID();
     // Take the lock before any await, so neither a second turn nor a concurrent clear
     // can pass its check while this one is still reading the conversation.
-    if (this.active.has(id))
+    if (this.active.has(id) || this.clearing.has(owner))
       throw new AppError(
         409,
         "CONVERSATION_BUSY",
         "这段对话正在回答中，请稍后重试",
       );
-    this.active.add(id);
+    this.active.set(id, owner);
     let released = false;
     const release = () => {
       if (released) return;

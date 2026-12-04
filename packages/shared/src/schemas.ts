@@ -70,13 +70,15 @@ export const chatImageSchema = z
     const chars = end - start;
     return chars % 4 !== 1 && Math.floor((chars * 3) / 4) <= 10 * 1024 * 1024;
   }, "聊天图片超过单张限制或编码无效");
+// U+0000 cannot be stored (PostgreSQL text); history is stored and compared with U+FFFD.
+const withoutNul = (value: string) => value.replaceAll("\u0000", "\uFFFD");
 export const chatMessageSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("user"),
     content: z
       .string()
       .max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`)
-      .refine((value) => !value.includes("\u0000"), "消息包含无效字符"),
+      .transform(withoutNul),
     image: chatImageSchema.optional(),
   }),
   z.object({
@@ -84,7 +86,7 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
     content: z
       .string()
       .max(20_000, "老师回复太长了，请开启新对话")
-      .refine((value) => !value.includes("\u0000"), "消息包含无效字符"),
+      .transform(withoutNul),
     image: chatImageSchema.optional(),
   }),
 ]);
