@@ -71,6 +71,7 @@ export async function streamTutoringResponse(
     executionId?: string;
     conversationId?: string;
     progress?: (text: string) => void;
+    onReasoning?: (delta: string) => void;
     onRetry?: () => void;
     failed?: (code: string) => void;
     execution?: AbortController;
@@ -170,7 +171,7 @@ export async function streamTutoringResponse(
         if (piece.type === "text") {
           answer += piece.text;
           options.progress?.(answer);
-        }
+        } else options.onReasoning?.(piece.text);
         await write(format.piece(piece));
       }
       if (operation.signal.aborted) return;
