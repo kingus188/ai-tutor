@@ -5,7 +5,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { MemoryObjectStore } from "../src/infra/storage/object-store";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
-import { blobKey, SharedOriginals } from "../src/modules/tutoring/shared-originals";
+import { blobKey, restoreImages, SharedOriginals } from "../src/modules/tutoring/shared-originals";
 import { encodeJournal } from "../src/modules/tutoring/durable-storage";
 import { testRepository } from "./support/database";
 
@@ -160,9 +160,6 @@ test("a non-canonical new upload is refused, while earlier non-canonical history
   assert.equal(f.store.objects.size, 0);
   // History written inline before the rule (no object store then) still continues.
   const legacy = `data:image/png;base64,${DATA.slice(0, -3)}h==`;
-  const plain = await testRepository(t);
-  const turn = await plain.conversations.begin("owner-a", { messages: [{ role: "user", content: "旧图", image: legacy }] }).catch(() => undefined);
-  assert.equal(turn, undefined);
   await f.db.run("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision) VALUES('11111111-1111-4111-8111-111111111111','owner-a','t',1,2,1)");
   await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES('11111111-1111-4111-8111-111111111111',0,'user','旧图',$1),('11111111-1111-4111-8111-111111111111',1,'assistant','答',NULL)", [legacy]);
   const next = await f.chat({ conversationId: "11111111-1111-4111-8111-111111111111", messages: [{ role: "user", content: "继续" }] });
@@ -176,4 +173,21 @@ test("an aborted operation stops object store requests and their retries", async
   controller.abort();
   await assert.rejects(originals.keep(IMAGE), { name: "AbortError" });
   assert.equal(store.objects.size, 0);
+});
+
+test("history images are read concurrently, and a tool image with an uppercase media type is stored", async () => {
+  const store = new MemoryObjectStore();
+  let inFlight = 0, peak = 0;
+  const get = store.get.bind(store);
+  store.get = async (...args) => { inFlight++; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 5)); inFlight--; return get(...args); };
+  const signal = new AbortController().signal;
+  const writer = new SharedOriginals("c", undefined, undefined, false, signal, { store, owner: "owner-a" });
+  const images = Array.from({ length: 6 }, (_, i) => `data:image/PNG;base64,${Buffer.from(`image-${i}`).toString("base64")}`);
+  for (const image of images) await writer.keep(image);
+  const refs = images.map((image) => writer.stored(image));
+  assert.ok(refs.every((ref) => /^blob:image\/png:/.test(ref)));
+  const reader = new SharedOriginals("c", undefined, undefined, false, signal, { store, owner: "owner-a" });
+  const restored = await restoreImages(refs.map((image) => ({ image })), reader);
+  assert.equal(restored.length, 6);
+  assert.ok(peak > 1 && peak <= 4, String(peak));
 });

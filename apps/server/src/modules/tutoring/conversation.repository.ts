@@ -315,9 +315,10 @@ export class ConversationRepository {
       )
         throw new AppError(400, "INVALID_REQUEST", "请只发送本轮用户消息");
     }
-    // New uploads must be canonical base64: they are stored as bytes and must come back
-    // as the same text. Earlier history is not re-checked.
+    // New uploads stored as bytes must be canonical base64, to come back as the same
+    // text. Earlier history is not re-checked; BFF-held originals keep their text.
     if (
+      originals?.storesBytes() &&
       incoming.some(
         (message) =>
           message.image?.startsWith("data:") &&

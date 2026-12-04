@@ -1,4 +1,4 @@
-import { MemoryObjectStore, type ObjectStore } from "../../src/infra/storage/object-store";
+import type { ObjectStore } from "../../src/infra/storage/object-store";
 import { PGlite } from "@electric-sql/pglite";
 import type { TestContext } from "node:test";
 import { pgliteDatabase, type Database } from "../../src/infra/db/database";
@@ -60,10 +60,10 @@ export async function testRepository(
   options: { images?: ObjectStore } = {},
 ) {
   const db = await testDatabase(t);
-  const images =
-    options.images ??
-    (process.env.TEST_DEFAULT_IMAGE_STORE ? new MemoryObjectStore() : undefined);
-  const conversations = await new ConversationRepository(db, images).init();
+  const conversations = await new ConversationRepository(
+    db,
+    options.images,
+  ).init();
   db.onClose(() => conversations.executions.shutdown());
   return { db, conversations };
 }

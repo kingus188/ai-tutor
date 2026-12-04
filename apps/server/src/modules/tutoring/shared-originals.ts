@@ -15,7 +15,7 @@ const prefix = "original:";
 const blobPrefix = "blob:";
 const BLOB = /^blob:(image\/[a-z0-9.+-]{1,40}):([a-f0-9]{64})$/;
 const DATA_URL =
-  /^data:(image\/[a-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
+  /^data:(image\/[A-Za-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
 const unavailable = () =>
   new AppError(
     503,
@@ -167,6 +167,8 @@ export class SharedOriginals {
     if (!this.vault || this.ids.has(imageKey(image))) return;
     const match = DATA_URL.exec(image);
     if (!match) throw new AppError(400, "INVALID_IMAGE", "图片格式无效");
+    // Media types are case-insensitive; references use the lowercase form.
+    match[1] = match[1].toLowerCase();
     // New uploads are canonical (checked with the request); earlier history may not
     // be, and is stored as its bytes.
     const bytes = Buffer.from(match[2], "base64");
@@ -186,6 +188,11 @@ export class SharedOriginals {
     }
     this.images.set(ref, `data:${match[1]};base64,${bytes.toString("base64")}`);
     this.ids.set(imageKey(image), ref);
+  }
+
+  /** Whether new uploads are stored by AI Tutor as bytes (not held by the BFF). */
+  storesBytes() {
+    return !!this.vault && !this.attach;
   }
 
   /** Whether an image already has a reference in this operation. */
@@ -274,6 +281,22 @@ export async function restoreImages<T extends { image?: string }>(
   items: T[],
   originals?: SharedOriginals,
 ): Promise<T[]> {
+  // AI Tutor's own objects are fetched a few at a time up front; shared originals
+  // keep their sequential, budgeted reads below.
+  const blobs = [
+    ...new Set(
+      items
+        .map((item) => item.image)
+        .filter((image): image is string => !!image?.startsWith(blobPrefix)),
+    ),
+  ];
+  if (blobs.length) {
+    if (!originals) throw unavailable();
+    for (let start = 0; start < blobs.length; start += 4)
+      await Promise.all(
+        blobs.slice(start, start + 4).map((ref) => originals.read(ref)),
+      );
+  }
   const result: T[] = [];
   for (const item of items) {
     const ref = item.image && imageRefOf(item.image);
