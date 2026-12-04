@@ -20,11 +20,14 @@
     "@imagemagick/magick-wasm": "0.0.46",
     "ai": "^7.0.107",
     "hono": "^4.13.23",
+    "pg": "^8.23.1",
     "undici": "7.30.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^26.6.2",
+    "@types/pg": "^8.23.1",
     "tsup": "^8.5.1",
     "tsx": "^4.23.13",
     "typescript": "^7.0.2"

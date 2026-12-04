@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { readFile } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { normalizeContext, type AssistantMessage, type AssistantMessageEvent, type Context, type Models } from "@earendil-works/pi-ai";
@@ -12,6 +11,7 @@ import { AppError } from "../src/http/errors";
 import { callLabel, createCallLog } from "../src/infra/llm/call-log";
 import { createModels } from "../src/infra/llm/models";
 import { createTutoringModels, MODEL_REF } from "../src/infra/llm/pi-model";
+import { testDatabase } from "./support/database";
 
 const USAGE = {
   inputTokens: { total: 8, noCache: 5, cacheRead: 2, cacheWrite: 1 },
@@ -152,22 +152,24 @@ test("stream and streamSimple both call the supplied model and forward sampling 
   }
 });
 
-test("keeps existing router, per-request model selection, call logging, quotas and hot settings", async () => {
-  const db = new DatabaseSync(":memory:");
-  try {
+test("keeps existing router, per-request model selection, call logging, quotas and hot settings", async (t) => {
+  const db = await testDatabase(t);
+  const log = createCallLog({ db });
+  {
     const profiles: ModelProfile[] = ["a", "b"].map((id) => ({ id, label: id, model: `${id}-upstream`, apiKey: "fixture", apiKeyEnv: "FIXTURE", baseURL: "https://fixture.test/v1", dailyCalls: 3, requestOverrides: { reasoning_effort: "low" } }));
     const providers = new Map(profiles.map((entry) => [entry.id, mockModel(answer(entry.id))]));
-    const routed = createModels({ profiles, db, log: createCallLog({ db }), dailyCalls: 4, maxOutputTokens: 73, provider: (entry) => {
+    const routed = await createModels({ profiles, db, log, dailyCalls: 4, maxOutputTokens: 73, provider: (entry) => {
       assert.deepEqual(entry.requestOverrides, { reasoning_effort: "low" });
       return providers.get(entry.id)!;
     } });
     const models = createTutoringModels(routed.model);
     assert.deepEqual((await collect(createTutoringModels(routed.model, "b"))).message.content, [{ type: "text", text: "b" }]);
     assert.equal(providers.get("a")!.doStreamCalls.length, 0);
-    routed.admin.settings.save({ order: ["b", "a"], disabled: [], fallbackAfterSeconds: 60 }, { id: "admin", name: "admin" });
+    await routed.admin.settings.save({ order: ["b", "a"], disabled: [], fallbackAfterSeconds: 60 }, { id: "admin", name: "admin" });
     assert.deepEqual((await collect(models)).message.content, [{ type: "text", text: "b" }]);
     assert.equal(providers.get("b")!.doStreamCalls[0].maxOutputTokens, 73);
-    assert.deepEqual(db.prepare("SELECT operation, model_id, status FROM llm_calls ORDER BY id").all().map((row) => ({ ...row })), [
+    await log.flush();
+    assert.deepEqual(await db.query("SELECT operation, model_id, status FROM llm_calls ORDER BY id"), [
       { operation: "chat", model_id: "b", status: "ok" }, { operation: "chat", model_id: "b", status: "ok" },
     ]);
     await collect(createTutoringModels(routed.model, "b"));
@@ -176,7 +178,7 @@ test("keeps existing router, per-request model selection, call logging, quotas a
     assert.equal("code" in exhausted.message && exhausted.message.code, "LLM_DAILY_LIMIT");
     await collect(createTutoringModels(routed.model, "a"));
     assert.equal((await collect(models)).message.stopReason, "error");
-  } finally { db.close(); }
+  }
 });
 
 test("preserves AppError code, status and public message on setup and midstream errors", async () => {

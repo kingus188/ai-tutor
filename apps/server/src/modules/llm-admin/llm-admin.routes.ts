@@ -45,36 +45,43 @@ export function llmAdminRoutes(options: {
   dailyCallLimit: number;
   models?: LlmAdminModels;
 }): Hono {
-  const router = new Hono().get("/usage", (c) => {
+  const router = new Hono().get("/usage", async (c) => {
     const parsed = z
       .object({ hours: z.coerce.number().int().min(1).max(720).default(24) })
       .safeParse(c.req.query());
     if (!parsed.success)
       throw new AppError(400, "INVALID_REQUEST", "统计时间范围不正确");
-    return c.json(options.log.stats(parsed.data.hours, options.dailyCallLimit));
+    return c.json(
+      await options.log.stats(parsed.data.hours, options.dailyCallLimit),
+    );
   });
   const models = options.models;
   if (!models) return router;
 
-  const view = (): LlmModelsView => ({
-    profiles: models.profiles.map((profile) => ({
-      id: profile.id,
-      label: profile.label,
-      model: profile.model,
-      baseURL: profile.baseURL,
-      apiKeyEnv: profile.apiKeyEnv,
-      dailyCalls: profile.dailyCalls ?? null,
-      usedToday: models.usage.usedToday(profile.id),
-    })),
+  const view = async (): Promise<LlmModelsView> => ({
+    profiles: await Promise.all(
+      models.profiles.map(async (profile) => ({
+        id: profile.id,
+        label: profile.label,
+        model: profile.model,
+        baseURL: profile.baseURL,
+        apiKeyEnv: profile.apiKeyEnv,
+        dailyCalls: profile.dailyCalls ?? null,
+        usedToday: await models.usage.usedToday(profile.id),
+      })),
+    ),
     settings: models.settings.get(),
-    audit: models.settings.audit(),
+    audit: await models.settings.audit(),
     maxFallbackAfterSeconds: MAX_FALLBACK_AFTER_SECONDS,
   });
 
-  router.get("/models", (c) => c.json(view()));
+  router.get("/models", async (c) => c.json(await view()));
   router.put("/models/settings", async (c) => {
-    models.settings.save(await parseJsonBody(c, saveSettings), models.actor);
-    return c.json(view());
+    await models.settings.save(
+      await parseJsonBody(c, saveSettings),
+      models.actor,
+    );
+    return c.json(await view());
   });
   // 只测这一个模型，不走兜底；会占用每日额度并写入调用记录（用途为后台测试）
   router.post("/models/:id/test", async (c) => {

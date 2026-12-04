@@ -28,7 +28,7 @@ for (const shared of [false, true]) test(`a new process restores ${shared ? 'sha
   async function worker(phase: string, id?: string, crash = false): Promise<Result> {
     const child = fork(new URL("./fixtures/durable-worker.ts", import.meta.url), [phase], {
       execArgv: ["--import", "tsx"], silent: true,
-      env: { ...process.env, DURABLE_TEST_DB: join(directory, "agent.sqlite"), DURABLE_TEST_CONVERSATION: id, DURABLE_SHARED: shared ? '1' : '0' },
+      env: { ...process.env, DURABLE_TEST_DB: join(directory, "pgdata"), DURABLE_TEST_CONVERSATION: id, DURABLE_SHARED: shared ? '1' : '0' },
     });
     children.add(child);
     let output = "";

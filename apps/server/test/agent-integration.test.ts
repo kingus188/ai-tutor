@@ -3,8 +3,7 @@ import { test, type TestContext } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { createApp } from "../src/app";
-import { openAgentDatabase } from "../src/infra/db/agent.database";
-import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
+import { rejectInserts, testRepository } from "./support/database";
 
 const base = "/api/v1/tutoring";
 const usage = {
@@ -16,10 +15,8 @@ const usage = {
   },
   outputTokens: { total: 1, text: 1, reasoning: undefined },
 };
-function fixture(t: TestContext) {
-  const db = openAgentDatabase(":memory:");
-  t.after(() => db.close());
-  const conversations = new ConversationRepository(db);
+async function fixture(t: TestContext) {
+  const { db, conversations } = await testRepository(t);
   let hold = false;
   const model = new MockLanguageModelV4({
     doStream: async ({ abortSignal }) => ({
@@ -85,7 +82,7 @@ function fixture(t: TestContext) {
 }
 
 test("SSE commits the owned turn before done and places trusted background in the model prompt", async (t) => {
-  const f = fixture(t),
+  const f = await fixture(t),
     response = await f.chat();
   const conversation = response.headers.get("X-Conversation-Id")!,
     execution = response.headers.get("X-Execution-Id")!;
@@ -94,11 +91,11 @@ test("SSE commits the owned turn before done and places trusted background in th
   assert.match(output, /event: text\ndata: .*解答😀/);
   assert.match(output, /event: done\ndata: /);
   assert.equal(
-    f.conversations.detail("ruoyu:student:a", conversation).messages.length,
+    (await f.conversations.detail("ruoyu:student:a", conversation)).messages.length,
     2,
   );
   assert.equal(
-    f.conversations.executions.detail("ruoyu:student:a", execution).status,
+    (await f.conversations.executions.detail("ruoyu:student:a", execution)).status,
     "completed",
   );
   const prompt = JSON.stringify(f.model.doStreamCalls[0].prompt);
@@ -113,9 +110,11 @@ test("SSE commits the owned turn before done and places trusted background in th
 
 test("SSE never emits done on a history failure and recovery reuses the durable receipt", async (t) => {
   t.mock.method(console, "error", () => {});
-  const f = fixture(t);
-  f.db.exec(
-    "CREATE TRIGGER reject_answer BEFORE INSERT ON agent_messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT, 'synthetic'); END;",
+  const f = await fixture(t);
+  const allowAnswers = await rejectInserts(
+    f.db,
+    "agent_messages",
+    "NEW.role='assistant'",
   );
   const response = await f.chat(),
     id = response.headers.get("X-Execution-Id")!;
@@ -123,10 +122,10 @@ test("SSE never emits done on a history failure and recovery reuses the durable 
   assert.match(output, /event: error/);
   assert.doesNotMatch(output, /event: done/);
   assert.equal(
-    f.conversations.executions.detail("ruoyu:student:a", id).status,
+    (await f.conversations.executions.detail("ruoyu:student:a", id)).status,
     "failed",
   );
-  f.db.exec("DROP TRIGGER reject_answer");
+  await allowAnswers();
   const calls = f.model.doStreamCalls.length;
   const retry = await f.request(`/executions/${id}/resume`, "POST", {});
   assert.match(await retry.text(), /event: done/);
@@ -135,7 +134,7 @@ test("SSE never emits done on a history failure and recovery reuses the durable 
 
 test("execution ownership, explicit stop and resume preserve completed history boundaries", async (t) => {
   t.mock.method(console, "error", () => {});
-  const f = fixture(t);
+  const f = await fixture(t);
   f.hold(true);
   const response = await f.chat(),
     id = response.headers.get("X-Execution-Id")!;
@@ -162,42 +161,42 @@ test("execution ownership, explicit stop and resume preserve completed history b
   await reader.cancel().catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(
-    f.conversations.detail("ruoyu:student:a", conversationId).messages,
+    (await f.conversations.detail("ruoyu:student:a", conversationId)).messages,
     [],
   );
-  assert.equal(f.conversations.list("ruoyu:student:a").length, 0);
-  assert.equal(f.conversations.list("ruoyu:student:a", true).length, 1);
+  assert.equal((await f.conversations.list("ruoyu:student:a")).length, 0);
+  assert.equal((await f.conversations.list("ruoyu:student:a", true)).length, 1);
   f.hold(false);
   const resumed = await f.request(`/executions/${id}/resume`, "POST", {});
   assert.match(await resumed.text(), /event: done/);
   assert.equal(
-    f.conversations.detail("ruoyu:student:a", conversationId).messages.length,
+    (await f.conversations.detail("ruoyu:student:a", conversationId)).messages.length,
     2,
   );
 });
 
 test("a stopped execution cannot be resumed against a newer conversation revision", async (t) => {
-  const f = fixture(t),
+  const f = await fixture(t),
     response = await f.chat();
   const conversationId = response.headers.get("X-Conversation-Id")!;
   await response.text();
-  const turn = f.conversations.begin("ruoyu:student:a", {
+  const turn = await f.conversations.begin("ruoyu:student:a", {
     conversationId,
     messages: [{ role: "user", content: "old" }],
   });
-  const id = f.conversations.executions.start(
+  const id = await f.conversations.executions.start(
     "ruoyu:student:a",
     conversationId,
     { messages: [{ role: "user", content: "old" }] },
     turn.revision,
   );
-  f.conversations.executions.fail(
+  await f.conversations.executions.fail(
     "ruoyu:student:a",
     id,
     "EXECUTION_INTERRUPTED",
   );
   turn.release();
-  const newer = f.conversations.begin("ruoyu:student:a", {
+  const newer = await f.conversations.begin("ruoyu:student:a", {
     conversationId,
     messages: [{ role: "user", content: "new" }],
   });
@@ -212,7 +211,7 @@ test("a stopped execution cannot be resumed against a newer conversation revisio
 });
 
 test("completed execution metadata does not duplicate a valid large image or answer in history", async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const image = "data:image/png;base64," + Buffer.concat([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==","base64"), Buffer.alloc(3_750_000)]).toString("base64");
   const response = await f.request("/chat", "POST", {
     messages: [{ role: "user", content: "photo", image }],
@@ -230,7 +229,7 @@ test("completed execution metadata does not duplicate a valid large image or ans
 
 test("resume participates in the existing model rate limit before another provider call", async (t) => {
   t.mock.method(console, "error", () => {});
-  const f = fixture(t);
+  const f = await fixture(t);
   let calls = 0;
   const model = new MockLanguageModelV4({
     doStream: async () => {
@@ -264,66 +263,66 @@ test("resume participates in the existing model rate limit before another provid
   assert.equal(calls, before);
 });
 
-test("stopping an older execution cannot replace the latest turn and resuming an older one advances its order", (t) => {
-  const f = fixture(t),
+test("stopping an older execution cannot replace the latest turn and resuming an older one advances its order", async (t) => {
+  const f = await fixture(t),
     owner = "ruoyu:student:a";
-  const first = f.conversations.begin(owner, {
+  const first = await f.conversations.begin(owner, {
     messages: [{ role: "user", content: "old" }],
   });
-  const old = f.conversations.executions.start(
+  const old = await f.conversations.executions.start(
     owner,
     first.id,
     { messages: [{ role: "user", content: "old" }] },
     first.revision,
   );
-  f.conversations.executions.fail(owner, old, "EXECUTION_INTERRUPTED");
+  await f.conversations.executions.fail(owner, old, "EXECUTION_INTERRUPTED");
   first.release();
-  const next = f.conversations.begin(owner, {
+  const next = await f.conversations.begin(owner, {
     conversationId: first.id,
     messages: [{ role: "user", content: "next" }],
   });
-  const newer = f.conversations.executions.start(
+  const newer = await f.conversations.executions.start(
     owner,
     first.id,
     { messages: [{ role: "user", content: "next" }] },
     next.revision,
   );
-  f.conversations.executions.fail(owner, newer, "GENERATION_FAILED");
+  await f.conversations.executions.fail(owner, newer, "GENERATION_FAILED");
   next.release();
-  f.conversations.executions.start(
+  await f.conversations.executions.start(
     owner,
     first.id,
     { messages: [{ role: "user", content: "old" }] },
     0,
     old,
   );
-  assert.equal(f.conversations.executions.latest(owner, first.id)!.id, old);
-  f.conversations.executions.fail(owner, old, "EXECUTION_INTERRUPTED");
-  const final = f.conversations.begin(owner, {
+  assert.equal((await f.conversations.executions.latest(owner, first.id))!.id, old);
+  await f.conversations.executions.fail(owner, old, "EXECUTION_INTERRUPTED");
+  const final = await f.conversations.begin(owner, {
     conversationId: first.id,
     messages: [{ role: "user", content: "final" }],
   });
-  const completed = f.conversations.executions.start(
+  const completed = await f.conversations.executions.start(
     owner,
     first.id,
     { messages: [{ role: "user", content: "final" }] },
     final.revision,
   );
-  final.complete("final answer", () =>
-    f.conversations.executions.complete(owner, completed, "final answer"),
+  await final.complete("final answer", (tx) =>
+    f.conversations.executions.complete(tx, owner, completed, "final answer"),
   );
   final.release();
-  f.conversations.executions.cancel(owner, old);
+  await f.conversations.executions.cancel(owner, old);
   assert.equal(
-    f.conversations.executions.latest(owner, first.id)!.id,
+    (await f.conversations.executions.latest(owner, first.id))!.id,
     completed,
   );
 });
 
-test("a near-limit image history remains readable after adding the final answer", (t) => {
-  const f = fixture(t),
+test("a near-limit image history remains readable after adding the final answer", async (t) => {
+  const f = await fixture(t),
     owner = "ruoyu:student:a";
-  const initial = f.conversations.begin(owner, {
+  const initial = await f.conversations.begin(owner, {
     messages: [
       {
         role: "user",
@@ -334,7 +333,7 @@ test("a near-limit image history remains readable after adding the final answer"
   });
   initial.complete("first");
   initial.release();
-  const previous = f.conversations.detail(owner, initial.id).messages;
+  const previous = (await f.conversations.detail(owner, initial.id)).messages;
   const user = {
     role: "user" as const,
     content: "two",
@@ -345,20 +344,20 @@ test("a near-limit image history remains readable after adding the final answer"
     4 * Math.floor((REQUEST_MAX_BYTES - 20 - Buffer.byteLength(JSON.stringify(request))) / 4),
   );
   assert.ok(Math.abs(REQUEST_MAX_BYTES - 20 - Buffer.byteLength(JSON.stringify(request))) < 4);
-  const next = f.conversations.begin(owner, request);
-  const id = f.conversations.executions.start(
+  const next = await f.conversations.begin(owner, request);
+  const id = await f.conversations.executions.start(
     owner,
     initial.id,
     request,
     next.revision,
   );
-  next.complete("x".repeat(100), () =>
-    f.conversations.executions.complete(owner, id, "x".repeat(100)),
+  await next.complete("x".repeat(100), (tx) =>
+    f.conversations.executions.complete(tx, owner, id, "x".repeat(100)),
   );
   next.release();
   const detail = {
-    ...f.conversations.detail(owner, initial.id),
-    execution: f.conversations.executions.latest(owner, initial.id),
+    ...(await f.conversations.detail(owner, initial.id)),
+    execution: await f.conversations.executions.latest(owner, initial.id),
   };
   const bytes = Buffer.byteLength(JSON.stringify(detail));
   assert.ok(bytes > REQUEST_MAX_BYTES);
@@ -366,19 +365,21 @@ test("a near-limit image history remains readable after adding the final answer"
   assert.equal(detail.messages[2].image, user.image);
 });
 
-test("oversized partial and complete answers fail before replacing the last valid checkpoint", (t) => {
-  const f = fixture(t),
+test("oversized partial and complete answers fail before replacing the last valid checkpoint", async (t) => {
+  const f = await fixture(t),
     owner = "ruoyu:student:a";
-  const turn = f.conversations.begin(owner, {
+  const turn = await f.conversations.begin(owner, {
     messages: [{ role: "user", content: "x" }],
   });
-  const id = f.conversations.executions.start(
+  const id = await f.conversations.executions.start(
     owner,
     turn.id,
     { messages: [{ role: "user", content: "x" }] },
     turn.revision,
   );
+  await f.conversations.executions.register(owner, id, () => {});
   f.conversations.executions.progress(owner, id, "valid partial");
+  await f.conversations.executions.settled(id);
   assert.throws(
     () =>
       f.conversations.executions.progress(
@@ -389,10 +390,11 @@ test("oversized partial and complete answers fail before replacing the last vali
     /保存上限/,
   );
   assert.equal(
-    f.conversations.executions.detail(owner, id).answer,
+    (await f.conversations.executions.detail(owner, id)).answer,
     "valid partial",
   );
-  assert.throws(() => turn.complete("x".repeat(REQUEST_MAX_BYTES)), /保存上限/);
-  assert.deepEqual(f.conversations.detail(owner, turn.id).messages, []);
+  await assert.rejects(async () => await turn.complete("x".repeat(REQUEST_MAX_BYTES)), /保存上限/);
+  assert.deepEqual((await f.conversations.detail(owner, turn.id)).messages, []);
+  f.conversations.executions.release(id);
   turn.release();
 });

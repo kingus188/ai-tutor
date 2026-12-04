@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database, Queryable } from "../../infra/db/database";
 import { AppError } from "../../http/errors";
 import type { MemoryEdit, MemoryPlan, TutorMemory } from "./memory.schema";
 
@@ -14,54 +14,32 @@ export interface MemorySnapshot {
   manualRevision: number;
 }
 export class MemoryRepository {
-  constructor(private readonly db: DatabaseSync) {
-    db.exec(`CREATE TABLE IF NOT EXISTS agent_memories (
-      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, content TEXT NOT NULL, kind TEXT NOT NULL,
-      provenance TEXT NOT NULL DEFAULT 'conversation', status TEXT NOT NULL DEFAULT 'active',
-      source_conversation_id TEXT REFERENCES agent_conversations(id) ON DELETE CASCADE,
-      source_position INTEGER, source_quote TEXT, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS agent_memories_owner ON agent_memories(owner_id,status,updated_at);
-    CREATE TABLE IF NOT EXISTS agent_memory_sources (
-      owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
-      position INTEGER NOT NULL, processed_at INTEGER NOT NULL,
-      PRIMARY KEY(owner_id,conversation_id,position)
-    );
-    CREATE TABLE IF NOT EXISTS agent_memory_revisions (owner_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
-    CREATE TRIGGER IF NOT EXISTS agent_memory_manual_change AFTER UPDATE ON agent_memories
-    WHEN NEW.provenance='user-correction' OR NEW.status='deleted'
-    BEGIN
-      INSERT INTO agent_memory_revisions(owner_id,revision) VALUES(NEW.owner_id,1)
-      ON CONFLICT(owner_id) DO UPDATE SET revision=revision+1;
-    END;`);
-  }
+  constructor(private readonly db: Database) {}
 
-  source(
+  async source(
     owner: string,
     conversationId: string,
     position?: number,
-  ): MemorySource {
-    const conversation = this.db
-      .prepare(
-        "SELECT 1 FROM agent_conversations WHERE id=? AND owner_id=? AND deleted_at IS NULL",
-      )
-      .get(conversationId, owner);
+    q: Queryable = this.db,
+  ): Promise<MemorySource> {
+    const conversation = await q.one(
+      "SELECT 1 FROM agent_conversations WHERE id=$1 AND owner_id=$2 AND deleted_at IS NULL",
+      [conversationId, owner],
+    );
     if (!conversation)
       throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
     const start =
       position ??
       Number(
-        this.db
-          .prepare(
-            "SELECT COALESCE(MAX(position),-1)-1 AS n FROM agent_messages WHERE conversation_id=?",
-          )
-          .get(conversationId)!.n,
+        (await q.one<{ n: number }>(
+          "SELECT COALESCE(MAX(position),-1)-1 AS n FROM agent_messages WHERE conversation_id=$1",
+          [conversationId],
+        ))!.n,
       );
-    const messages = this.db
-      .prepare(
-        "SELECT role,content FROM agent_messages WHERE conversation_id=? AND position IN (?,?) ORDER BY position",
-      )
-      .all(conversationId, start, start + 1);
+    const messages = await q.query<{ role: string; content: string }>(
+      "SELECT role,content FROM agent_messages WHERE conversation_id=$1 AND position IN ($2,$3) ORDER BY position",
+      [conversationId, start, start + 1],
+    );
     if (
       messages.length !== 2 ||
       messages[0].role !== "user" ||
@@ -75,77 +53,91 @@ export class MemoryRepository {
     return {
       conversationId,
       position: start,
-      userText: String(messages[0].content),
-      answer: String(messages[1].content),
+      userText: messages[0].content,
+      answer: messages[1].content,
     };
   }
 
-  processed(owner: string, source: MemorySource): boolean {
-    return !!this.db
-      .prepare(
-        "SELECT 1 FROM agent_memory_sources WHERE owner_id=? AND conversation_id=? AND position=?",
-      )
-      .get(owner, source.conversationId, source.position);
+  async processed(
+    owner: string,
+    source: MemorySource,
+    q: Queryable = this.db,
+  ): Promise<boolean> {
+    return !!(await q.one(
+      "SELECT 1 FROM agent_memory_sources WHERE owner_id=$1 AND conversation_id=$2 AND position=$3",
+      [owner, source.conversationId, source.position],
+    ));
   }
 
   // Conversation memories outlive their source only while the quoted user message still exists.
-  invalidateDetached(owner: string): void {
-    this.db
-      .prepare(
-        `UPDATE agent_memories SET status='invalid',version=version+1,updated_at=?
-      WHERE owner_id=? AND status='active' AND provenance='conversation' AND NOT EXISTS (
+  async invalidateDetached(owner: string, q?: Queryable): Promise<void> {
+    // Without a caller's transaction, still through the queue: never concurrent with
+    // another memory write.
+    if (!q)
+      return this.db.transaction((tx) => this.invalidateDetached(owner, tx));
+    await q.run(
+      `UPDATE agent_memories SET status='invalid',version=version+1,updated_at=$1
+      WHERE owner_id=$2 AND status='active' AND provenance='conversation' AND NOT EXISTS (
         SELECT 1 FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id
-        WHERE c.owner_id=agent_memories.owner_id AND c.deleted_at IS NULL AND m.conversation_id=source_conversation_id
-        AND m.position=source_position AND m.role='user' AND instr(m.content,source_quote)>0
+        WHERE c.owner_id=agent_memories.owner_id AND c.deleted_at IS NULL AND m.conversation_id=agent_memories.source_conversation_id
+        AND m.position=agent_memories.source_position AND m.role='user' AND strpos(m.content,agent_memories.source_quote)>0
       )`,
-      )
-      .run(Date.now(), owner);
-  }
-
-  list(owner: string): TutorMemory[] {
-    this.invalidateDetached(owner);
-    return this.db
-      .prepare(
-        "SELECT * FROM agent_memories WHERE owner_id=? AND status='active' ORDER BY updated_at DESC,rowid DESC LIMIT 50",
-      )
-      .all(owner)
-      .map((row) => ({
-        id: String(row.id),
-        content: String(row.content),
-        kind: row.kind as TutorMemory["kind"],
-        provenance: row.provenance as TutorMemory["provenance"],
-        sourceConversationId:
-          row.source_conversation_id === null
-            ? null
-            : String(row.source_conversation_id),
-        sourcePosition:
-          row.source_position === null ? null : Number(row.source_position),
-        sourceQuote:
-          row.source_quote === null ? null : String(row.source_quote),
-        version: Number(row.version),
-        updatedAt: new Date(Number(row.updated_at)).toISOString(),
-      }));
-  }
-
-  snapshot(owner: string): MemorySnapshot {
-    return {
-      items: this.list(owner),
-      manualRevision: this.manualRevision(owner),
-    };
-  }
-
-  private manualRevision(owner: string): number {
-    return Number(
-      this.db
-        .prepare("SELECT revision FROM agent_memory_revisions WHERE owner_id=?")
-        .get(owner)?.revision ?? 0,
+      [Date.now(), owner],
     );
   }
 
-  assertCurrent(owner: string, snapshot: MemorySnapshot): void {
-    const active = this.list(owner);
+  async list(owner: string, tx?: Queryable): Promise<TutorMemory[]> {
+    await this.invalidateDetached(owner, tx);
+    const q = tx ?? this.db;
+    return (
+      await q.query<Record<string, unknown>>(
+        "SELECT * FROM agent_memories WHERE owner_id=$1 AND status='active' ORDER BY updated_at DESC,seq DESC LIMIT 50",
+        [owner],
+      )
+    ).map((row) => ({
+      id: String(row.id),
+      content: String(row.content),
+      kind: row.kind as TutorMemory["kind"],
+      provenance: row.provenance as TutorMemory["provenance"],
+      sourceConversationId:
+        row.source_conversation_id === null
+          ? null
+          : String(row.source_conversation_id),
+      sourcePosition:
+        row.source_position === null ? null : Number(row.source_position),
+      sourceQuote: row.source_quote === null ? null : String(row.source_quote),
+      version: Number(row.version),
+      updatedAt: new Date(Number(row.updated_at)).toISOString(),
+    }));
+  }
+
+  async snapshot(owner: string): Promise<MemorySnapshot> {
+    return this.db.transaction(async (tx) => ({
+      items: await this.list(owner, tx),
+      manualRevision: await this.manualRevision(owner, tx),
+    }));
+  }
+
+  private async manualRevision(owner: string, q: Queryable): Promise<number> {
+    return Number(
+      (
+        await q.one<{ revision: number }>(
+          "SELECT revision FROM agent_memory_revisions WHERE owner_id=$1",
+          [owner],
+        )
+      )?.revision ?? 0,
+    );
+  }
+
+  async assertCurrent(
+    owner: string,
+    snapshot: MemorySnapshot,
+    tx?: Queryable,
+  ): Promise<void> {
+    const active = await this.list(owner, tx);
     if (
-      this.manualRevision(owner) !== snapshot.manualRevision ||
+      (await this.manualRevision(owner, tx ?? this.db)) !==
+        snapshot.manualRevision ||
       active.length !== snapshot.items.length ||
       active.some(
         (item) =>
@@ -158,15 +150,19 @@ export class MemoryRepository {
       throw new AppError(409, "MEMORY_CHANGED", "记忆已变更，自动更新已取消");
   }
 
-  apply(
+  async apply(
     owner: string,
     source: MemorySource,
     plan: MemoryPlan,
     snapshot: MemorySnapshot,
-  ): "updated" | "unchanged" {
-    if (this.processed(owner, source)) return "unchanged";
-    this.assertCurrent(owner, snapshot);
-    const current = this.source(owner, source.conversationId, source.position);
+  ): Promise<"updated" | "unchanged"> {
+    if (await this.processed(owner, source)) return "unchanged";
+    await this.assertCurrent(owner, snapshot);
+    const current = await this.source(
+      owner,
+      source.conversationId,
+      source.position,
+    );
     if (
       current.userText !== source.userText ||
       current.answer !== source.answer
@@ -194,13 +190,11 @@ export class MemoryRepository {
         targets.add(operation.id);
       }
     }
-    let changed = false;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (this.processed(owner, source)) {
-        this.db.exec("COMMIT");
-        return "unchanged";
-      }
+    return this.db.transaction(async (tx) => {
+      if (await this.processed(owner, source, tx)) return "unchanged";
+      // Re-check inside the serialized transaction: nothing may change between check and write.
+      await this.assertCurrent(owner, snapshot, tx);
+      let changed = false;
       const ordered = [...plan].sort(
         (a, b) =>
           Number(b.action === "invalidate") - Number(a.action === "invalidate"),
@@ -208,32 +202,25 @@ export class MemoryRepository {
       for (const operation of ordered) {
         if (operation.action === "add") {
           if (
-            this.db
-              .prepare(
-                "SELECT 1 FROM agent_memories WHERE owner_id=? AND status='active' AND content=?",
-              )
-              .get(owner, operation.content)
+            await tx.one(
+              "SELECT 1 FROM agent_memories WHERE owner_id=$1 AND status='active' AND content=$2",
+              [owner, operation.content],
+            )
           )
             continue;
-          if (
-            Number(
-              this.db
-                .prepare(
-                  "SELECT count(*) AS n FROM agent_memories WHERE owner_id=? AND status='active'",
-                )
-                .get(owner)!.n,
-            ) >= 50
-          )
+          const count = await tx.one<{ n: number }>(
+            "SELECT count(*) AS n FROM agent_memories WHERE owner_id=$1 AND status='active'",
+            [owner],
+          );
+          if (Number(count!.n) >= 50)
             throw new AppError(
               409,
               "MEMORY_LIMIT",
               "辅导记忆已满，请先整理已有记忆",
             );
-          this.db
-            .prepare(
-              "INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-            )
-            .run(
+          await tx.run(
+            "INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            [
               randomUUID(),
               owner,
               operation.content,
@@ -242,20 +229,18 @@ export class MemoryRepository {
               source.position,
               operation.sourceQuote,
               Date.now(),
-            );
+            ],
+          );
         } else {
           const result =
             operation.action === "invalidate"
-              ? this.db
-                  .prepare(
-                    "UPDATE agent_memories SET status='invalid',version=version+1,updated_at=? WHERE id=? AND owner_id=? AND status='active' AND version=? AND provenance='conversation'",
-                  )
-                  .run(Date.now(), operation.id, owner, operation.version)
-              : this.db
-                  .prepare(
-                    "UPDATE agent_memories SET content=?,kind=?,source_conversation_id=?,source_position=?,source_quote=?,version=version+1,updated_at=? WHERE id=? AND owner_id=? AND status='active' AND version=? AND provenance='conversation'",
-                  )
-                  .run(
+              ? await tx.run(
+                  "UPDATE agent_memories SET status='invalid',version=version+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND status='active' AND version=$4 AND provenance='conversation'",
+                  [Date.now(), operation.id, owner, operation.version],
+                )
+              : await tx.run(
+                  "UPDATE agent_memories SET content=$1,kind=$2,source_conversation_id=$3,source_position=$4,source_quote=$5,version=version+1,updated_at=$6 WHERE id=$7 AND owner_id=$8 AND status='active' AND version=$9 AND provenance='conversation'",
+                  [
                     operation.content,
                     operation.kind,
                     source.conversationId,
@@ -265,8 +250,9 @@ export class MemoryRepository {
                     operation.id,
                     owner,
                     operation.version,
-                  );
-          if (result.changes !== 1)
+                  ],
+                );
+          if (result !== 1)
             throw new AppError(
               409,
               "MEMORY_CHANGED",
@@ -275,45 +261,47 @@ export class MemoryRepository {
         }
         changed = true;
       }
-      this.db
-        .prepare(
-          "INSERT INTO agent_memory_sources(owner_id,conversation_id,position,processed_at) VALUES(?,?,?,?)",
-        )
-        .run(owner, source.conversationId, source.position, Date.now());
-      this.db.exec("COMMIT");
+      await tx.run(
+        "INSERT INTO agent_memory_sources(owner_id,conversation_id,position,processed_at) VALUES($1,$2,$3,$4)",
+        [owner, source.conversationId, source.position, Date.now()],
+      );
       return changed ? "updated" : "unchanged";
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+    });
   }
 
-  correct(owner: string, id: string, edit: MemoryEdit): TutorMemory {
-    const result = this.db
-      .prepare(
-        "UPDATE agent_memories SET content=?,kind=?,provenance='user-correction',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=? WHERE id=? AND owner_id=? AND status='active' AND version=?",
-      )
-      .run(edit.content, edit.kind, Date.now(), id, owner, edit.version);
-    if (!result.changes) this.conflict(owner, id);
-    return this.list(owner).find((item) => item.id === id)!;
+  async correct(
+    owner: string,
+    id: string,
+    edit: MemoryEdit,
+  ): Promise<TutorMemory> {
+    // Through the transaction queue, so it never lands inside an automatic update
+    // between that update's snapshot check and its writes.
+    const changed = await this.db.transaction((tx) =>
+      tx.run(
+        "UPDATE agent_memories SET content=$1,kind=$2,provenance='user-correction',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$3 WHERE id=$4 AND owner_id=$5 AND status='active' AND version=$6",
+        [edit.content, edit.kind, Date.now(), id, owner, edit.version],
+      ),
+    );
+    if (!changed) await this.conflict(owner, id);
+    return (await this.list(owner)).find((item) => item.id === id)!;
   }
 
-  remove(owner: string, id: string, version: number) {
-    const result = this.db
-      .prepare(
-        "UPDATE agent_memories SET status='deleted',content='',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=? WHERE id=? AND owner_id=? AND status='active' AND version=?",
-      )
-      .run(Date.now(), id, owner, version);
-    if (!result.changes) this.conflict(owner, id);
+  async remove(owner: string, id: string, version: number): Promise<void> {
+    const changed = await this.db.transaction((tx) =>
+      tx.run(
+        "UPDATE agent_memories SET status='deleted',content='',source_conversation_id=NULL,source_position=NULL,source_quote=NULL,version=version+1,updated_at=$1 WHERE id=$2 AND owner_id=$3 AND status='active' AND version=$4",
+        [Date.now(), id, owner, version],
+      ),
+    );
+    if (!changed) await this.conflict(owner, id);
   }
 
-  private conflict(owner: string, id: string): never {
+  private async conflict(owner: string, id: string): Promise<never> {
     if (
-      !this.db
-        .prepare(
-          "SELECT 1 FROM agent_memories WHERE id=? AND owner_id=? AND status='active'",
-        )
-        .get(id, owner)
+      !(await this.db.one(
+        "SELECT 1 FROM agent_memories WHERE id=$1 AND owner_id=$2 AND status='active'",
+        [id, owner],
+      ))
     )
       throw new AppError(404, "MEMORY_NOT_FOUND", "记忆不存在");
     throw new AppError(409, "MEMORY_CHANGED", "记忆已变更，请刷新后再操作");

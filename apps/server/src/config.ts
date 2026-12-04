@@ -106,8 +106,10 @@ const configSchema = z
     WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
     // Model-backed tutoring turns across both listeners; each owner holds at most one.
     TUTORING_MAX_CONCURRENT: z.coerce.number().int().positive().default(10),
-    // Keep the former file location so existing quotas and model order survive.
-    AGENT_DATABASE_PATH: z.string().min(1).default("data/learning.sqlite"),
+    // All online data lives in PostgreSQL; there is no SQLite fallback.
+    DATABASE_URL: z
+      .string({ error: "必须配置 PostgreSQL 连接串（postgres://...）" })
+      .regex(/^postgres(?:ql)?:\/\//, "必须是 postgres:// 连接串"),
   })
   .superRefine((config, ctx) => {
     if (config.RUOYU_QUESTIONS_ENABLED && !config.RUOYU_LEARNING_URL)
@@ -243,11 +245,13 @@ function modelProfiles(
 
 // 启动时校验，配置缺失直接退出，而不是等到第一次请求才报错
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const result = configSchema.safeParse({
-    ...env,
-    // Preserve deployed model state when upgrading from the learning app.
-    AGENT_DATABASE_PATH: env.AGENT_DATABASE_PATH ?? env.LEARNING_DATABASE_PATH,
-  });
+  // Also with DATABASE_URL set: starting on an empty database next to a forgotten
+  // SQLite setting would silently drop history. Remove the settings once migrated.
+  if (env.AGENT_DATABASE_PATH || env.LEARNING_DATABASE_PATH)
+    throw new Error(
+      `配置错误：${env.DATABASE_URL ? "AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH" : "DATABASE_URL"}: 已不再使用 SQLite（AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH）。请配置 PostgreSQL，按 docs/deploy.md 迁移历史数据后删除这两项设置`,
+    );
+  const result = configSchema.safeParse(env);
   if (!result.success) {
     const details = result.error.issues
       .map((i) => `${i.path.join(".")}: ${i.message}`)

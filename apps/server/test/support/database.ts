@@ -1,0 +1,78 @@
+import { PGlite } from "@electric-sql/pglite";
+import type { TestContext } from "node:test";
+import { pgliteDatabase, type Database } from "../../src/infra/db/database";
+import { migrate } from "../../src/infra/db/migrations";
+import { ConversationRepository } from "../../src/modules/tutoring/conversation.repository";
+
+/** A syntactically valid URL for configuration tests; nothing connects to it. */
+export const TEST_DATABASE_URL = "postgres://test:test@127.0.0.1:5432/test";
+
+// Migrate one in-process Postgres once per test process, then clone it per test.
+let template: Promise<Blob> | undefined;
+function migratedTemplate(): Promise<Blob> {
+  template ??= (async () => {
+    const instance = await PGlite.create();
+    await migrate(pgliteDatabase(instance));
+    const dump = await instance.dumpDataDir("none");
+    await instance.close();
+    return dump;
+  })();
+  return template;
+}
+
+export interface TestDatabase extends Database {
+  /** Run before the database closes, latest first (e.g. stop executions). */
+  onClose(cleanup: () => unknown): void;
+}
+
+/**
+ * A fresh, migrated PostgreSQL database. With a test context it closes after the
+ * test, once every `onClose` cleanup has finished; `close()` is idempotent.
+ */
+export async function testDatabase(t?: TestContext): Promise<TestDatabase> {
+  const instance = await PGlite.create({
+    loadDataDir: await migratedTemplate(),
+  });
+  const db = pgliteDatabase(instance);
+  const cleanups: (() => unknown)[] = [];
+  let closed: Promise<void> | undefined;
+  const close = () =>
+    (closed ??= (async () => {
+      for (const cleanup of cleanups.reverse()) await cleanup();
+      await db.close();
+    })());
+  t?.after(close);
+  return { ...db, close, onClose: (cleanup) => void cleanups.push(cleanup) };
+}
+
+/** A migrated database with an initialized conversation repository. */
+export async function testRepository(t: TestContext) {
+  const db = await testDatabase(t);
+  const conversations = await new ConversationRepository(db).init();
+  db.onClose(() => conversations.executions.shutdown());
+  return { db, conversations };
+}
+
+/**
+ * Make inserts into `table` that match the `when` condition fail, as SQLite's
+ * RAISE(ABORT) did. Returns a function that removes the trigger.
+ */
+export async function rejectInserts(
+  db: Database,
+  table: string,
+  when: string,
+  message = "synthetic failure",
+): Promise<() => Promise<void>> {
+  const name = `reject_${table}_${Math.random().toString(36).slice(2, 8)}`;
+  await db.run(
+    `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN RAISE EXCEPTION '${message.replace(/'/g, "''")}'; END $$`,
+  );
+  await db.run(
+    `CREATE TRIGGER ${name} BEFORE INSERT ON ${table} FOR EACH ROW
+     WHEN (${when}) EXECUTE FUNCTION ${name}()`,
+  );
+  return async () => {
+    await db.run(`DROP TRIGGER ${name} ON ${table}`);
+  };
+}

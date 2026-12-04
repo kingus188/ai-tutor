@@ -4,7 +4,7 @@ import type {
   SaveLlmModelSettings,
 } from "@ai-tutor/shared";
 import type { LanguageModelMiddleware } from "ai";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
 export const DEFAULT_FALLBACK_AFTER_SECONDS = 60;
@@ -19,8 +19,8 @@ export interface ModelSettingsStore {
   save(
     input: SaveLlmModelSettings,
     actor: { id: string; name: string },
-  ): LlmModelSettings;
-  audit(limit?: number): LlmModelSettingsAudit[];
+  ): Promise<LlmModelSettings>;
+  audit(limit?: number): Promise<LlmModelSettingsAudit[]>;
 }
 
 interface Stored {
@@ -31,27 +31,18 @@ interface Stored {
 
 // 路由设置存在学习库里，管理员保存后立即生效，不需要重启。
 // 模型本身（地址、模型名、Key）只来自环境变量，这里只保存 id。
-export function createModelSettings(options: {
-  db: DatabaseSync;
+export async function createModelSettings(options: {
+  db: Database;
   ids: string[];
   now?: () => number;
-}): ModelSettingsStore {
+}): Promise<ModelSettingsStore> {
   const { db, ids } = options;
   const now = options.now ?? Date.now;
-  db.exec(`CREATE TABLE IF NOT EXISTS llm_model_settings(
-    id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL,
-    updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS llm_model_settings_audit(
-    id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor_id TEXT NOT NULL,
-    actor_name TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL
-  );`);
-  const row = db
-    .prepare(
-      "SELECT value, updated_at, updated_by FROM llm_model_settings WHERE id=1",
-    )
-    .get() as
-    { value: string; updated_at: number; updated_by: string } | undefined;
+  const row = await db.one<{
+    value: string;
+    updated_at: number;
+    updated_by: string;
+  }>("SELECT value, updated_at, updated_by FROM llm_model_settings WHERE id=1");
   let current = normalize(parse(row?.value), ids);
   let updatedAt = row ? new Date(row.updated_at).toISOString() : null;
   let updatedBy = row?.updated_by ?? null;
@@ -71,42 +62,43 @@ export function createModelSettings(options: {
       // 环境变量改动后可能所有已启用的模型都不在了，宁可全部可用也不能停服
       return enabled.length ? enabled : current.order;
     },
-    save(input, actor) {
+    async save(input, actor) {
       const next = validate(input, ids);
       const time = now();
-      const before = JSON.stringify(current);
       const after = JSON.stringify(next);
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        db.prepare(
-          `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,?,?,?)
+      await db.transaction(async (tx) => {
+        // Read inside the (serialized) transaction: a concurrent save may have just
+        // committed, and the audit entry must name what this save replaced.
+        const stored = await tx.one<{ value: string }>(
+          "SELECT value FROM llm_model_settings WHERE id=1",
+        );
+        const before = JSON.stringify(normalize(parse(stored?.value), ids));
+        await tx.run(
+          `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,$1,$2,$3)
            ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
-        ).run(after, time, actor.name);
-        db.prepare(
-          "INSERT INTO llm_model_settings_audit(at,actor_id,actor_name,before,after) VALUES (?,?,?,?,?)",
-        ).run(time, actor.id, actor.name, before, after);
-        db.exec("COMMIT");
-      } catch (error) {
-        if (db.isTransaction) db.exec("ROLLBACK");
-        throw error;
-      }
+          [after, time, actor.name],
+        );
+        await tx.run(
+          "INSERT INTO llm_model_settings_audit(at,actor_id,actor_name,before,after) VALUES ($1,$2,$3,$4,$5)",
+          [time, actor.id, actor.name, before, after],
+        );
+      });
       current = next;
       updatedAt = new Date(time).toISOString();
       updatedBy = actor.name;
       return view();
     },
-    audit(limit = 20) {
+    async audit(limit = 20) {
       return (
-        db
-          .prepare(
-            "SELECT at, actor_name, before, after FROM llm_model_settings_audit ORDER BY id DESC LIMIT ?",
-          )
-          .all(limit) as {
+        await db.query<{
           at: number;
           actor_name: string;
           before: string;
           after: string;
-        }[]
+        }>(
+          "SELECT at, actor_name, before, after FROM llm_model_settings_audit ORDER BY id DESC LIMIT $1",
+          [limit],
+        )
       ).map((entry) => ({
         at: new Date(entry.at).toISOString(),
         actor: entry.actor_name,
@@ -175,24 +167,24 @@ function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
 // 没配上限时也计数，供管理页面显示今日用量。
 export interface ModelUsage {
   middleware(modelId: string, dailyCalls?: number): LanguageModelMiddleware;
-  usedToday(modelId: string): number;
+  usedToday(modelId: string): Promise<number>;
 }
 
 export function createModelUsage(options: {
-  db: DatabaseSync;
+  db: Database;
   now?: () => number;
 }): ModelUsage {
   const { db } = options;
   const now = options.now ?? Date.now;
-  db.exec(`CREATE TABLE IF NOT EXISTS llm_model_daily_usage(
-    model_id TEXT PRIMARY KEY, day TEXT NOT NULL, calls INTEGER NOT NULL
-  )`);
-  const reserve =
-    db.prepare(`INSERT INTO llm_model_daily_usage(model_id,day,calls) VALUES (?,?,1)
+  const reserve = (modelId: string, day: string, limit: number) =>
+    db.one(
+      `INSERT INTO llm_model_daily_usage(model_id,day,calls) VALUES ($1,$2,1)
     ON CONFLICT(model_id) DO UPDATE SET day=excluded.day,
-      calls=CASE WHEN day=excluded.day THEN calls+1 ELSE 1 END
-    WHERE day<>excluded.day OR calls<?
-    RETURNING calls`);
+      calls=CASE WHEN llm_model_daily_usage.day=excluded.day THEN llm_model_daily_usage.calls+1 ELSE 1 END
+    WHERE llm_model_daily_usage.day<>excluded.day OR llm_model_daily_usage.calls<$3
+    RETURNING calls`,
+      [modelId, day, limit],
+    );
   const today = () => new Date(now()).toISOString().slice(0, 10);
   return {
     middleware(modelId, dailyCalls) {
@@ -201,11 +193,12 @@ export function createModelUsage(options: {
         async transformParams({ params }) {
           params.abortSignal?.throwIfAborted();
           if (
-            !reserve.get(
+            !(await reserve(
               modelId,
               today(),
-              dailyCalls ?? Number.MAX_SAFE_INTEGER,
-            )
+              // int4 column: an unconfigured limit only counts.
+              dailyCalls ?? 2_147_483_647,
+            ))
           )
             // 路由会换下一个模型；全部用完时再统一返回 LLM_DAILY_LIMIT
             throw new AppError(
@@ -217,12 +210,11 @@ export function createModelUsage(options: {
         },
       };
     },
-    usedToday(modelId) {
-      const row = db
-        .prepare(
-          "SELECT day, calls FROM llm_model_daily_usage WHERE model_id=?",
-        )
-        .get(modelId) as { day: string; calls: number } | undefined;
+    async usedToday(modelId) {
+      const row = await db.one<{ day: string; calls: number }>(
+        "SELECT day, calls FROM llm_model_daily_usage WHERE model_id=$1",
+        [modelId],
+      );
       return row?.day === today() ? row.calls : 0;
     },
   };

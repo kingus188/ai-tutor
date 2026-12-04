@@ -4,13 +4,27 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
+import pg from "pg";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const root = process.cwd();
-const directory = await mkdtemp(path.join(tmpdir(), "ai-tutor-agent-verify-"));
+// An administrative connection to a disposable PostgreSQL; the check creates and drops
+// its own database there. Local example: docker run --rm -e POSTGRES_PASSWORD=postgres
+// -p 5432:5432 postgres:18-alpine, then VERIFY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+const adminUrl = process.env.VERIFY_DATABASE_URL;
+if (!adminUrl) {
+  console.error("verify:public-api needs VERIFY_DATABASE_URL: an admin postgres:// URL of a disposable server");
+  process.exit(1);
+}
+const databaseName = `ai_tutor_verify_${randomBytes(6).toString("hex")}`;
+const admin = new pg.Client({ connectionString: adminUrl });
+await admin.connect();
+const databaseUrl = new URL(adminUrl);
+databaseUrl.pathname = `/${databaseName}`;
+let directory = "";
 let child: ChildProcess | undefined;
 let calls = 0;
 let cancellations = 0;
@@ -52,6 +66,9 @@ async function freePort(): Promise<number> {
 }
 
 try {
+  // Inside the try, so the finally drops the database whatever fails later.
+  await admin.query(`CREATE DATABASE ${databaseName}`);
+  directory = await mkdtemp(path.join(tmpdir(), "ai-tutor-agent-verify-"));
   await mkdir(path.join(directory, "runtime/server"), { recursive: true });
   await copyFile(path.join(root, "apps/server/dist/index.js"), path.join(directory, "runtime/server/index.mjs"));
   upstream.listen(0, "127.0.0.1");
@@ -62,12 +79,11 @@ try {
   const compatPort = await freePort();
   const base = `http://127.0.0.1:${port}`;
   const compatBase = `http://127.0.0.1:${compatPort}`;
-  const database = path.join(directory, "agent.sqlite");
-  const start = async (legacyPath = false) => {
+  const start = async (env: Record<string, string | undefined> = { DATABASE_URL: databaseUrl.href }) => {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
-      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", AGENT_DATABASE_PATH: legacyPath ? undefined : database, LEARNING_DATABASE_PATH: legacyPath ? database : undefined, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: String(dailyCallLimit), LLM_REQUESTS_PER_MINUTE: "1000" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", DATABASE_URL: undefined, AGENT_DATABASE_PATH: undefined, LEARNING_DATABASE_PATH: undefined, ...env, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: String(dailyCallLimit), LLM_REQUESTS_PER_MINUTE: "1000" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.on("error", (error) => { diagnostics = error.message; });
@@ -135,24 +151,29 @@ try {
     assert.equal((await post("problems/recognize", { text: "quota" })).status, 429);
     assert.equal(calls, dailyCallLimit);
     await stop();
-    await start(true);
+    // A deployment still configured for SQLite refuses to start instead of losing data.
+    await assert.rejects(start({ AGENT_DATABASE_PATH: path.join(directory, "learning.sqlite") }), /不再使用 SQLite/);
+    await start();
     assert.equal((await post("problems/recognize", { text: "still-exhausted" })).status, 429);
     assert.equal(calls, dailyCallLimit);
     const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
     assert.equal(restored.messages[0].image, "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==");
-    const db = new DatabaseSync(database);
+    const db = new pg.Client({ connectionString: databaseUrl.href });
+    await db.connect();
     try {
-      const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => String(row.name));
-      assert.ok(names.every((name) => name.startsWith("llm_") || name.startsWith("agent_") || name.startsWith("sqlite_")));
-      assert.equal(db.prepare("SELECT count(*) AS n FROM agent_conversations").get()!.n, 1);
-    } finally { db.close(); }
+      const names = (await db.query("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public'")).rows.map((row) => String(row.name));
+      assert.ok(names.every((name) => /^(llm_|agent_|schema_migrations$)/.test(name)), names.join(","));
+      assert.equal((await db.query("SELECT count(*)::int AS n FROM agent_conversations")).rows[0].n, 1);
+    } finally { await db.end(); }
     console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, persistent quotas, saved sessions/images after restart and owner isolation");
   } finally { await stop(); }
 } finally {
   continueReply();
   upstream.closeAllConnections();
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
-  await rm(directory, { recursive: true, force: true });
+  if (directory) await rm(directory, { recursive: true, force: true });
+  await admin.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`).catch(() => {});
+  await admin.end();
 }

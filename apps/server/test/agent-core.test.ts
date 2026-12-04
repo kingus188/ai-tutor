@@ -1,58 +1,57 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
-import { openAgentDatabase } from "../src/infra/db/agent.database";
+import { MIGRATIONS, migrate } from "../src/infra/db/migrations";
+import { testDatabase, TEST_DATABASE_URL } from "./support/database";
 import { createCallLog } from "../src/infra/llm/call-log";
 import { createModels } from "../src/infra/llm/models";
 
-test("Agent startup needs model credentials only and rejects public binds", () => {
-  const env = { LLM_API_KEY: "synthetic-key" };
+test("Agent startup needs model credentials and PostgreSQL only and rejects public binds", () => {
+  const env = { LLM_API_KEY: "synthetic-key", DATABASE_URL: TEST_DATABASE_URL };
   const config = loadConfig(env);
   assert.equal(config.HOST, "127.0.0.1");
   assert.equal(config.PORT, 8787);
   assert.equal(config.RUOYU_COMPAT_PORT, 0);
+  assert.equal(config.DATABASE_URL, TEST_DATABASE_URL);
   for (const host of ["0.0.0.0", "::", "192.0.2.1"])
     assert.throws(() => loadConfig({ ...env, HOST: host }), /HOST/);
   for (const port of ["-1", "65536", "1.5", "invalid", "8787"])
     assert.throws(() => loadConfig({ ...env, RUOYU_COMPAT_PORT: port }), /RUOYU_COMPAT_PORT/);
   assert.equal(loadConfig({ ...env, RUOYU_COMPAT_PORT: "8788", RUOYU_COMPAT_HOST: "127.0.0.1" }).RUOYU_COMPAT_PORT, 8788);
-  assert.equal(loadConfig({ ...env, LEARNING_DATABASE_PATH: "previous.sqlite" }).AGENT_DATABASE_PATH, "previous.sqlite");
-  assert.equal(loadConfig({ ...env, LEARNING_DATABASE_PATH: "previous.sqlite", AGENT_DATABASE_PATH: "agent.sqlite" }).AGENT_DATABASE_PATH, "agent.sqlite");
+  // No SQLite fallback: a missing or non-Postgres URL refuses to start.
+  assert.throws(() => loadConfig({ LLM_API_KEY: "k" }), /DATABASE_URL/);
+  assert.throws(() => loadConfig({ ...env, DATABASE_URL: "data/learning.sqlite" }), /DATABASE_URL/);
+  for (const legacy of ["AGENT_DATABASE_PATH", "LEARNING_DATABASE_PATH"])
+  {
+    assert.throws(() => loadConfig({ LLM_API_KEY: "k", [legacy]: "data/learning.sqlite" }), /不再使用 SQLite/);
+    // Next to DATABASE_URL too: a forgotten SQLite setting must not start on an empty database.
+    assert.throws(() => loadConfig({ ...env, [legacy]: "data/learning.sqlite" }), /删除这两项设置/);
+  }
 });
 
-test("model-only initialization creates no account or learning tables", () => {
-  const db = openAgentDatabase(":memory:");
-  try {
-    const log = createCallLog({ db });
-    createModels({
-      db, log, profiles: loadConfig({ LLM_API_KEY: "synthetic-key" }).LLM_MODEL_PROFILES,
-      dailyCalls: 10, maxOutputTokens: 100,
-      provider: () => new MockLanguageModelV4(),
-    });
-    const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((row) => row.name);
-    assert.ok(names.includes("llm_daily_usage"));
-    assert.ok(names.includes("llm_calls"));
-    assert.ok(names.every((name) => String(name).startsWith("llm_") || String(name).startsWith("sqlite_")));
-  } finally { db.close(); }
+test("the schema holds only agent and model tables, no account or learning tables", async (t) => {
+  const db = await testDatabase(t);
+  const log = createCallLog({ db });
+  await createModels({
+    db, log, profiles: loadConfig({ LLM_API_KEY: "synthetic-key", DATABASE_URL: TEST_DATABASE_URL }).LLM_MODEL_PROFILES,
+    dailyCalls: 10, maxOutputTokens: 100,
+    provider: () => new MockLanguageModelV4(),
+  });
+  const names = (await db.query<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public'")).map((row) => row.name);
+  assert.ok(names.includes("llm_daily_usage"));
+  assert.ok(names.includes("llm_calls"));
+  assert.ok(names.every((name) => /^(llm_|agent_|schema_migrations$)/.test(name)), names.join(","));
 });
 
-test("opening an existing database preserves retired data and model usage", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ai-tutor-agent-db-"));
-  const path = join(dir, "learning.sqlite");
-  let db = openAgentDatabase(path);
-  try {
-    db.exec("CREATE TABLE learning_students(id TEXT); INSERT INTO learning_students VALUES ('retained'); CREATE TABLE llm_daily_usage(id INTEGER PRIMARY KEY, day TEXT NOT NULL, calls INTEGER NOT NULL); INSERT INTO llm_daily_usage VALUES(1, '2026-11-01', 17)");
-    db.close();
-    db = openAgentDatabase(path);
-    createCallLog({ db });
-    assert.equal(db.prepare("SELECT id FROM learning_students").get()!.id, "retained");
-    assert.equal(db.prepare("SELECT calls FROM llm_daily_usage").get()!.calls, 17);
-  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+test("re-running migrations preserves data and a newer schema refuses to start", async (t) => {
+  const db = await testDatabase(t);
+  await db.run("INSERT INTO llm_daily_usage VALUES(1, '2026-11-01', 17)");
+  assert.equal(await migrate(db), 0);
+  assert.equal((await db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 17);
+  await db.run("INSERT INTO schema_migrations VALUES($1, 0)", [MIGRATIONS.at(-1)!.version + 1]);
+  await assert.rejects(migrate(db), /newer than this release/);
 });
 
 test("retired pages and account/learning endpoints are absent", async () => {

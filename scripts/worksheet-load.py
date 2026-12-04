@@ -1,7 +1,8 @@
 """Measure the built server's HTTP-to-provider path in isolation (requires psutil).
 
 Run after npm run build: python scripts/worksheet-load.py BODY.json CONCURRENCY
-Uses loopback, a temporary database and an independent stub provider. The 350 ms
+Set DATABASE_URL to a disposable PostgreSQL database (the server migrates it).
+Uses loopback and an independent stub provider. The 350 ms
 provider hold allows concurrent requests to overlap. No credentials are required.
 """
 
@@ -13,7 +14,6 @@ import os
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,14 +47,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 
 def run(body_path, concurrency):
+    if not os.environ.get("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
+        raise SystemExit("Set DATABASE_URL to a disposable PostgreSQL database")
     body = Path(body_path).read_bytes()
-    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider, tempfile.TemporaryDirectory() as temp:
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         env = {**os.environ, "HOST": "127.0.0.1", "PORT": str(port),
-               "AGENT_DATABASE_PATH": str(Path(temp) / "fixture.sqlite"),
                "EMENDA_ANALYSIS_KEY": "x" * 32, "QUESTION_INTAKE_MODEL": "default",
                "LLM_MODEL": "fixture", "LLM_MODELS": "", "LLM_API_KEY": "fixture",
                "RUOYU_COMPAT_PORT": "0", "RUOYU_QUESTIONS_ENABLED": "false",

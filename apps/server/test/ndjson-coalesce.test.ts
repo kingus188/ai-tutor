@@ -5,6 +5,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createApp, JSON_HEADERS } from "./test-app";
 import { loadConfig } from "../src/config";
 import { coalescePieces, type StreamPiece } from "../src/infra/llm/ai-sdk";
+import { TEST_DATABASE_URL } from "./support/database";
 
 const USAGE = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
@@ -200,7 +201,7 @@ test("reasoning chat merges tiny provider deltas into fewer NDJSON events", asyn
 });
 
 test("NDJSON_FLUSH_MS defaults to 50 and accepts 0", () => {
-  const base = { LLM_API_KEY: "k" };
+  const base = { LLM_API_KEY: "k", DATABASE_URL: TEST_DATABASE_URL };
   assert.equal(loadConfig(base).NDJSON_FLUSH_MS, 50);
   assert.equal(loadConfig({ ...base, NDJSON_FLUSH_MS: "0" }).NDJSON_FLUSH_MS, 0);
   assert.throws(() => loadConfig({ ...base, NDJSON_FLUSH_MS: "-1" }), /NDJSON_FLUSH_MS/);

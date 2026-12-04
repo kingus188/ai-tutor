@@ -12,7 +12,10 @@ const CONVERSATION_MAX_MESSAGES = 80;
 export const imageDataUrlSchema = z
   .string()
   .max(IMAGE_DATA_URL_MAX_CHARS, "图片太大了，请重新拍一张")
-  .regex(/^data:image\/(jpeg|png|webp);base64,/, "仅支持 JPG、PNG、WebP 格式的图片");
+  .regex(
+    /^data:image\/(jpeg|png|webp);base64,/,
+    "仅支持 JPG、PNG、WebP 格式的图片",
+  );
 
 // 可选：指定只用某个模型（管理后台里已启用的 id），不指定时按默认模型并自动切换备用
 const modelIdSchema = z
@@ -24,11 +27,20 @@ const modelIdSchema = z
 export const recognizeProblemRequestSchema = z
   .object({
     image: imageDataUrlSchema.optional(),
-    text: z.string().trim().max(MESSAGE_MAX_CHARS, `题目不能超过 ${MESSAGE_MAX_CHARS} 字`).optional(),
+    text: z
+      .string()
+      .trim()
+      .max(MESSAGE_MAX_CHARS, `题目不能超过 ${MESSAGE_MAX_CHARS} 字`)
+      .optional(),
     model: modelIdSchema,
   })
-  .refine((v) => Boolean(v.image) !== Boolean(v.text), "请拍一道题，或者直接输入题目");
-export type RecognizeProblemRequest = z.infer<typeof recognizeProblemRequestSchema>;
+  .refine(
+    (v) => Boolean(v.image) !== Boolean(v.text),
+    "请拍一道题，或者直接输入题目",
+  );
+export type RecognizeProblemRequest = z.infer<
+  typeof recognizeProblemRequestSchema
+>;
 
 // 识别出的题目含 LaTeX 和图形描述，比学生输入的原文长
 const QUESTION_MAX_CHARS = 4000;
@@ -36,31 +48,45 @@ const QUESTION_MAX_CHARS = 4000;
 // 第二步：解题。题目来自第一步的识别结果；拍照提问时带上原图，图形题以原图为准
 export const solveProblemRequestSchema = z.object({
   subject: z.string().max(20),
-  question: z.string().trim().min(1, "缺少题目").max(QUESTION_MAX_CHARS, "题目太长了"),
+  question: z
+    .string()
+    .trim()
+    .min(1, "缺少题目")
+    .max(QUESTION_MAX_CHARS, "题目太长了"),
   image: imageDataUrlSchema.optional(),
   model: modelIdSchema,
 });
 export type SolveProblemRequest = z.infer<typeof solveProblemRequestSchema>;
 
 // 完整解答可能较长，历史中的老师回复使用更大的上限。
-export const chatImageSchema = z.string().max(CHAT_IMAGE_MAX_CHARS)
+export const chatImageSchema = z
+  .string()
+  .max(CHAT_IMAGE_MAX_CHARS)
   .regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/)
-  .refine(value => {
+  .refine((value) => {
     const start = value.indexOf(",") + 1;
     let end = value.length;
     while (end > start && value[end - 1] === "=") end--;
     const chars = end - start;
-    return chars % 4 !== 1 && Math.floor(chars * 3 / 4) <= 10 * 1024 * 1024;
+    return chars % 4 !== 1 && Math.floor((chars * 3) / 4) <= 10 * 1024 * 1024;
   }, "聊天图片超过单张限制或编码无效");
+// U+0000 cannot be stored (PostgreSQL text); history is stored and compared with U+FFFD.
+const withoutNul = (value: string) => value.replaceAll("\u0000", "\uFFFD");
 export const chatMessageSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("user"),
-    content: z.string().max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`),
+    content: z
+      .string()
+      .max(MESSAGE_MAX_CHARS, `单条消息不能超过 ${MESSAGE_MAX_CHARS} 字`)
+      .transform(withoutNul),
     image: chatImageSchema.optional(),
   }),
   z.object({
     role: z.literal("assistant"),
-    content: z.string().max(20_000, "老师回复太长了，请开启新对话"),
+    content: z
+      .string()
+      .max(20_000, "老师回复太长了，请开启新对话")
+      .transform(withoutNul),
     image: chatImageSchema.optional(),
   }),
 ]);
@@ -73,20 +99,27 @@ export const studentContextSchema = z.object({
 });
 export type StudentContext = z.infer<typeof studentContextSchema>;
 
-export const tutoringChatRequestSchema = z.object({
-  // Saved sessions require the trusted caller's owner header as well as this id.
-  conversationId: z.string().uuid("对话 ID 格式不正确").optional(),
-  studentContext: studentContextSchema.optional(),
-  messages: z
-    .array(chatMessageSchema)
-    .min(1, "消息不能为空")
-    .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
-  turnSize: z.number().int().min(1).max(9).optional(),
-  // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
-  reasoning: z.boolean().optional(),
-  model: modelIdSchema,
-}).refine((request) => request.turnSize === undefined ||
-  request.turnSize <= request.messages.length &&
-  request.messages.slice(-request.turnSize).every((message) => message.role === "user"),
-  "本轮仅支持 1 至 9 条用户消息");
+export const tutoringChatRequestSchema = z
+  .object({
+    // Saved sessions require the trusted caller's owner header as well as this id.
+    conversationId: z.string().uuid("对话 ID 格式不正确").optional(),
+    studentContext: studentContextSchema.optional(),
+    messages: z
+      .array(chatMessageSchema)
+      .min(1, "消息不能为空")
+      .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
+    turnSize: z.number().int().min(1).max(9).optional(),
+    // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
+    reasoning: z.boolean().optional(),
+    model: modelIdSchema,
+  })
+  .refine(
+    (request) =>
+      request.turnSize === undefined ||
+      (request.turnSize <= request.messages.length &&
+        request.messages
+          .slice(-request.turnSize)
+          .every((message) => message.role === "user")),
+    "本轮仅支持 1 至 9 条用户消息",
+  );
 export type TutoringChatRequest = z.infer<typeof tutoringChatRequestSchema>;

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
-import { openAgentDatabase } from "../src/infra/db/agent.database";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { TutoringAdmission } from "../src/modules/tutoring/admission";
+import { testDatabase, testRepository } from "./support/database";
 
 const base = "/api/v1/tutoring";
 const usage = {
@@ -20,13 +20,8 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 type Mode = "answer" | "hold" | "fail";
 
-function fixture(t: TestContext, maxConcurrent = 10) {
-  const db = openAgentDatabase(":memory:");
-  const conversations = new ConversationRepository(db);
-  t.after(async () => {
-    await conversations.executions.shutdown();
-    db.close();
-  });
+async function fixture(t: TestContext, maxConcurrent = 10) {
+  const { db, conversations } = await testRepository(t);
   const admission = new TutoringAdmission(maxConcurrent);
   let mode: Mode = "answer";
   const finishers: (() => void)[] = [];
@@ -120,11 +115,13 @@ function fixture(t: TestContext, maxConcurrent = 10) {
       },
     };
   };
-  const executionCount = () =>
-    Number(db.prepare("SELECT COUNT(*) AS n FROM agent_executions").get()!.n);
-  const conversationCount = () =>
+  const executionCount = async () =>
     Number(
-      db.prepare("SELECT COUNT(*) AS n FROM agent_conversations").get()!.n,
+      (await db.one<any>("SELECT COUNT(*) AS n FROM agent_executions"))!.n,
+    );
+  const conversationCount = async () =>
+    Number(
+      (await db.one<any>("SELECT COUNT(*) AS n FROM agent_conversations"))!.n,
     );
   return {
     db,
@@ -143,10 +140,10 @@ function fixture(t: TestContext, maxConcurrent = 10) {
 }
 
 test("one owner cannot run a second turn in another conversation until the first is committed", async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const first = await f.running("student-a");
-  const executions = f.executionCount(),
-    conversations = f.conversationCount();
+  const executions = await f.executionCount(),
+    conversations = await f.conversationCount();
   f.setMode("answer");
   const rejected = await f.chat("student-a");
   assert.equal(rejected.status, 409);
@@ -157,8 +154,8 @@ test("one owner cannot run a second turn in another conversation until the first
     executionId: first.executionId,
   });
   assert.equal(rejected.headers.get("X-Execution-Id"), null);
-  assert.equal(f.executionCount(), executions);
-  assert.equal(f.conversationCount(), conversations);
+  assert.equal(await f.executionCount(), executions);
+  assert.equal(await f.conversationCount(), conversations);
 
   // Another student is unaffected by student-a's slot.
   assert.match(await (await f.chat("student-b")).text(), /event: done/);
@@ -170,7 +167,7 @@ test("one owner cannot run a second turn in another conversation until the first
 });
 
 test("a disconnected admitted turn keeps the owner's slot until it finishes", async (t) => {
-  const f = fixture(t);
+  const f = await fixture(t);
   const first = await f.running("student-a");
   await first.reader.cancel();
   await tick();
@@ -179,7 +176,8 @@ test("a disconnected admitted turn keeps the owner's slot until it finishes", as
   f.finishOldest();
   await tick();
   assert.equal(
-    f.conversations.executions.detail("student-a", first.executionId!).status,
+    (await f.conversations.executions.detail("student-a", first.executionId!))
+      .status,
     "completed",
   );
   assert.equal(f.admission.active, 0);
@@ -188,7 +186,7 @@ test("a disconnected admitted turn keeps the owner's slot until it finishes", as
 
 test("explicit stop releases the owner's slot and resume shares the same slot", async (t) => {
   t.mock.method(console, "error", () => {});
-  const f = fixture(t);
+  const f = await fixture(t);
   const first = await f.running("student-a");
   const stopped = await f.request(
     `/executions/${first.executionId}/stop`,
@@ -219,11 +217,11 @@ test("explicit stop releases the owner's slot and resume shares the same slot", 
 });
 
 test("total concurrency rejects with Retry-After before creating any record, and the client id stays reusable", async (t) => {
-  const f = fixture(t, 2);
+  const f = await fixture(t, 2);
   const a = await f.running("student-a");
   await f.running("student-b");
-  const executions = f.executionCount(),
-    conversations = f.conversationCount();
+  const executions = await f.executionCount(),
+    conversations = await f.conversationCount();
   const clientId = crypto.randomUUID();
   f.setMode("answer");
   const busy = await f.chat(
@@ -236,8 +234,8 @@ test("total concurrency rejects with Retry-After before creating any record, and
   const body = await busy.json();
   assert.equal(body.error.code, "TUTORING_BUSY");
   assert.equal(body.error.retryAfterSeconds, 5);
-  assert.equal(f.executionCount(), executions);
-  assert.equal(f.conversationCount(), conversations);
+  assert.equal(await f.executionCount(), executions);
+  assert.equal(await f.conversationCount(), conversations);
 
   // Stateless callers count against the total but have no owner slot.
   assert.equal((await f.chat(null)).status, 429);
@@ -258,7 +256,7 @@ test("total concurrency rejects with Retry-After before creating any record, and
 
 test("failures before admission completes release the slot without leaking", async (t) => {
   t.mock.method(console, "error", () => {});
-  const f = fixture(t, 1);
+  const f = await fixture(t, 1);
   // Context mismatch is rejected after the slot is reserved.
   const seed = await f.chat("student-a");
   const conversationId = seed.headers.get("X-Conversation-Id")!;
@@ -293,11 +291,12 @@ test("failures before admission completes release the slot without leaking", asy
 });
 
 test("the owner's slot is released once the answer is committed, and a quick follow-up still learns after the earlier pass", async (t) => {
-  const db = openAgentDatabase(":memory:");
-  const conversations = new ConversationRepository(db);
+  const db = await testDatabase(t);
+  const conversations = await new ConversationRepository(db).init();
+  db.onClose(() => conversations.executions.shutdown());
   t.after(async () => {
     await conversations.executions.shutdown();
-    db.close();
+    await db.close();
   });
   const admission = new TutoringAdmission(10);
   let releaseMemory!: () => void;
@@ -379,10 +378,10 @@ test("the owner's slot is released once the answer is committed, and a quick fol
   assert.match(await firstText, /"memoryStatus":"updated"/);
   // The follow-up learns after the earlier pass instead of failing on its stale snapshot.
   assert.match(await secondText, /"memoryStatus":"unchanged"/);
-  assert.equal(conversations.memories.list("student-a").length, 1);
+  assert.equal((await conversations.memories.list("student-a")).length, 1);
 });
 
-test("ticket release is idempotent and only frees its own owner slot", () => {
+test("ticket release is idempotent and only frees its own owner slot", async (t) => {
   const admission = new TutoringAdmission(2);
   const a = admission.admit("a");
   a.release();
@@ -397,23 +396,23 @@ test("ticket release is idempotent and only frees its own owner slot", () => {
 });
 
 test("a committed turn's late cleanup does not unlock a follow-up turn in the same conversation", async (t) => {
-  const db = openAgentDatabase(":memory:");
-  t.after(() => db.close());
-  const repository = new ConversationRepository(db);
-  const first = repository.begin("student-a", {
+  const db = await testDatabase(t);
+  const repository = await new ConversationRepository(db).init();
+  db.onClose(() => repository.executions.shutdown());
+  const first = await repository.begin("student-a", {
     messages: [{ role: "user", content: "问题" }],
   });
-  first.complete("解答");
+  await first.complete("解答");
   first.release();
-  const followUp = repository.begin("student-a", {
+  const followUp = await repository.begin("student-a", {
     conversationId: first.id,
     messages: [{ role: "user", content: "继续" }],
   });
   // The earlier turn's final cleanup runs after the follow-up has taken the lock.
   first.release();
-  assert.throws(
-    () =>
-      repository.begin("student-a", {
+  await assert.rejects(
+    async () =>
+      await repository.begin("student-a", {
         conversationId: first.id,
         messages: [{ role: "user", content: "再问" }],
       }),
@@ -423,11 +422,12 @@ test("a committed turn's late cleanup does not unlock a follow-up turn in the sa
 });
 
 test("capacity rejections do not consume the caller's per-minute model budget", async (t) => {
-  const db = openAgentDatabase(":memory:");
-  const conversations = new ConversationRepository(db);
+  const db = await testDatabase(t);
+  const conversations = await new ConversationRepository(db).init();
+  db.onClose(() => conversations.executions.shutdown());
   t.after(async () => {
     await conversations.executions.shutdown();
-    db.close();
+    await db.close();
   });
   let finish!: () => void;
   let hold = true;
@@ -488,8 +488,7 @@ test("capacity rejections do not consume the caller's per-minute model budget", 
 });
 
 test("a stalled stateless turn releases the shared slot at the execution deadline", async (t) => {
-  const db = openAgentDatabase(":memory:");
-  t.after(() => db.close());
+  const db = await testDatabase(t);
   const admission = new TutoringAdmission(1);
   const model = new MockLanguageModelV4({
     doStream: async ({ abortSignal }) => ({
@@ -508,7 +507,7 @@ test("a stalled stateless turn releases the shared slot at the execution deadlin
   });
   const app = createApp({
     model,
-    conversations: new ConversationRepository(db),
+    conversations: await new ConversationRepository(db).init(),
     tutoringAdmission: admission,
     streamEventFlushMs: 0,
   });
@@ -539,11 +538,12 @@ test("a stalled stateless turn releases the shared slot at the execution deadlin
 });
 
 test("a deadline that fires after the answer is saved does not report a timeout", async (t) => {
-  const db = openAgentDatabase(":memory:");
-  const conversations = new ConversationRepository(db);
+  const db = await testDatabase(t);
+  const conversations = await new ConversationRepository(db).init();
+  db.onClose(() => conversations.executions.shutdown());
   t.after(async () => {
     await conversations.executions.shutdown();
-    db.close();
+    await db.close();
   });
   let streamed = false,
     learning = false;
@@ -608,7 +608,7 @@ test("a deadline that fires after the answer is saved does not report a timeout"
   // The saved answer still ends with done, so the caller does not treat it as interrupted.
   assert.match(output, /event: done\ndata: .*"memoryStatus":"unavailable"/);
   assert.equal(
-    conversations.executions.detail("student-a", id).status,
+    (await conversations.executions.detail("student-a", id)).status,
     "completed",
   );
 });

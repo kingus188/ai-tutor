@@ -1,5 +1,7 @@
 import { createApp } from "../../src/app";
-import { openAgentDatabase } from "../../src/infra/db/agent.database";
+import { PGlite } from "@electric-sql/pglite";
+import { pgliteDatabase } from "../../src/infra/db/database";
+import { migrate } from "../../src/infra/db/migrations";
 import { ConversationRepository } from "../../src/modules/tutoring/conversation.repository";
 import { MockLanguageModelV4 } from "ai/test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -29,8 +31,11 @@ const model = new MockLanguageModelV4({ doStream: async () => ({ stream: new Rea
   controller.enqueue({ type: "finish", finishReason: { unified: "stop", raw: undefined }, usage: USAGE });
   controller.close();
 } }) }) });
-const db = openAgentDatabase(dbPath);
-const app = createApp({ model, conversations: new ConversationRepository(db), learningUrl: shared ? base : undefined });
+// An on-disk Postgres: the next process recovers it after this one is killed.
+const db = pgliteDatabase(await PGlite.create(dbPath));
+await migrate(db);
+const conversations = await new ConversationRepository(db).init();
+const app = createApp({ model, conversations, learningUrl: shared ? base : undefined });
 let id = process.env.DURABLE_TEST_CONVERSATION;
 let before: unknown;
 if (id) {
@@ -52,14 +57,15 @@ if (phase === "crash") {
   const after = await (await app.request(`/api/v1/tutoring/conversations/${id}`, { headers })).json();
   const originals = shared ? new SharedOriginals(id, base, token, false, new AbortController().signal) : undefined;
   if (originals) {
-    assert.equal(db.prepare("SELECT count(*) AS n FROM agent_durable_commits WHERE writes LIKE '%iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==%'").get()!.n, 0);
+    assert.equal((await db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_durable_commits WHERE writes LIKE '%iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==%'"))!.n, 0);
     await TutoringStorage.prepareReplay(db,id, originals);
   }
-  const storage = new TutoringStorage(db, id, originals);
+  const storage = await TutoringStorage.open(db, id, originals);
   const receipts = await storage.scanSubmissions({ conversationId: ROOT_CONVERSATION_ID, order: "ascending" }, 100, undefined, BACKGROUND_CONTEXT);
   const entries = await storage.scanEntries({ conversationId: ROOT_CONVERSATION_ID, order: "ascending" }, 500, undefined, BACKGROUND_CONTEXT);
   process.send?.({ id, text, before, after, prompt: model.doStreamCalls[0]?.prompt, inputs: receipts.items.filter((record) => record.type === "input").length, pending: receipts.items.filter((record) => record.status === "queued" || record.status === "placed").length, interruptedInputs: entries.items.filter((entry) => entry.kind === "pi.user" && JSON.stringify(entry.model).includes("中断的追问")).length });
   await storage.close(BACKGROUND_CONTEXT);
-  db.close();
+  await conversations.executions.shutdown();
+  await db.close();
   process.disconnect?.();
 }

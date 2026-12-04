@@ -1,6 +1,7 @@
 # 后端服务。复制到 /etc/systemd/system/ 后：systemctl enable --now ai-tutor-server
 [Unit]
 Description=AI Tutor Agent API (private)
+# Add postgresql.service here when the database runs on the same host.
 After=network-online.target
 Wants=network-online.target
 
@@ -8,10 +9,8 @@ Wants=network-online.target
 Type=simple
 User=aitutor
 WorkingDirectory=/opt/ai-tutor/current
-# 配置放在版本目录之外，升级时不会被覆盖
+# 配置放在版本目录之外，升级时不会被覆盖；必须包含 DATABASE_URL（PostgreSQL）
 EnvironmentFile=/opt/ai-tutor/.env
-# Keep the legacy fallback so existing EnvironmentFile paths still take priority.
-Environment=LEARNING_DATABASE_PATH=/opt/ai-tutor/data/learning.sqlite
 # node 路径以服务器上 `which node` 的结果为准
 ExecStart=/usr/bin/node server/index.js
 Restart=always

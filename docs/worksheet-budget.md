@@ -94,8 +94,11 @@ Windows、Node 26.13.0，每组使用新进程、真实 HTTP 和打包后的服�
 ```sh
 python scripts/worksheet-fixture.py /tmp/worksheet /path/to/Arial.ttf
 npm run build
-python scripts/worksheet-load.py /tmp/worksheet/1707-q85/body-30.json 2
+DATABASE_URL=postgres://user:password@127.0.0.1:5432/worksheet_load \
+  python scripts/worksheet-load.py /tmp/worksheet/1707-q85/body-30.json 2
 ```
+
+`DATABASE_URL` 指向一个可丢弃的 PostgreSQL 库，服务启动时自动建表。
 
 对已配置模型的隔离实例，可把同一个 `body-2.json` 或 `body-30.json` 直接 POST 到整卷接口，使用运行环境注入的 `X-Emenda-Analysis-Key`。从该实例的 `llm_calls` 按调用时间核对 `input_tokens`、`output_tokens` 和 `duration_ms`。30 页应返回 15 个题组；第 i 题的参考值为 `−(i + 0.25)`。题号除以 3 余 1 的作答正确，余 2 的作答漏了负号，整除的留白。每组核对第 i 张和第 i+15 张的来源及题目、作答区域。
 

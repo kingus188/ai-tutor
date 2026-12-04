@@ -2,5 +2,10 @@
 // 这个入口只有常量和类型，前端可以放心引用；校验规则在 "@ai-tutor/shared/schemas"。
 export * from "./constants";
 export type * from "./types";
-export type { ChatMessage, RecognizeProblemRequest, SolveProblemRequest, TutoringChatRequest } from "./schemas";
+export type {
+  ChatMessage,
+  RecognizeProblemRequest,
+  SolveProblemRequest,
+  TutoringChatRequest,
+} from "./schemas";
 export type * from "./llm-admin";

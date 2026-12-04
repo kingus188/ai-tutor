@@ -54,7 +54,7 @@ export class MemoryService {
     question: string,
     signal: AbortSignal,
   ): Promise<TutorMemory[]> {
-    const snapshot = this.repository.list(owner);
+    const snapshot = await this.repository.list(owner);
     if (!snapshot.length) return [];
     const ids = selectionSchema.parse(
       await this.ask(
@@ -65,16 +65,14 @@ export class MemoryService {
       ),
     );
     // A late selector must not restore a memory deleted or corrected while it ran.
-    return this.repository
-      .list(owner)
-      .filter(
-        (item) =>
-          ids.includes(item.id) &&
-          snapshot.some(
-            (previous) =>
-              previous.id === item.id && previous.version === item.version,
-          ),
-      );
+    return (await this.repository.list(owner)).filter(
+      (item) =>
+        ids.includes(item.id) &&
+        snapshot.some(
+          (previous) =>
+            previous.id === item.id && previous.version === item.version,
+        ),
+    );
   }
 
   async learn(
@@ -127,15 +125,15 @@ export class MemoryService {
   ): Promise<MemoryStatus> {
     let source;
     try {
-      source = this.repository.source(owner, conversationId, position);
+      source = await this.repository.source(owner, conversationId, position);
     } catch (error) {
       // The student cleared the conversation after its answer was committed.
       if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
         return "skipped";
       throw error;
     }
-    if (this.repository.processed(owner, source)) return "unchanged";
-    const latest = this.repository.snapshot(owner);
+    if (await this.repository.processed(owner, source)) return "unchanged";
+    const latest = await this.repository.snapshot(owner);
     // A manual correction or deletion since the answer was admitted still cancels learning.
     // Automatic changes from an earlier turn's late learning do not: learn from the latest set.
     const snapshot =
@@ -143,7 +141,7 @@ export class MemoryService {
       admittedSnapshot.manualRevision !== latest.manualRevision
         ? admittedSnapshot
         : latest;
-    this.repository.assertCurrent(owner, snapshot);
+    await this.repository.assertCurrent(owner, snapshot);
     const data = {
       userText: source.userText,
       answer: source.answer,
@@ -168,7 +166,7 @@ Do not extract from the teacher's answer alone. Do not store credentials, contac
     );
     signal.throwIfAborted();
     try {
-      return this.repository.apply(owner, source, plan, snapshot);
+      return await this.repository.apply(owner, source, plan, snapshot);
     } catch (error) {
       // Cleared while the model was extracting: nothing left to learn from.
       if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")

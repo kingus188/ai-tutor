@@ -40,11 +40,13 @@ export class QuestionDraft {
   readonly previous: QuestionAnnotation[];
   constructor(
     readonly messages: StoredChatMessage[],
+    /** Synchronous lookup of persisted assets; callers preload them (see `previousAssetIds`). */
     private readonly readAsset: (id: string) => QuestionAsset,
+    /** Persists the draft; a rejection (e.g. the execution ended) rejects the change. */
     private readonly onChange?: (state: {
       meta: QuestionMeta;
       assets: QuestionAsset[];
-    }) => void,
+    }) => void | Promise<void>,
     initial?: { meta: QuestionMeta; assets: QuestionAsset[] },
   ) {
     const previous = new Map<string, QuestionAnnotation>();
@@ -63,7 +65,20 @@ export class QuestionDraft {
     }
   }
 
-  record(inputs: z.infer<typeof questionInputSchema>[]) {
+  /** Asset IDs referenced by earlier turns' questions; preload them for `readAsset`. */
+  static previousAssetIds(messages: StoredChatMessage[]): string[] {
+    return [
+      ...new Set(
+        messages.flatMap((message) =>
+          (message.meta?.problems ?? []).flatMap(
+            (question) => question.assetIds,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  async record(inputs: z.infer<typeof questionInputSchema>[]) {
     const accepted = inputs.map((input) => {
       if (
         input.id &&
@@ -154,7 +169,7 @@ export class QuestionDraft {
       problems: [...next.values()],
     };
     this.checkBudget(meta, [...this.assets.values()]);
-    this.onChange?.({ meta, assets: [...this.assets.values()] });
+    await this.onChange?.({ meta, assets: [...this.assets.values()] });
     for (const question of accepted) this.recorded.set(question.id, question);
     return accepted.map(({ id, outcome }) => ({ id, outcome }));
   }
@@ -178,11 +193,11 @@ export class QuestionDraft {
     ];
   }
 
-  addAssets(assets: QuestionAsset[]) {
+  async addAssets(assets: QuestionAsset[]) {
     const next = [...this.assets.values(), ...assets];
     const meta = this.finish().meta;
     this.checkBudget(meta, next);
-    this.onChange?.({ meta, assets: next });
+    await this.onChange?.({ meta, assets: next });
     for (const asset of assets) this.assets.set(asset.id, asset);
   }
 
@@ -329,7 +344,7 @@ export function questionTools(
               id: randomUUID(),
               sourcePosition: imagePosition,
             }));
-            draft.addAssets(assets);
+            await draft.addAssets(assets);
             return assets.map(({ image: _, ...descriptor }) => descriptor);
           } catch {
             abortSignal?.throwIfAborted();

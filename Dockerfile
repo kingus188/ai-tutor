@@ -14,9 +14,7 @@ COPY --from=build /repo/apps/server/dist/index.js /app/server/index.js
 ENV NODE_ENV=production
 ENV HOST=127.0.0.1
 ENV PORT=8787
-# Preserve custom legacy paths supplied by existing runtime environment files.
-ENV LEARNING_DATABASE_PATH=/app/data/learning.sqlite
-VOLUME ["/app/data"]
+# All online state lives in PostgreSQL (DATABASE_URL); the container keeps no data.
 # No published web port: use a shared network namespace with the trusted caller.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "const host=process.env.HOST; const address=host.includes(':')?'['+host+']':host; fetch('http://'+address+':'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

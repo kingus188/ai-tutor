@@ -5,7 +5,7 @@ export default defineConfig({
   entry: ["src/index.ts"],
   format: ["esm"],
   target: "node22",
-  // node:sqlite 只能通过 node: 前缀导入，不能改写为第三方 sqlite 包。
+  // 保留 node: 前缀导入，避免被改写成同名第三方包。
   removeNodeProtocol: false,
   clean: true,
   // 合成一个文件，部署时只复制 index.js
