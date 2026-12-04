@@ -47,6 +47,15 @@ export function blobKey(owner: string, sha256: string) {
   const space = createHash("sha256").update(owner).digest("hex");
   return `images/${space}/${sha256}`;
 }
+/** The reference persisted for image bytes stored under their SHA-256. */
+export function blobReference(mimeType: string, sha256: string) {
+  return `${blobPrefix}${mimeType}:${sha256}`;
+}
+/** Parse a stored blob reference; undefined when the value is not one. */
+export function blobRef(ref: string) {
+  const match = BLOB.exec(ref);
+  return match ? { mimeType: match[1], sha256: match[2] } : undefined;
+}
 
 // Padding is optional in legacy callers. Keep media type in the key and never
 // use permissive base64 decoding to equate invalid inputs with valid photos.
@@ -173,7 +182,7 @@ export class SharedOriginals {
     // be, and is stored as its bytes.
     const bytes = Buffer.from(match[2], "base64");
     const hash = createHash("sha256").update(bytes).digest("hex");
-    const ref = `${blobPrefix}${match[1]}:${hash}`;
+    const ref = blobReference(match[1], hash);
     try {
       await this.vault.store.put(
         blobKey(this.vault.owner, hash),

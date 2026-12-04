@@ -1,0 +1,1023 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { backup, DatabaseSync } from "node:sqlite";
+import type { Database, Queryable } from "../infra/db/database";
+import type { ObjectStore } from "../infra/storage/object-store";
+import {
+  blobKey,
+  blobRef,
+  blobReference,
+} from "../modules/tutoring/shared-originals";
+
+/**
+ * Offline import of SQLite snapshots (AGENT/LEARNING databases of earlier releases)
+ * into PostgreSQL and the image object store. Every source row is merged three-way
+ * against the target and a ledger of the hash each row had when imported:
+ *
+ * - absent in the target: inserted;
+ * - identical: recorded only;
+ * - changed only in the source since its import: the target is updated;
+ * - changed only in the target: the target is kept;
+ * - changed on both sides, or a different row under the same identity: a conflict.
+ *
+ * A conversation and everything under it commit in one transaction, or not at all
+ * when any of its rows conflicts, so a re-run after an interruption or a commit
+ * failure continues where it stopped. Images are written before the rows that
+ * reference them; content addressing makes rewriting them harmless.
+ *
+ * The report carries identifiers, counts and hashes only, never student text.
+ */
+
+export interface ImportSource {
+  /** Stable name of the source database across runs, e.g. "agent" or "learning". */
+  label: string;
+  path: string;
+}
+
+export interface ImportOptions {
+  db: Database;
+  store: ObjectStore;
+  sources: ImportSource[];
+  /** Compute the report without writing to PostgreSQL or the object store. */
+  dryRun?: boolean;
+  log?: (line: string) => void;
+}
+
+type Row = Record<string, unknown>;
+type Merge = "3way" | "append" | "target" | "max";
+interface Spec {
+  table: string;
+  key: string[];
+  columns: string[];
+  defaults?: Row;
+  merge: Merge;
+  /** Rows of one conversation, selected by this column. */
+  conversation?: string;
+  /** Source order, so identity columns follow the original order. */
+  order?: string;
+}
+
+const CONVERSATION: Spec = {
+  table: "agent_conversations",
+  key: ["id"],
+  columns: [
+    "id",
+    "owner_id",
+    "title",
+    "created_at",
+    "updated_at",
+    "revision",
+    "deleted_at",
+  ],
+  defaults: { revision: 0, deleted_at: null },
+  merge: "3way",
+};
+// Children of a conversation, in foreign-key order.
+const CHILDREN: Spec[] = [
+  {
+    table: "agent_messages",
+    key: ["conversation_id", "position"],
+    columns: [
+      "conversation_id",
+      "position",
+      "role",
+      "content",
+      "image",
+      "meta",
+    ],
+    defaults: { meta: null },
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "position",
+  },
+  {
+    table: "agent_executions",
+    key: ["id"],
+    columns: [
+      "id",
+      "owner_id",
+      "conversation_id",
+      "status",
+      "request",
+      "base_revision",
+      "answer",
+      "error_code",
+      "process_key",
+      "updated_at",
+      "start_order",
+    ],
+    defaults: { answer: "", error_code: null },
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "start_order,rowid",
+  },
+  {
+    table: "agent_durable_commits",
+    key: ["conversation_id", "seq"],
+    columns: ["conversation_id", "seq", "format", "writes"],
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "seq",
+  },
+  {
+    table: "agent_question_assets",
+    key: ["id"],
+    columns: [
+      "id",
+      "owner_id",
+      "conversation_id",
+      "source_position",
+      "descriptor",
+      "image",
+    ],
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "rowid",
+  },
+  {
+    table: "agent_question_jobs",
+    key: ["id"],
+    columns: [
+      "id",
+      "owner_id",
+      "conversation_id",
+      "position",
+      "status",
+      "attempts",
+      "next_attempt_at",
+      "error_code",
+      "updated_at",
+      "result",
+    ],
+    defaults: {
+      result: null,
+      attempts: 0,
+      next_attempt_at: 0,
+      error_code: null,
+    },
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "rowid",
+  },
+  {
+    table: "agent_question_drafts",
+    key: ["execution_id"],
+    columns: [
+      "execution_id",
+      "owner_id",
+      "conversation_id",
+      "state",
+      "input_key",
+    ],
+    defaults: { input_key: "" },
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "rowid",
+  },
+  {
+    table: "agent_memory_sources",
+    key: ["owner_id", "conversation_id", "position"],
+    columns: ["owner_id", "conversation_id", "position", "processed_at"],
+    merge: "3way",
+    conversation: "conversation_id",
+    order: "rowid",
+  },
+];
+// Rows outside conversations, imported after all conversations.
+const OTHERS: Spec[] = [
+  {
+    table: "agent_memories",
+    key: ["id"],
+    columns: [
+      "id",
+      "owner_id",
+      "content",
+      "kind",
+      "provenance",
+      "status",
+      "source_conversation_id",
+      "source_position",
+      "source_quote",
+      "version",
+      "updated_at",
+    ],
+    defaults: {
+      provenance: "conversation",
+      status: "active",
+      source_conversation_id: null,
+      source_position: null,
+      source_quote: null,
+      version: 1,
+    },
+    merge: "3way",
+    order: "rowid",
+  },
+  // A counter that only invalidates memory snapshots: the larger value is safe.
+  {
+    table: "agent_memory_revisions",
+    key: ["owner_id"],
+    columns: ["owner_id", "revision"],
+    merge: "max",
+  },
+  {
+    table: "llm_calls",
+    key: ["id"],
+    columns: [
+      "at",
+      "operation",
+      "model_id",
+      "model",
+      "mode",
+      "status",
+      "error",
+      "attempt",
+      "first_output_ms",
+      "duration_ms",
+      "input_tokens",
+      "output_tokens",
+    ],
+    defaults: {
+      first_output_ms: null,
+      input_tokens: null,
+      output_tokens: null,
+    },
+    merge: "append",
+    order: "id",
+  },
+  {
+    table: "llm_model_settings",
+    key: ["id"],
+    columns: ["id", "value", "updated_at", "updated_by"],
+    merge: "3way",
+  },
+  {
+    table: "llm_model_settings_audit",
+    key: ["id"],
+    columns: ["at", "actor_id", "actor_name", "before", "after"],
+    merge: "append",
+    order: "id",
+  },
+  // Today's quota counters belong to the running service: never overwritten.
+  {
+    table: "llm_daily_usage",
+    key: ["id"],
+    columns: ["id", "day", "calls"],
+    merge: "target",
+  },
+  {
+    table: "llm_model_daily_usage",
+    key: ["model_id"],
+    columns: ["model_id", "day", "calls"],
+    merge: "target",
+  },
+];
+const MIGRATED = new Set(
+  [CONVERSATION, ...CHILDREN, ...OTHERS].map((spec) => spec.table),
+);
+// Agent tables a former release dropped itself; nothing reads them.
+const RETIRED = new Set([
+  "agent_question_operations",
+  "agent_question_analyses",
+]);
+
+type TableStatus = "migrated" | "archived" | "unknown";
+export interface TableReport {
+  table: string;
+  status: TableStatus;
+  rows: number;
+  /** Rows of the table in the target after the run (all sources and live data). */
+  targetRows?: number;
+  inserted?: number;
+  identical?: number;
+  updated?: number;
+  keptTarget?: number;
+  conflicts?: number;
+}
+export interface Discrepancy {
+  source: string;
+  kind:
+    | "conflict"
+    | "orphan"
+    | "undecodable-image"
+    | "unknown-table"
+    | "verification";
+  table?: string;
+  /** Row identity (IDs and positions only). */
+  key?: string;
+  detail: string;
+}
+export interface ImportReport {
+  version: 1;
+  dryRun: boolean;
+  startedAt: string;
+  finishedAt: string;
+  ok: boolean;
+  sources: {
+    label: string;
+    snapshotSha256: string;
+    tables: TableReport[];
+    conversations: {
+      source: number;
+      committed: number;
+      unchanged: number;
+      conflicted: number;
+    };
+  }[];
+  images: {
+    stored: number;
+    sharedOriginals: number;
+    verified: number;
+  };
+  reconciliation: {
+    /** Source conversations without a target row (conflicted ones excluded). */
+    missingConversations: number;
+    /** Conversations whose message order, roles, text hashes or images differ. */
+    mismatchedConversations: number;
+  };
+  discrepancies: Discrepancy[];
+}
+
+class ConflictError extends Error {}
+class Rollback extends Error {}
+class Orphan extends Error {}
+
+const DATA_URL =
+  /^data:(image\/[a-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
+const RAW_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const sha256 = (value: string | Uint8Array) =>
+  createHash("sha256").update(value).digest("hex");
+// PostgreSQL text cannot hold U+0000; the database layer stores U+FFFD instead.
+const storable = (value: unknown) =>
+  typeof value === "string" && value.includes("\u0000")
+    ? value.replaceAll("\u0000", "�")
+    : value;
+const normalize = (value: unknown) => {
+  if (typeof value === "bigint") return Number(value);
+  if (value instanceof Uint8Array) return Buffer.from(value).toString("base64");
+  return storable(value) ?? null;
+};
+const rowHash = (row: Row, columns: string[]) =>
+  sha256(JSON.stringify(columns.map((column) => normalize(row[column]))));
+
+function sniff(bytes: Uint8Array): string | undefined {
+  const head = Buffer.from(bytes.subarray(0, 12));
+  if (head.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")))
+    return "image/png";
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff)
+    return "image/jpeg";
+  if (
+    head.toString("latin1", 0, 4) === "RIFF" &&
+    head.toString("latin1", 8, 12) === "WEBP"
+  )
+    return "image/webp";
+  if (head.toString("latin1", 0, 4) === "GIF8") return "image/gif";
+  return undefined;
+}
+
+function decodeBase64(text: string) {
+  const bytes = Buffer.from(text, "base64");
+  // Only text that is exactly the encoding of its bytes is accepted.
+  if (
+    !bytes.length ||
+    bytes.toString("base64").replace(/=+$/, "") !== text.replace(/=+$/, "")
+  )
+    return undefined;
+  return bytes;
+}
+
+class Undecodable extends Error {}
+
+/** Image references and uploads of one run. */
+class Images {
+  stored = 0;
+  shared = 0;
+  /** owner → sha256s written or referenced in this run, to verify afterwards. */
+  readonly written = new Map<string, Set<string>>();
+  constructor(
+    private readonly store: ObjectStore,
+    private readonly dryRun: boolean,
+  ) {}
+
+  /**
+   * A stored reference for an image slot value; references pass through. With
+   * `write` false only the reference is computed (reconciliation).
+   */
+  async ref(owner: string, value: unknown, write = true): Promise<unknown> {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== "string") throw new Undecodable("not text");
+    if (value.startsWith("original:")) {
+      if (write) this.shared++;
+      return value;
+    }
+    if (value.startsWith("blob:")) {
+      if (!blobRef(value)) throw new Undecodable("malformed blob reference");
+      return value;
+    }
+    const match = DATA_URL.exec(value);
+    if (match) return this.put(owner, match[1], match[2], write);
+    // Image content stored without a data URL prefix.
+    if (RAW_BASE64.test(value)) return this.put(owner, undefined, value, write);
+    throw new Undecodable("not an image data URL");
+  }
+
+  /** Base64 content of a known type (SDK image blocks), returned as a reference. */
+  async put(
+    owner: string,
+    mimeType: string | undefined,
+    base64: string,
+    write = true,
+  ) {
+    const bytes = decodeBase64(base64);
+    if (!bytes) throw new Undecodable("invalid base64");
+    const type = mimeType ?? sniff(bytes);
+    if (!type) throw new Undecodable("unrecognized image content");
+    const hash = sha256(bytes);
+    if (!write) return blobReference(type, hash);
+    if (!this.dryRun) await this.store.put(blobKey(owner, hash), bytes, type);
+    this.stored++;
+    let set = this.written.get(owner);
+    if (!set) this.written.set(owner, (set = new Set()));
+    set.add(hash);
+    return blobReference(type, hash);
+  }
+}
+
+/** Rewrite the image slots of a source row into references (or fail as undecodable). */
+async function convertRow(
+  spec: Spec,
+  row: Row,
+  owner: string,
+  images: Images,
+): Promise<Row> {
+  const out: Row = {};
+  for (const column of spec.columns)
+    out[column] = normalize(
+      column in row ? row[column] : spec.defaults?.[column],
+    );
+  switch (spec.table) {
+    case "agent_messages":
+    case "agent_question_assets":
+      out.image = await images.ref(owner, out.image);
+      break;
+    case "agent_executions": {
+      const request = JSON.parse(String(out.request));
+      for (const message of request.messages ?? [])
+        if (message.image)
+          message.image = await images.ref(owner, message.image);
+      out.request = JSON.stringify(request);
+      break;
+    }
+    case "agent_question_drafts": {
+      const state = JSON.parse(String(out.state));
+      for (const asset of state.assets ?? [])
+        if (asset.image) asset.image = await images.ref(owner, asset.image);
+      out.state = JSON.stringify(state);
+      break;
+    }
+    case "agent_durable_commits":
+      out.writes = await convertJournal(String(out.writes), owner, images);
+      break;
+  }
+  return out;
+}
+
+/** Re-encode a journal with its inline image blocks stored by reference. */
+async function convertJournal(text: string, owner: string, images: Images) {
+  const record = JSON.parse(text);
+  const writes = Array.isArray(record) ? record : record?.writes;
+  if (!Array.isArray(writes)) throw new Undecodable("unsupported journal");
+  const refs = new Set<string>(
+    Array.isArray(record.refs)
+      ? record.refs.map(String)
+      : Array.isArray(record.originalIds)
+        ? record.originalIds.map((id: unknown) => `original:${String(id)}`)
+        : [],
+  );
+  const blocks: { mimeType: string; data: string }[] = [];
+  JSON.stringify(writes, (_key, value) => {
+    if (value?.type === "image" && typeof value.data === "string")
+      blocks.push(value);
+    return value;
+  });
+  for (const block of blocks) {
+    if (block.data.startsWith("original:") || block.data.startsWith("blob:")) {
+      refs.add(block.data);
+      continue;
+    }
+    block.data = await images.put(owner, block.mimeType, block.data);
+    refs.add(block.data);
+  }
+  if (!refs.size) return JSON.stringify(writes);
+  const all = [...refs];
+  return all.every((ref) => ref.startsWith("original:"))
+    ? JSON.stringify({
+        version: 1,
+        originalIds: all.map((ref) => ref.slice("original:".length)),
+        writes,
+      })
+    : JSON.stringify({ version: 2, refs: all, writes });
+}
+
+interface Counters {
+  inserted: number;
+  identical: number;
+  updated: number;
+  keptTarget: number;
+  conflicts: number;
+}
+
+/** Merge one converted row; throws ConflictError when both sides changed it. */
+async function mergeRow(
+  tx: Queryable,
+  source: string,
+  spec: Spec,
+  sourceKey: string,
+  row: Row,
+  counters: Counters,
+): Promise<void> {
+  const hash = rowHash(row, spec.columns);
+  const ledger = await tx.one<{ row_hash: string; target_key: string | null }>(
+    "SELECT row_hash,target_key FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
+    [source, spec.table, sourceKey],
+  );
+  const record = (targetKey: string | null = null) =>
+    tx.run(
+      `INSERT INTO agent_import_ledger(source,table_name,row_key,row_hash,target_key,imported_at)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(source,table_name,row_key)
+      DO UPDATE SET row_hash=excluded.row_hash,target_key=COALESCE(excluded.target_key,agent_import_ledger.target_key),imported_at=excluded.imported_at`,
+      [source, spec.table, sourceKey, hash, targetKey, Date.now()],
+    );
+  const names = spec.columns.join(",");
+  const values = spec.columns.map((column) => row[column]);
+  const placeholders = spec.columns
+    .map((_, index) => `$${index + 1}`)
+    .join(",");
+  if (spec.merge === "append") {
+    // Log rows get new identities in the target; the ledger maps them.
+    if (ledger) {
+      counters.identical++;
+      return;
+    }
+    const inserted = await tx.one<{ id: number }>(
+      `INSERT INTO ${spec.table}(${names}) VALUES(${placeholders}) RETURNING id`,
+      values,
+    );
+    await record(String(inserted!.id));
+    counters.inserted++;
+    return;
+  }
+  const where = spec.key
+    .map((column, index) => `${column}=$${index + 1}`)
+    .join(" AND ");
+  const keyValues = spec.key.map((column) => row[column]);
+  const target = await tx.one<Row>(
+    `SELECT ${names} FROM ${spec.table} WHERE ${where}`,
+    keyValues,
+  );
+  if (!target) {
+    if (ledger && ledger.row_hash === hash) {
+      // Imported before and removed by the service since (e.g. a finished draft).
+      counters.keptTarget++;
+      return;
+    }
+    if (ledger) {
+      counters.conflicts++;
+      throw new ConflictError("removed in target, changed in source");
+    }
+    await tx.run(
+      `INSERT INTO ${spec.table}(${names}) VALUES(${placeholders})`,
+      values,
+    );
+    await record();
+    counters.inserted++;
+    return;
+  }
+  const targetHash = rowHash(target, spec.columns);
+  if (targetHash === hash) {
+    await record();
+    counters.identical++;
+    return;
+  }
+  if (spec.merge === "target") {
+    counters.keptTarget++;
+    return;
+  }
+  const assignments = spec.columns
+    .filter((column) => !spec.key.includes(column))
+    .map((column) => `${column}=$${spec.columns.indexOf(column) + 1}`);
+  const keyWhere = spec.key
+    .map((column) => `${column}=$${spec.columns.indexOf(column) + 1}`)
+    .join(" AND ");
+  if (spec.merge === "max") {
+    await tx.run(
+      `UPDATE ${spec.table} SET revision=GREATEST(revision,$2) WHERE ${keyWhere}`,
+      values,
+    );
+    await record();
+    counters.updated++;
+    return;
+  }
+  if (ledger?.row_hash === targetHash) {
+    // Unchanged in the target since its import: the source's newer state applies.
+    await tx.run(
+      `UPDATE ${spec.table} SET ${assignments.join(",")} WHERE ${keyWhere}`,
+      values,
+    );
+    await record();
+    counters.updated++;
+    return;
+  }
+  if (ledger?.row_hash === hash) {
+    counters.keptTarget++;
+    return;
+  }
+  counters.conflicts++;
+  throw new ConflictError(
+    ledger ? "changed on both sides" : "different row with the same identity",
+  );
+}
+
+function snapshot(path: string, directory: string) {
+  // A backup reads a consistent state, including transactions committed to the WAL.
+  const copy = join(directory, `${sha256(path).slice(0, 16)}.sqlite`);
+  const source = new DatabaseSync(path, { readOnly: true });
+  return backup(source, copy)
+    .then(() => copy)
+    .finally(() => source.close());
+}
+
+const keyOf = (spec: Spec, row: Row) =>
+  spec.merge === "append"
+    ? String(row.id)
+    : spec.key.map((column) => String(row[column])).join("/");
+
+export async function importSqlite(
+  options: ImportOptions,
+): Promise<ImportReport> {
+  const { db, store, dryRun = false } = options;
+  const log = options.log ?? (() => {});
+  const startedAt = new Date().toISOString();
+  const images = new Images(store, dryRun);
+  const discrepancies: Discrepancy[] = [];
+  const report: ImportReport = {
+    version: 1,
+    dryRun,
+    startedAt,
+    finishedAt: "",
+    ok: false,
+    sources: [],
+    images: { stored: 0, sharedOriginals: 0, verified: 0 },
+    reconciliation: { missingConversations: 0, mismatchedConversations: 0 },
+    discrepancies,
+  };
+  // Conversations whose rows reached the target in this run, for reconciliation.
+  const imported: { source: DatabaseSync; id: string; label: string }[] = [];
+  const opened: DatabaseSync[] = [];
+  const directory = mkdtempSync(join(tmpdir(), "ai-tutor-import-"));
+  // One unit of work: a conversation with everything under it, or one other row. A
+  // dry run makes each a savepoint of one transaction that is rolled back at the end,
+  // so later units still see earlier ones (e.g. a memory and its conversation).
+  let unit = (fn: (tx: Queryable) => Promise<void>) => db.transaction(fn);
+  const importAll = async () => {
+    for (const { label, path } of options.sources) {
+      const copy = await snapshot(path, directory);
+      const source = new DatabaseSync(copy, { readOnly: true });
+      opened.push(source);
+      const tables = (
+        source
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+          )
+          .all() as { name: string }[]
+      ).map((row) => row.name);
+      const count = (table: string) =>
+        Number(
+          (
+            source.prepare(`SELECT count(*) AS n FROM "${table}"`).get() as {
+              n: number;
+            }
+          ).n,
+        );
+      const counters = new Map<string, Counters>();
+      const tableReports: TableReport[] = tables.map((table) => {
+        if (MIGRATED.has(table)) {
+          const counter = {
+            inserted: 0,
+            identical: 0,
+            updated: 0,
+            keptTarget: 0,
+            conflicts: 0,
+          };
+          counters.set(table, counter);
+          return {
+            table,
+            status: "migrated" as const,
+            rows: count(table),
+            ...counter,
+          };
+        }
+        const agentLike = /^(agent|llm)_/.test(table) && !RETIRED.has(table);
+        if (agentLike)
+          discrepancies.push({
+            source: label,
+            kind: "unknown-table",
+            table,
+            detail: "table of the agent schema this release does not know",
+          });
+        // Accounts (auth_*), retired learning modules and retired agent tables are
+        // archived with the source file, never imported.
+        return {
+          table,
+          status: agentLike ? ("unknown" as const) : ("archived" as const),
+          rows: count(table),
+        };
+      });
+      const has = (table: string) => counters.has(table);
+      const rows = (spec: Spec, where = "", params: unknown[] = []) =>
+        has(spec.table)
+          ? (source
+              .prepare(
+                `SELECT rowid AS __rowid, * FROM "${spec.table}" ${where} ${spec.order ? `ORDER BY ${spec.order}` : ""}`,
+              )
+              .all(...(params as never[])) as Row[])
+          : [];
+      const conversations = rows(CONVERSATION, "", []);
+      const ids = new Set(conversations.map((row) => String(row.id)));
+      // Rows that belong to no conversation of this source cannot be placed.
+      for (const spec of CHILDREN) {
+        if (!has(spec.table)) continue;
+        for (const row of rows(spec).filter(
+          (row) => !ids.has(String(row[spec.conversation!])),
+        ))
+          discrepancies.push({
+            source: label,
+            kind: "orphan",
+            table: spec.table,
+            key: keyOf(spec, row),
+            detail: "conversation missing in source",
+          });
+      }
+      const summary = {
+        source: conversations.length,
+        committed: 0,
+        unchanged: 0,
+        conflicted: 0,
+      };
+      for (const conversation of conversations) {
+        const id = String(conversation.id);
+        const owner = String(conversation.owner_id);
+        let converted: { spec: Spec; key: string; row: Row }[];
+        try {
+          converted = [
+            {
+              spec: CONVERSATION,
+              key: id,
+              row: await convertRow(CONVERSATION, conversation, owner, images),
+            },
+          ];
+          for (const spec of CHILDREN)
+            for (const row of rows(spec, `WHERE "${spec.conversation}"=?`, [
+              id,
+            ]))
+              converted.push({
+                spec,
+                key: keyOf(spec, row),
+                row: await convertRow(spec, row, owner, images),
+              });
+        } catch (error) {
+          if (!(error instanceof Undecodable)) throw error;
+          summary.conflicted++;
+          discrepancies.push({
+            source: label,
+            kind: "undecodable-image",
+            table: CONVERSATION.table,
+            key: id,
+            detail: error.message,
+          });
+          continue;
+        }
+        const before = converted.map(({ spec }) => ({
+          ...counters.get(spec.table)!,
+        }));
+        let changed = false;
+        try {
+          await unit(async (tx) => {
+            for (const { spec, key, row } of converted) {
+              const counter = counters.get(spec.table)!;
+              const untouched = counter.inserted + counter.updated;
+              try {
+                await mergeRow(tx, label, spec, key, row, counter);
+              } catch (error) {
+                if (error instanceof ConflictError)
+                  throw Object.assign(error, { table: spec.table, key });
+                throw error;
+              }
+              if (counter.inserted + counter.updated !== untouched)
+                changed = true;
+            }
+          });
+        } catch (error) {
+          if (error instanceof ConflictError) {
+            // Nothing of this conversation was written; restore the counts.
+            converted.forEach(({ spec }, index) => {
+              const counter = counters.get(spec.table)!;
+              const conflicts = counter.conflicts;
+              Object.assign(counter, before[index], { conflicts });
+            });
+            summary.conflicted++;
+            const where = error as ConflictError & {
+              table: string;
+              key: string;
+            };
+            discrepancies.push({
+              source: label,
+              kind: "conflict",
+              table: where.table,
+              key: `${id}:${where.key}`,
+              detail: error.message,
+            });
+            continue;
+          }
+          throw error;
+        }
+        if (changed) summary.committed++;
+        else summary.unchanged++;
+        imported.push({ source, id, label });
+        log(
+          `${label}: conversation ${id} ${changed ? "imported" : "unchanged"}`,
+        );
+      }
+      // Memories, counters and logs, after the conversations they may reference.
+      for (const spec of OTHERS) {
+        const counter = counters.get(spec.table);
+        if (!counter) continue;
+        for (const raw of rows(spec)) {
+          const key = keyOf(spec, raw);
+          const row = await convertRow(spec, raw, "", images);
+          try {
+            await unit(async (tx) => {
+              if (
+                spec.table === "agent_memories" &&
+                row.source_conversation_id !== null &&
+                !(await tx.one(
+                  "SELECT 1 FROM agent_conversations WHERE id=$1",
+                  [row.source_conversation_id],
+                ))
+              )
+                throw new Orphan();
+              await mergeRow(tx, label, spec, key, row, counter);
+            });
+          } catch (error) {
+            if (error instanceof Orphan)
+              discrepancies.push({
+                source: label,
+                kind: "orphan",
+                table: spec.table,
+                key,
+                detail: "source conversation not in target",
+              });
+            else if (error instanceof ConflictError)
+              discrepancies.push({
+                source: label,
+                kind: "conflict",
+                table: spec.table,
+                key,
+                detail: error.message,
+              });
+            else throw error;
+          }
+        }
+      }
+      for (const table of tableReports)
+        Object.assign(table, counters.get(table.table));
+      report.sources.push({
+        label,
+        snapshotSha256: sha256(readFileSync(copy)),
+        tables: tableReports,
+        conversations: summary,
+      });
+    }
+  };
+  try {
+    if (dryRun)
+      await db
+        .transaction(async (outer) => {
+          unit = async (fn) => {
+            await outer.run("SAVEPOINT unit");
+            try {
+              await fn(outer);
+              await outer.run("RELEASE SAVEPOINT unit");
+            } catch (error) {
+              await outer.run("ROLLBACK TO SAVEPOINT unit");
+              throw error;
+            }
+          };
+          await importAll();
+          throw new Rollback();
+        })
+        .catch((error) => {
+          if (!(error instanceof Rollback)) throw error;
+        });
+    else await importAll();
+    if (!dryRun) {
+      await reconcile(db, imported, images, report);
+      // Every image written in this run reads back with the bytes of its address.
+      for (const [owner, hashes] of images.written)
+        for (const hash of hashes) {
+          const bytes = await store.get(blobKey(owner, hash));
+          if (bytes && sha256(bytes) === hash) report.images.verified++;
+          else
+            discrepancies.push({
+              source: "",
+              kind: "verification",
+              key: hash,
+              detail: bytes
+                ? "object bytes do not match their hash"
+                : "object missing",
+            });
+        }
+    }
+    for (const source of report.sources)
+      for (const table of source.tables.filter((t) => t.status === "migrated"))
+        table.targetRows = Number(
+          (await db.one<{ n: number }>(
+            `SELECT count(*)::int AS n FROM ${table.table}`,
+          ))!.n,
+        );
+    report.images.stored = images.stored;
+    report.images.sharedOriginals = images.shared;
+    report.ok = discrepancies.length === 0;
+    report.finishedAt = new Date().toISOString();
+    return report;
+  } finally {
+    for (const source of opened) source.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Compare each imported conversation's message sequence between source and target. */
+async function reconcile(
+  db: Database,
+  imported: { source: DatabaseSync; id: string; label: string }[],
+  images: Images,
+  report: ImportReport,
+) {
+  for (const { source, id, label } of imported) {
+    const target = await db.query<Row>(
+      "SELECT position,role,content,image FROM agent_messages WHERE conversation_id=$1 ORDER BY position",
+      [id],
+    );
+    if (
+      !(await db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [id]))
+    ) {
+      report.reconciliation.missingConversations++;
+      report.discrepancies.push({
+        source: label,
+        kind: "verification",
+        table: CONVERSATION.table,
+        key: id,
+        detail: "conversation missing in target",
+      });
+      continue;
+    }
+    const owner = String(
+      (
+        source
+          .prepare("SELECT owner_id FROM agent_conversations WHERE id=?")
+          .get(id) as Row
+      ).owner_id,
+    );
+    const messages = source
+      .prepare(
+        "SELECT position,role,content,image FROM agent_messages WHERE conversation_id=? ORDER BY position",
+      )
+      .all(id) as Row[];
+    // The target may hold later turns (made after a cutover); the source's must lead it.
+    const fingerprint = async (row: Row, convert: boolean) =>
+      JSON.stringify([
+        Number(row.position),
+        row.role,
+        sha256(String(normalize(row.content))),
+        convert
+          ? await images.ref(owner, row.image ?? null, false)
+          : (row.image ?? null),
+      ]);
+    let same = messages.length <= target.length;
+    for (let index = 0; same && index < messages.length; index++)
+      same =
+        (await fingerprint(messages[index], true)) ===
+        (await fingerprint(target[index], false));
+    if (!same) {
+      report.reconciliation.mismatchedConversations++;
+      report.discrepancies.push({
+        source: label,
+        kind: "verification",
+        table: "agent_messages",
+        key: id,
+        detail: "message order, roles, text or images differ from the source",
+      });
+    }
+  }
+}

@@ -18,9 +18,11 @@ mkdir -p release
 mkdir "$OUT"
 mkdir "$OUT/server" "$OUT/deploy"
 cp apps/server/dist/index.js "$OUT/server/index.js"
+cp apps/server/dist/migrate.js "$OUT/server/migrate.js"
 cp .env.example "$OUT/.env.example"
 cp deploy/ai-tutor-server.service "$OUT/deploy/"
 cp docs/deploy.md "$OUT/DEPLOY.md"
+cp docs/migration.md "$OUT/MIGRATION.md"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 if [[ "$(uname)" == "Darwin" ]]; then
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "release/$NAME.tar.gz" -C release "$NAME"

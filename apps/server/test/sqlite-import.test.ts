@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import { MemoryObjectStore } from "../src/infra/storage/object-store";
+import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
+import { blobKey } from "../src/modules/tutoring/shared-originals";
+import { importSqlite } from "../src/tools/sqlite-import";
+import { rejectInserts, testDatabase } from "./support/database";
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
+const PNG2 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+const IMAGE = `data:image/png;base64,${PNG}`;
+const sha = (base64: string) => createHash("sha256").update(Buffer.from(base64, "base64")).digest("hex");
+const OWNER = "ruoyu:student:a";
+const SECRET = "学生原文-不应出现在报告里";
+
+// The SQLite schema of the last SQLite release, before its additive columns.
+function legacy(path: string, options: { early?: boolean } = {}) {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE agent_conversations (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+      ${options.early ? "" : ", deleted_at INTEGER"});
+    CREATE TABLE agent_messages (conversation_id TEXT NOT NULL REFERENCES agent_conversations(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, image TEXT
+      ${options.early ? "" : ", meta TEXT"}, PRIMARY KEY(conversation_id,position));
+    CREATE TABLE agent_executions (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      status TEXT NOT NULL, request TEXT NOT NULL, base_revision INTEGER NOT NULL, answer TEXT NOT NULL DEFAULT '',
+      error_code TEXT, process_key TEXT NOT NULL, updated_at INTEGER NOT NULL, start_order INTEGER NOT NULL);
+    CREATE TABLE agent_durable_commits (conversation_id TEXT NOT NULL, seq INTEGER NOT NULL,
+      format INTEGER NOT NULL CHECK(format=1), writes TEXT NOT NULL, PRIMARY KEY(conversation_id,seq));
+    CREATE TABLE agent_memories (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, content TEXT NOT NULL, kind TEXT NOT NULL,
+      provenance TEXT NOT NULL DEFAULT 'conversation', status TEXT NOT NULL DEFAULT 'active',
+      source_conversation_id TEXT, source_position INTEGER, source_quote TEXT, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL);
+    CREATE TABLE agent_memory_sources (owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, position INTEGER NOT NULL,
+      processed_at INTEGER NOT NULL, PRIMARY KEY(owner_id,conversation_id,position));
+    CREATE TABLE agent_memory_revisions (owner_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+    CREATE TABLE agent_question_assets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      source_position INTEGER NOT NULL, descriptor TEXT NOT NULL, image TEXT NOT NULL);
+    CREATE TABLE agent_question_drafts (execution_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL, state TEXT NOT NULL);
+    CREATE TABLE llm_calls(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, operation TEXT NOT NULL, model_id TEXT NOT NULL,
+      model TEXT NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL, error TEXT NOT NULL, attempt INTEGER NOT NULL,
+      first_output_ms INTEGER, duration_ms INTEGER NOT NULL, input_tokens INTEGER, output_tokens INTEGER);
+    CREATE TABLE llm_model_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
+    CREATE TABLE llm_daily_usage (id INTEGER PRIMARY KEY CHECK(id=1), day TEXT NOT NULL, calls INTEGER NOT NULL);
+  `);
+  return db;
+}
+
+const conversation = (db: DatabaseSync, id: string, messages: [string, string, string | null][], extra: { deleted?: number; owner?: string } = {}) => {
+  db.prepare(`INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision${extra.deleted ? ",deleted_at" : ""}) VALUES(?,?,?,?,?,?${extra.deleted ? ",?" : ""})`)
+    .run(...([id, extra.owner ?? OWNER, "标题", 1000, 2000, Math.ceil(messages.length / 2), ...(extra.deleted ? [extra.deleted] : [])] as never[]));
+  messages.forEach(([role, content, image], position) =>
+    db.prepare("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES(?,?,?,?,?)").run(id, position, role, content, image));
+};
+
+const ID = { text: "00000000-0000-4000-8000-000000000001", image: "00000000-0000-4000-8000-000000000002", cleared: "00000000-0000-4000-8000-000000000003" };
+
+async function fixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "ai-tutor-import-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // The current database only has a text conversation...
+  const current = legacy(join(directory, "agent.sqlite"), { early: true });
+  conversation(current, ID.text, [["user", `${SECRET} 1+1`, null], ["assistant", "2", null]]);
+  current.prepare("INSERT INTO llm_calls(at,operation,model_id,model,mode,status,error,attempt,duration_ms) VALUES(1,'chat','m','m','stream','ok','',1,10)").run();
+  current.prepare("INSERT INTO llm_model_settings VALUES(1,'{\"order\":[\"m\"]}',5,'admin')").run();
+  current.prepare("INSERT INTO llm_daily_usage VALUES(1,'2026-12-01',3)").run();
+  // ...the old learning database alone has conversations with images and cleared messages,
+  // plus account and learning-module tables that are archived, not imported.
+  const old = legacy(join(directory, "learning.sqlite"));
+  conversation(old, ID.image, [["user", `${SECRET} 看图`, IMAGE], ["assistant", "答", null], ["user", "原图", "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"], ["assistant", "答2", null]]);
+  conversation(old, ID.cleared, [["user", "已清空", PNG2], ["assistant", "答", null]], { deleted: 3000 });
+  old.prepare("INSERT INTO agent_executions VALUES(?,?,?,?,?,?,?,?,?,?,?)").run("e1", OWNER, ID.image, "completed", JSON.stringify({ messages: [{ role: "user", content: SECRET, image: IMAGE }] }), 0, "答", null, "p", 2000, 1);
+  old.prepare("INSERT INTO agent_durable_commits VALUES(?,?,?,?)").run(ID.image, 1, 1, JSON.stringify({ version: 1, originalIds: ["4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"], writes: [{ op: "append", value: [{ type: "image", mimeType: "image/png", data: PNG }, { type: "image", mimeType: "image/png", data: "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33" }] }] }));
+  old.prepare("INSERT INTO agent_question_assets VALUES(?,?,?,?,?,?)").run("a1", OWNER, ID.image, 0, "{}", `data:image/png;base64,${PNG2}`);
+  old.prepare("INSERT INTO agent_question_drafts VALUES(?,?,?,?)").run("e1", OWNER, ID.image, JSON.stringify({ meta: {}, assets: [{ id: "a1", image: PNG2 }] }));
+  old.prepare("INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)").run("m1", OWNER, "记忆", "fact", ID.image, 0, "看图", 2000);
+  old.prepare("INSERT INTO agent_memory_sources VALUES(?,?,?,?)").run(OWNER, ID.image, 0, 2000);
+  old.prepare("INSERT INTO agent_memory_revisions VALUES(?,?)").run(OWNER, 2);
+  old.exec(`CREATE TABLE auth_users (id TEXT, name TEXT); INSERT INTO auth_users VALUES('u','n');
+    CREATE TABLE mistakes (id TEXT); INSERT INTO mistakes VALUES('x'),('y');`);
+  // Left open on purpose: the snapshot must include what sits committed in the WAL.
+  t.after(() => { current.close(); old.close(); });
+  const db = await testDatabase(t);
+  const store = new MemoryObjectStore();
+  const sources = [{ label: "agent", path: join(directory, "agent.sqlite") }, { label: "learning", path: join(directory, "learning.sqlite") }];
+  const run = (dryRun = false) => importSqlite({ db, store, sources, dryRun });
+  return { db, store, current, old, run, directory };
+}
+
+const inline = async (db: Awaited<ReturnType<typeof testDatabase>>) => {
+  const columns = await db.query<{ table_name: string; column_name: string }>("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND data_type='text'");
+  for (const { table_name, column_name } of columns)
+    if (await db.one(`SELECT 1 FROM "${table_name}" WHERE "${column_name}" LIKE '%iVBORw0KGgo%' LIMIT 1`)) return `${table_name}.${column_name}`;
+  return undefined;
+};
+
+test("imports every source with images by reference, archives retired tables and keeps soft deletes", async (t) => {
+  const f = await fixture(t);
+  const report = await f.run();
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  const tables = (label: string) => Object.fromEntries(report.sources.find((s) => s.label === label)!.tables.map((table) => [table.table, table]));
+  assert.deepEqual([tables("learning").auth_users.status, tables("learning").auth_users.rows], ["archived", 1]);
+  assert.deepEqual([tables("learning").mistakes.status, tables("learning").mistakes.rows], ["archived", 2]);
+  assert.equal(tables("learning").agent_messages.inserted, 6);
+  assert.equal(tables("agent").agent_messages.inserted, 2);
+  assert.equal(tables("agent").agent_messages.targetRows, 8);
+  // Rows, IDs and order match; images are references whose objects read back exactly.
+  assert.deepEqual((await f.db.query<{ id: string }>("SELECT id FROM agent_conversations ORDER BY id")).map((row) => row.id), [ID.text, ID.image, ID.cleared]);
+  assert.equal(await inline(f.db), undefined);
+  assert.equal(report.images.verified, 2);
+  assert.deepEqual([...f.store.objects.keys()].sort(), [blobKey(OWNER, sha(PNG)), blobKey(OWNER, sha(PNG2))].sort());
+  assert.equal(report.reconciliation.mismatchedConversations, 0);
+  const conversations = await new ConversationRepository(f.db, f.store).init();
+  t.after(() => conversations.executions.shutdown());
+  assert.deepEqual((await conversations.detail(OWNER, ID.image)).messages.map((m) => m.image), [`blob:image/png:${sha(PNG)}`, undefined, "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33", undefined]);
+  await assert.rejects(conversations.detail(OWNER, ID.cleared), { code: "CONVERSATION_NOT_FOUND" });
+  const journal = (await f.db.one<{ writes: string }>("SELECT writes FROM agent_durable_commits"))!.writes;
+  assert.match(journal, /^\{"version":2,"refs":\["original:4f2b8f6c/);
+  assert.match((await f.db.one<{ state: string }>("SELECT state FROM agent_question_drafts"))!.state, new RegExp(`blob:image/png:${sha(PNG2)}`));
+  assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_memory_revisions"))!.revision, 2);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM llm_calls"))!.n, 1);
+  // The report names tables, IDs and counts, never student text.
+  assert.doesNotMatch(JSON.stringify(report), new RegExp(`${SECRET}|记忆|看图`));
+});
+
+test("repeat runs, an interrupted upload and a failed commit all resume to the same result", async (t) => {
+  const f = await fixture(t);
+  f.store.failNextPuts = 1;
+  await assert.rejects(f.run(), /synthetic object store failure/);
+  const undo = await rejectInserts(f.db, "agent_messages", `NEW.conversation_id='${ID.cleared}'`, "synthetic commit failure");
+  await assert.rejects(f.run(), /synthetic commit failure/);
+  // The conversation committed before the failure stays; the failed one wrote nothing.
+  assert.ok(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.image]));
+  assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.cleared]), undefined);
+  await undo();
+  const resumed = await f.run();
+  assert.equal(resumed.ok, true, JSON.stringify(resumed.discrepancies));
+  const again = await f.run();
+  assert.equal(again.ok, true);
+  for (const source of again.sources) {
+    for (const table of source.tables.filter((table) => table.status === "migrated"))
+      assert.equal((table.inserted ?? 0) + (table.updated ?? 0), 0, `${source.label}.${table.table}`);
+    assert.equal(source.conversations.committed, 0);
+  }
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_messages"))!.n, 8);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM llm_calls"))!.n, 1);
+});
+
+test("a re-cutover merges rollback-period data into the live target and reports conversations changed on both sides", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.run()).ok, true);
+  // After the cutover the live service adds a turn to the text conversation and changes settings.
+  await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content) VALUES($1,2,'user','新问'),($1,3,'assistant','新答')", [ID.text]);
+  await f.db.run("UPDATE agent_conversations SET revision=2,updated_at=9000 WHERE id=$1", [ID.text]);
+  await f.db.run("UPDATE llm_daily_usage SET day='2026-12-05',calls=1");
+  // During a rollback the old release adds turns to both conversations and a new one.
+  conversation(f.current, "00000000-0000-4000-8000-000000000004", [["user", "回滚期间", IMAGE], ["assistant", "答", null]]);
+  f.current.prepare("INSERT INTO agent_messages VALUES(?,2,'user','回滚追问',NULL)").run(ID.text);
+  f.current.prepare("UPDATE agent_conversations SET revision=2,updated_at=8000 WHERE id=?").run(ID.text);
+  f.old.prepare("INSERT INTO agent_messages VALUES(?,4,'user','回滚追问',NULL,NULL),(?,5,'assistant','答3',NULL,NULL)").run(ID.image, ID.image);
+  f.old.prepare("UPDATE agent_conversations SET revision=3,updated_at=8000 WHERE id=?").run(ID.image);
+  f.current.prepare("UPDATE llm_daily_usage SET calls=9").run();
+  const report = await f.run();
+  assert.equal(report.ok, false);
+  // Changed on both sides: reported, nothing of it overwritten.
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.key?.split(":")[0]]), [["conflict", ID.text]]);
+  assert.deepEqual((await f.db.query<{ content: string }>("SELECT content FROM agent_messages WHERE conversation_id=$1 ORDER BY position", [ID.text])).map((m) => m.content).slice(2), ["新问", "新答"]);
+  // Changed only in the source: merged.
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_messages WHERE conversation_id=$1", [ID.image]))!.n, 6);
+  assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_conversations WHERE id=$1", [ID.image]))!.revision, 3);
+  assert.ok(await f.db.one("SELECT 1 FROM agent_conversations WHERE id='00000000-0000-4000-8000-000000000004'"));
+  // Today's quota stays the live service's.
+  assert.deepEqual(await f.db.one("SELECT day,calls FROM llm_daily_usage"), { day: "2026-12-05", calls: 1 });
+});
+
+test("undecodable images, orphans and unknown agent tables are reported and their rows held back", async (t) => {
+  const f = await fixture(t);
+  conversation(f.old, "00000000-0000-4000-8000-000000000005", [["user", "坏图", "data:image/png;base64,@@@"], ["assistant", "答", null]]);
+  f.old.exec("PRAGMA foreign_keys=OFF");
+  f.old.prepare("INSERT INTO agent_messages VALUES('missing-conversation',0,'user','孤立',NULL,NULL)").run();
+  f.old.exec("CREATE TABLE agent_future (id TEXT); INSERT INTO agent_future VALUES('z');");
+  // Raw base64 without a data URL prefix is still an image.
+  conversation(f.old, "00000000-0000-4000-8000-000000000006", [["user", "无前缀", PNG], ["assistant", "答", null]]);
+  const report = await f.run();
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key]).sort(), [
+    ["orphan", "agent_messages", "missing-conversation/0"],
+    ["undecodable-image", "agent_conversations", "00000000-0000-4000-8000-000000000005"],
+    ["unknown-table", "agent_future", undefined],
+  ].sort());
+  assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id='00000000-0000-4000-8000-000000000005'"), undefined);
+  assert.equal((await f.db.one<{ image: string }>("SELECT image FROM agent_messages WHERE conversation_id='00000000-0000-4000-8000-000000000006' AND position=0"))!.image, `blob:image/png:${sha(PNG)}`);
+});
+
+test("a dry run reports the same counts without writing anything", async (t) => {
+  const f = await fixture(t);
+  const dry = await f.run(true);
+  assert.equal(dry.ok, true, JSON.stringify(dry.discrepancies));
+  assert.equal(f.store.objects.size, 0);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_conversations"))!.n, 0);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_import_ledger"))!.n, 0);
+  const real = await f.run();
+  const counts = (r: typeof dry) => r.sources.map((s) => s.tables.map((table) => [table.table, table.inserted]));
+  assert.deepEqual(counts(dry), counts(real));
+});
+
+// Against a real S3-compatible store when one is configured (CI starts MinIO).
+const endpoint = process.env.TEST_S3_ENDPOINT;
+test("the import writes to and verifies against a real S3-compatible store", { skip: !endpoint && "TEST_S3_ENDPOINT not set" }, async (t) => {
+  const { AwsClient } = await import("aws4fetch");
+  const { s3ObjectStore } = await import("../src/infra/storage/object-store");
+  const bucket = `ai-tutor-import-${Date.now().toString(36)}`;
+  const credentials = { accessKeyId: "minioadmin", secretAccessKey: "minioadmin" };
+  const admin = new AwsClient({ ...credentials, region: "us-east-1", service: "s3" });
+  assert.equal((await admin.fetch(`${endpoint}/${bucket}`, { method: "PUT" })).status, 200);
+  const store = s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket, prefix: "import/", ...credentials });
+  t.after(async () => {
+    for (const key of [blobKey(OWNER, sha(PNG)), blobKey(OWNER, sha(PNG2))]) await admin.fetch(`${endpoint}/${bucket}/import/${key}`, { method: "DELETE" });
+    await admin.fetch(`${endpoint}/${bucket}`, { method: "DELETE" });
+  });
+  const f = await fixture(t);
+  const report = await importSqlite({ db: f.db, store, sources: [{ label: "learning", path: join(f.directory, "learning.sqlite") }] });
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  assert.equal(report.images.verified, 2);
+  assert.deepEqual(Buffer.from((await store.get(blobKey(OWNER, sha(PNG))))!).toString("base64"), PNG);
+});
