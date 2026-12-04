@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Context } from "hono";
 import { z } from "zod";
 import { CHAT_IMAGE_MAX_CHARS } from "@ai-tutor/shared";
@@ -5,20 +6,46 @@ import { chatImageSchema } from "@ai-tutor/shared/schemas";
 import { AppError } from "../../http/errors";
 import { learningBaseUrl, LEARNING_TOKEN_HEADER } from "./learning-tools";
 import { readCallbackJson } from "./learning-response";
+import type { ObjectStore } from "../../infra/storage/object-store";
 
-// Only image slots use this representation; arbitrary chat text is never decoded.
+// Only image slots use these representations; arbitrary chat text is never decoded.
+// original:<uuid> is held by the BFF (shared originals); blob:<mime>:<sha256> is held
+// by AI Tutor in its private object store, under the owner's own key space.
 const prefix = "original:";
+const blobPrefix = "blob:";
+const BLOB = /^blob:(image\/[a-z0-9.+-]{1,40}):([a-f0-9]{64})$/;
+const DATA_URL =
+  /^data:(image\/[a-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]*={0,2})$/;
 const unavailable = () =>
   new AppError(
     503,
     "SHARED_ORIGINAL_UNAVAILABLE",
     "原图暂不可用，请重新加载后重试",
   );
+const storeUnavailable = () =>
+  new AppError(503, "IMAGE_STORE_UNAVAILABLE", "图片存储暂不可用，请稍后重试");
 export function imageIdOf(value: string) {
   if (!value.startsWith(prefix)) return undefined;
   const id = z.uuid().safeParse(value.slice(prefix.length));
   if (!id.success) throw unavailable();
   return id.data;
+}
+/** The stored reference in an image slot, or undefined for inline image data. */
+export function imageRefOf(value: string) {
+  if (value.startsWith(prefix)) return prefix + imageIdOf(value);
+  if (!value.startsWith(blobPrefix)) return undefined;
+  if (!BLOB.test(value)) throw unavailable();
+  return value;
+}
+
+/** The owner's private key space in the object store. */
+export interface ImageVault {
+  store: ObjectStore;
+  owner: string;
+}
+export function blobKey(owner: string, sha256: string) {
+  const space = createHash("sha256").update(owner).digest("hex");
+  return `images/${space}/${sha256}`;
 }
 
 // Padding is optional in legacy callers. Keep media type in the key and never
@@ -34,12 +61,22 @@ export function operationOriginals(
   c: Context,
   base: string | undefined,
   conversationId: string,
+  vault?: ImageVault,
 ) {
   const token = c.req.header(LEARNING_TOKEN_HEADER);
   const attach = c.req.header("X-Ruoyu-Shared-Originals") === "1";
   if (!base || !token || !/^[a-f0-9]{64}$/.test(token)) {
     if (attach) throw unavailable();
-    return undefined;
+    return vault
+      ? new SharedOriginals(
+          conversationId,
+          undefined,
+          undefined,
+          false,
+          c.req.raw.signal,
+          vault,
+        )
+      : undefined;
   }
   return new SharedOriginals(
     conversationId,
@@ -47,20 +84,27 @@ export function operationOriginals(
     token,
     attach,
     c.req.raw.signal,
+    vault,
   );
 }
 
-/** Request-local, scoped to exactly one authorized conversation. Never serialized. */
+/**
+ * Request-local image references for exactly one authorized conversation and owner:
+ * BFF-held shared originals and, with a vault, AI Tutor's own objects. Never serialized.
+ */
 export class SharedOriginals {
   private reads = 0;
+  /** reference → image data URL */
   private readonly images = new Map<string, string>();
+  /** image key (data URL without padding) → reference */
   private readonly ids = new Map<string, string>();
   constructor(
     readonly conversationId: string,
-    private base: string,
-    private token: string,
+    private base: string | undefined,
+    private token: string | undefined,
     private attach: boolean,
     private signal: AbortSignal,
+    private readonly vault?: ImageVault,
   ) {}
 
   useExecutionSignal(signal: AbortSignal): void {
@@ -71,6 +115,7 @@ export class SharedOriginals {
     action: "attach" | "read",
     input: { image: string } | { imageId: string },
   ) {
+    if (!this.base || !this.token) throw unavailable();
     let response: Response | undefined;
     try {
       response = await fetch(
@@ -101,14 +146,47 @@ export class SharedOriginals {
     }
   }
 
+  /** A student's original: attached to the BFF when it holds originals, else kept. */
   async register(image: string) {
-    if (!this.attach || this.ids.has(imageKey(image))) return;
+    if (this.ids.has(imageKey(image))) return;
+    if (!this.attach) return this.keep(image);
     const result = z
       .object({ imageId: z.uuid() })
       .safeParse(await this.post("attach", { image }));
     if (!result.success) throw unavailable();
-    this.images.set(result.data.imageId, image);
-    this.ids.set(imageKey(image), result.data.imageId);
+    this.images.set(prefix + result.data.imageId, image);
+    this.ids.set(imageKey(image), prefix + result.data.imageId);
+  }
+
+  /**
+   * Store an image AI Tutor holds (crops, tool images, originals without a BFF holder)
+   * in the owner's object space, content-addressed: the same bytes reuse one object.
+   * Without a vault the image stays inline.
+   */
+  async keep(image: string) {
+    if (!this.vault || this.ids.has(imageKey(image))) return;
+    const match = DATA_URL.exec(image);
+    if (!match) throw new AppError(400, "INVALID_IMAGE", "图片格式无效");
+    const bytes = Buffer.from(match[2], "base64");
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const ref = `${blobPrefix}${match[1]}:${hash}`;
+    try {
+      await this.vault.store.put(
+        blobKey(this.vault.owner, hash),
+        bytes,
+        match[1],
+      );
+    } catch (error) {
+      console.error("image store: write failed", error);
+      throw storeUnavailable();
+    }
+    this.images.set(ref, `data:${match[1]};base64,${bytes.toString("base64")}`);
+    this.ids.set(imageKey(image), ref);
+  }
+
+  /** Whether an image already has a reference in this operation. */
+  known(image: string) {
+    return this.ids.has(imageKey(image));
   }
   // The durable receipt hashes the model input. The BFF may restore the same
   // bytes with standard base64 padding even if the original caller omitted it.
@@ -119,17 +197,23 @@ export class SharedOriginals {
     return key + "=".repeat((4 - (n % 4)) % 4);
   }
   stored(image: string) {
-    const id = this.ids.get(imageKey(image));
-    return id ? prefix + id : image;
+    const ref = this.ids.get(imageKey(image));
+    if (ref) return ref;
+    // With a vault, image bytes are never persisted inline: a missed keep() is a bug.
+    if (this.vault && image.startsWith("data:"))
+      throw new Error("Image persisted before it was stored");
+    return image;
   }
-  cached(id: string) {
-    const image = this.images.get(id);
+  cached(ref: string) {
+    const image = this.images.get(ref);
     if (!image) throw unavailable();
     return image;
   }
-  async read(id: string) {
-    if (!z.uuid().safeParse(id).success) throw unavailable();
-    if (this.images.has(id)) return;
+  async read(ref: string) {
+    if (this.images.has(ref)) return;
+    if (ref.startsWith(blobPrefix)) return this.readBlob(ref);
+    const id = imageIdOf(ref);
+    if (!id) throw unavailable();
     if (++this.reads > 80)
       throw new AppError(
         413,
@@ -144,16 +228,35 @@ export class SharedOriginals {
       })
       .safeParse(await this.post("read", { imageId: id }));
     if (!result.success) throw unavailable();
-    this.images.set(id, result.data.image);
-    this.ids.set(imageKey(result.data.image), id);
+    this.images.set(ref, result.data.image);
+    this.ids.set(imageKey(result.data.image), ref);
+  }
+
+  // The key space is the operation's owner: another student's reference never resolves,
+  // and the bytes must match the content address.
+  private async readBlob(ref: string) {
+    const match = BLOB.exec(ref);
+    if (!match || !this.vault) throw unavailable();
+    let bytes: Uint8Array | undefined;
+    try {
+      bytes = await this.vault.store.get(blobKey(this.vault.owner, match[2]));
+    } catch (error) {
+      console.error("image store: read failed", error);
+      throw storeUnavailable();
+    }
+    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== match[2])
+      throw unavailable();
+    const image = `data:${match[1]};base64,${Buffer.from(bytes).toString("base64")}`;
+    this.images.set(ref, image);
+    this.ids.set(imageKey(image), ref);
   }
 }
 
 export function restoredImage(image: string, originals?: SharedOriginals) {
-  const id = imageIdOf(image);
-  if (!id) return image;
+  const ref = imageRefOf(image);
+  if (!ref) return image;
   if (!originals) throw unavailable();
-  return originals.cached(id);
+  return originals.cached(ref);
 }
 
 export async function restoreImages<T extends { image?: string }>(
@@ -162,14 +265,14 @@ export async function restoreImages<T extends { image?: string }>(
 ): Promise<T[]> {
   const result: T[] = [];
   for (const item of items) {
-    const id = item.image && imageIdOf(item.image);
-    if (!id) {
+    const ref = item.image && imageRefOf(item.image);
+    if (!ref) {
       result.push(item);
       continue;
     }
     if (!originals) throw unavailable();
-    await originals.read(id);
-    result.push({ ...item, image: originals.cached(id) });
+    await originals.read(ref);
+    result.push({ ...item, image: originals.cached(ref) });
   }
   return result;
 }

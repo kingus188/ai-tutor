@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { test } from "node:test";
+import { AwsClient } from "aws4fetch";
+import { s3ObjectStore } from "../src/infra/storage/object-store";
+
+const config = { endpoint: "http://s3.test", region: "us-east-1", bucket: "bucket", accessKeyId: "id", secretAccessKey: "secret", prefix: "env/" };
+
+test("S3 requests are signed, path-style, retried on 5xx and throttling, and not on other 4xx", async () => {
+  const seen: { method: string; url: string; auth: boolean }[] = [];
+  let responses: number[] = [];
+  const fetcher = (async (request: Request) => {
+    seen.push({ method: request.method, url: request.url, auth: /^AWS4-HMAC-SHA256 /.test(request.headers.get("Authorization") ?? "") });
+    const status = responses.shift() ?? 200;
+    return new Response(status === 200 && request.method === "GET" ? new Uint8Array([7, 8]) : null, { status });
+  }) as typeof fetch;
+  const store = s3ObjectStore(config, fetcher);
+  responses = [503, 429, 200];
+  await store.put("images/a b/c", new Uint8Array([1]), "image/png");
+  assert.deepEqual(seen.map((s) => s.method), ["PUT", "PUT", "PUT"]);
+  assert.equal(seen[0].url, "http://s3.test/bucket/env/images/a%20b/c");
+  assert.ok(seen.every((s) => s.auth));
+  seen.length = 0;
+  responses = [403];
+  await assert.rejects(store.put("k", new Uint8Array([1]), "image/png"), /403/);
+  assert.equal(seen.length, 1);
+  seen.length = 0;
+  responses = [500, 500, 500];
+  await assert.rejects(store.get("k"), /500/);
+  assert.equal(seen.length, 3);
+  responses = [404];
+  assert.equal(await store.get("k"), undefined);
+  responses = [200];
+  assert.deepEqual(await store.get("k"), new Uint8Array([7, 8]));
+  responses = [200];
+  seen.length = 0;
+  await store.check();
+  assert.deepEqual(seen.map((s) => [s.method, s.url]), [["HEAD", "http://s3.test/bucket"]]);
+});
+
+// Runs against a real S3-compatible store when one is configured (CI starts MinIO).
+const endpoint = process.env.TEST_S3_ENDPOINT;
+test("a real S3-compatible store writes, reads back identical bytes and rejects bad credentials", { skip: !endpoint && "TEST_S3_ENDPOINT not set" }, async () => {
+  const credentials = { accessKeyId: process.env.TEST_S3_ACCESS_KEY_ID ?? "minioadmin", secretAccessKey: process.env.TEST_S3_SECRET_ACCESS_KEY ?? "minioadmin" };
+  const bucket = `ai-tutor-test-${randomBytes(4).toString("hex")}`;
+  const admin = new AwsClient({ ...credentials, region: "us-east-1", service: "s3" });
+  assert.equal((await admin.fetch(`${endpoint}/${bucket}`, { method: "PUT" })).status, 200);
+  const store = s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket, prefix: "t/", ...credentials });
+  try {
+    await store.check();
+    const bytes = new Uint8Array(randomBytes(64 * 1024));
+    await store.put("images/x/y", bytes, "image/png");
+    await store.put("images/x/y", bytes, "image/png");
+    assert.deepEqual(await store.get("images/x/y"), bytes);
+    assert.equal(await store.get("images/x/missing"), undefined);
+    await assert.rejects(s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket, accessKeyId: credentials.accessKeyId, secretAccessKey: "wrong" }).check(), /403/);
+    await assert.rejects(s3ObjectStore({ endpoint: endpoint!, region: "us-east-1", bucket: `${bucket}-missing`, ...credentials }).check(), /404/);
+  } finally {
+    await admin.fetch(`${endpoint}/${bucket}/t/images/x/y`, { method: "DELETE" });
+    await admin.fetch(`${endpoint}/${bucket}`, { method: "DELETE" });
+  }
+});

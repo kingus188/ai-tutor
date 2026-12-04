@@ -8,9 +8,9 @@ import { loadConfig, type ModelProfile } from "../src/config";
 import { callLabel, createCallLog } from "../src/infra/llm/call-log";
 import { createModelSettings } from "../src/infra/llm/model-settings";
 import { createModels } from "../src/infra/llm/models";
-import { testDatabase, TEST_DATABASE_URL } from "./support/database";
+import { testDatabase, TEST_STORAGE_ENV } from "./support/database";
 
-const base = { DATABASE_URL: TEST_DATABASE_URL };
+const base = { ...TEST_STORAGE_ENV };
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
 const finishReason = { unified: "stop", raw: undefined } as const;
 const httpError = (status: number) => new APICallError({ message: "provider failure", url: "https://provider.test", requestBodyValues: {}, statusCode: status, isRetryable: false });

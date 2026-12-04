@@ -1,3 +1,4 @@
+import { s3ObjectStore } from "./infra/storage/object-store";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,7 +33,19 @@ const models = await createModels({
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
 });
-const conversations = new ConversationRepository(db);
+const images = s3ObjectStore({
+  endpoint: config.S3_ENDPOINT,
+  region: config.S3_REGION,
+  bucket: config.S3_BUCKET,
+  accessKeyId: config.S3_ACCESS_KEY_ID,
+  secretAccessKey: config.S3_SECRET_ACCESS_KEY,
+  prefix: config.S3_PREFIX,
+});
+// Refuse to start without a reachable, writable-credential bucket.
+await images.check().catch((error) => {
+  throw new Error(`对象存储不可用：${(error as Error).message}`);
+});
+const conversations = new ConversationRepository(db, images);
 // Mark executions left running by a previous process as interrupted.
 await conversations.init();
 const dependencies = {

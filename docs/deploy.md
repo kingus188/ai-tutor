@@ -1,6 +1,6 @@
 # Deploy the private Agent API
 
-部署需要 Node.js >= 22.19、真实模型配置和一个 PostgreSQL 数据库（`DATABASE_URL`）。不再部署 Next.js，不需要账号密钥、管理员密码或学习服务。
+部署需要 Node.js >= 22.19、真实模型配置、一个 PostgreSQL 数据库（`DATABASE_URL`）和一个私有的 S3 兼容存储桶（`S3_*`）。不再部署 Next.js，不需要账号密钥、管理员密码或学习服务。
 
 构建和发布包：
 
@@ -10,7 +10,7 @@ npm run typecheck
 npm test
 npm run format:check
 npm run build
-VERIFY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres npm run verify:public-api
+VERIFY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres VERIFY_S3_ENDPOINT=http://127.0.0.1:9000 npm run verify:public-api
 npm run package
 ```
 
@@ -26,7 +26,16 @@ npm run package
 - 表结构：服务启动时按版本自动迁移（`schema_migrations` 记录已应用的版本，迁移在一个事务里完成，并持有咨询锁）。数据库中的表结构版本比当前程序新时，服务拒绝启动，避免旧版本写坏新结构；回滚程序前要先确认表结构兼容。
 - 只支持单实例：回答中锁、执行停止/恢复、每分钟限流和答疑名额都保存在进程内存，不能同时运行两个连同一数据库的服务进程。连接池最多 10 个连接。
 - 配置错误立即退出：缺少 `DATABASE_URL`、不是 `postgres://` 连接串，或仍配置着旧的 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH`（即使同时配置了 `DATABASE_URL`）时，服务启动即报错，不会新建或回退到 SQLite。迁移完成后从配置中删除这两项。
-- 备份：按 PostgreSQL 的常规方式（如 `pg_dump` 或持续归档）备份；会话中的图片目前也保存在数据库里。
+- 备份：按 PostgreSQL 的常规方式（如 `pg_dump` 或持续归档）备份；图片字节在对象存储中，需要一起备份（见下节）。
+
+## 对象存储（图片）
+
+- 由 AI Tutor 自己保存的图片（学生原图、裁剪图、模型工具产生的图片）字节写入 `S3_BUCKET`，数据库里只保存 `blob:<类型>:<sha256>` 引用。Ruoyu 共享原图（`original:<UUID>`）仍由 BFF 持有，不复制到 S3。
+- 配置：`S3_ENDPOINT`（http/https，按路径风格访问，适用于 AWS S3、MinIO 及多数兼容存储）、`S3_REGION`（默认 `us-east-1`）、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`，可选 `S3_PREFIX`（以 `/` 结尾）。桶必须私有；凭据需要 GetObject、PutObject 和 HeadBucket 权限，不需要删除权限。启动时检查桶可访问，失败则拒绝启动。
+- 对象键为 `<前缀>images/<归属哈希>/<sha256>`：按学生归属分开，相同字节在同一学生下只存一份。读取时只在当前请求归属的空间内查找，并校验内容哈希；其他学生的引用无法读取。
+- 写入失败按退避重试 3 次，仍失败则本轮拒绝（503 `IMAGE_STORE_UNAVAILABLE`），不会调用模型、不保存历史，也不会退回内联保存。读取失败同样返回 503。
+- 不删除对象：清空会话只软删除数据库记录，图片对象保留，因此不会影响其他会话或持有方。需要按保留策略清理时由运维在存储侧处理。
+- 备份：对桶开启版本控制或定期复制；恢复数据库时，桶中至少要有数据库引用到的对象。
 
 ## 从 SQLite 升级到 PostgreSQL
 
@@ -34,7 +43,7 @@ npm run package
 
 1. 停止旧服务，对旧 SQLite 文件取一致性快照，加密备份并冷归档；不要删除原文件和数据卷。
 2. 用迁移工具把快照中的 `agent_*` 和 `llm_*` 数据导入新的 PostgreSQL 库，并核对迁移报告。旧账号（`auth_*`）和旧学习模块的表不导入，报告中标为“已归档、未迁移”。
-3. 在 `.env` 中配置 `DATABASE_URL`，启动新版本，验证健康检查、历史会话、追问、流式输出和取消。
+3. 在 `.env` 中配置 `DATABASE_URL` 和 `S3_*`，启动新版本，验证健康检查、历史会话、追问、流式输出和取消。
 
 迁移工具尚未包含在本版本中，将随 #57 提供；在它发布并通过对账之前，不要把生产环境切换到本版本。回滚时用旧版本和原 SQLite 文件启动；切换后在 PostgreSQL 中新产生的数据不会带回旧版本。
 

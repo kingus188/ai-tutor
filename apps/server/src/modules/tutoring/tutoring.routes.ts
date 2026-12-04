@@ -26,7 +26,6 @@ import { turnIdentity } from "./turn-identity";
 import { randomUUID } from "node:crypto";
 import {
   operationOriginals,
-  restoredImage,
   restoreImages,
   type SharedOriginals,
 } from "./shared-originals";
@@ -86,8 +85,17 @@ export function tutoringRoutes(
       ),
     ),
   );
-  const originalsFor = (c: Context, id: string) =>
-    operationOriginals(c, options.learningUrl, id);
+  // Images AI Tutor stores live in the requesting owner's own object space.
+  const originalsFor = (c: Context, id: string) => {
+    const scope = owner(c);
+    const store = options.conversations?.images;
+    return operationOriginals(
+      c,
+      options.learningUrl,
+      id,
+      scope && store ? { store, owner: scope } : undefined,
+    );
+  };
   router.get("/conversations/:id", async (c) => {
     const scope = owner(c, true),
       id = c.req.param("id");
@@ -262,8 +270,10 @@ export function tutoringRoutes(
             inputKey,
           )
         : undefined;
-      const saveDraft = (state: NonNullable<typeof initial>) =>
-        repository().questions.saveDraft(
+      const saveDraft = async (state: NonNullable<typeof initial>) => {
+        if (originals)
+          for (const asset of state.assets) await originals.keep(asset.image);
+        return repository().questions.saveDraft(
           scope,
           turn.id,
           executionId,
@@ -276,6 +286,7 @@ export function tutoringRoutes(
           },
           inputKey,
         );
+      };
       if (initial) {
         initial.assets = await restoreImages(initial.assets, originals);
         await saveDraft(initial);
@@ -287,13 +298,19 @@ export function tutoringRoutes(
           turn.id,
           QuestionDraft.previousAssetIds(turn.messages),
         );
+        // Read stored images now: the draft's checks are synchronous.
+        for (const asset of await restoreImages(
+          [...persisted.values()],
+          originals,
+        ))
+          persisted.set(asset.id, asset);
         draft = new QuestionDraft(
           turn.messages,
           (id) => {
             const asset = persisted.get(id);
             if (!asset)
               throw new AppError(404, "QUESTION_ASSET_NOT_FOUND", "题图不存在");
-            return { ...asset, image: restoredImage(asset.image, originals) };
+            return asset;
           },
           saveDraft,
           initial,

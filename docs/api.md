@@ -52,9 +52,9 @@ Portal 验证学生和会话归属后签发本次操作的 `X-Ruoyu-Learning-Tok
 | `originals/attach` | `{conversationId,image}`（原始 data URL） | `{imageId}`（UUID）；同一会话重复挂接幂等，成功表示原图可读 |
 | `originals/read` | `{conversationId,imageId}` | `{image}`（对应原始字节的 JPEG/PNG/WebP data URL，不是下载链接） |
 
-已有引用只读不要求功能头，但需要当前授权。Portal 对 chat、resume、会话/执行详情、stop 和单个题图详情提供对应会话的 capability；一个操作内同一 ID 只读一次，最多读取 80 个不同原图，独立于模型工具额度。会话和执行详情仍返回旧客户端可用的 data URL。回放和上下文校验使用还原后的图片；缺图、无授权、上游失败或超预算都返回错误，不删图、不退回内联。未启用共享写入时，新图片仍用旧格式，已识别的引用不会重新内联；无 owner 的无状态聊天不调用原图服务。
+已有引用只读不要求功能头，但需要当前授权。Portal 对 chat、resume、会话/执行详情、stop 和单个题图详情提供对应会话的 capability；一个操作内同一 ID 只读一次，最多读取 80 个不同原图，独立于模型工具额度。会话和执行详情仍返回旧客户端可用的 data URL。回放和上下文校验使用还原后的图片；缺图、无授权、上游失败或超预算都返回错误，不删图、不退回内联。未启用共享写入时，新图片写入 AI Tutor 自己的对象存储并保存为 `blob:` 引用，已识别的引用不会重新内联；对象存储不可用时返回 503 `IMAGE_STORE_UNAVAILABLE`，不退回内联；无 owner 的无状态聊天不调用原图服务。
 
-SQLite 的图片字段保存 `original:<UUID>`；实际裁剪出的派生图保持原格式。durable 表保留原 SQL `format=1`：无引用时是旧写入数组，有引用时是 `{version:1,originalIds:[UUID,...],writes:[...]}`，仅替换 SDK 图片块的 `data`。未知 envelope 版本拒绝回放。**启用写入后只能回退到能读该格式的版本。** 不批量改旧历史；聊天软清空不释放共享原图。
+图片字段保存 `original:<UUID>`（BFF 持有的共享原图）或 `blob:<类型>:<sha256>`（AI Tutor 写入自己对象存储的图片，含裁剪图和未共享的原图）。durable 表保留原 SQL `format=1`：无引用时是旧写入数组；只有共享原图时是 `{version:1,originalIds:[UUID,...],writes:[...]}`；含对象存储图片时是 `{version:2,refs:["original:...","blob:..."],writes:[...]}`。两种 envelope 只替换 SDK 图片块的 `data`。未知 envelope 版本拒绝回放。**启用写入后只能回退到能读该格式的版本。** 不批量改旧历史；聊天软清空不释放共享原图。
 
 ## Mistake tools
 

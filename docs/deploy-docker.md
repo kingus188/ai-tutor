@@ -1,6 +1,6 @@
 # Private Agent container
 
-镜像只运行一个 Node Agent 后端，无 Next.js、Web 入口或账号模块，容器本身不保存数据：模型状态和 Agent 会话都在 `.env` 的 `DATABASE_URL` 指定的 PostgreSQL 中。Node 基础镜像需 >= 22.19。只支持运行一个容器实例。
+镜像只运行一个 Node Agent 后端，无 Next.js、Web 入口或账号模块，容器本身不保存数据：模型状态和 Agent 会话都在 `.env` 的 `DATABASE_URL` 指定的 PostgreSQL 中，图片字节在 `S3_*` 指定的对象存储桶中。Node 基础镜像需 >= 22.19。只支持运行一个容器实例。
 
 ```sh
 docker build -t ai-tutor:agent .
