@@ -167,6 +167,13 @@ Do not extract from the teacher's answer alone. Do not store credentials, contac
       ),
     );
     signal.throwIfAborted();
-    return this.repository.apply(owner, source, plan, snapshot);
+    try {
+      return this.repository.apply(owner, source, plan, snapshot);
+    } catch (error) {
+      // Cleared while the model was extracting: nothing left to learn from.
+      if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
+        return "skipped";
+      throw error;
+    }
   }
 }

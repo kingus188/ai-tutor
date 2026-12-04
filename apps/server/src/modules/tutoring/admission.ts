@@ -5,6 +5,7 @@ export const TUTORING_RETRY_AFTER_SECONDS = 5;
 interface Holder {
   conversationId?: string;
   executionId?: string;
+  release(): void;
 }
 
 export interface AdmissionTicket {
@@ -40,7 +41,12 @@ export class TutoringAdmission {
           409,
           "STUDENT_TURN_ACTIVE",
           "上一个问题还在回答中，请等它完成或停止后再提问",
-          { activeTurn: { ...holder } },
+          {
+            activeTurn: {
+              conversationId: holder.conversationId,
+              executionId: holder.executionId,
+            },
+          },
         );
     }
     if (this.running >= this.maxConcurrent)
@@ -48,15 +54,8 @@ export class TutoringAdmission {
         retryAfterSeconds: TUTORING_RETRY_AFTER_SECONDS,
       });
     this.running++;
-    const holder: Holder = {};
-    if (owner !== undefined) this.owners.set(owner, holder);
     let released = false;
-    return {
-      identify: (conversationId, executionId) => {
-        if (released) return;
-        holder.conversationId = conversationId;
-        if (executionId) holder.executionId = executionId;
-      },
+    const holder: Holder = {
       release: () => {
         if (released) return;
         released = true;
@@ -65,5 +64,23 @@ export class TutoringAdmission {
           this.owners.delete(owner);
       },
     };
+    if (owner !== undefined) this.owners.set(owner, holder);
+    return {
+      identify: (conversationId, executionId) => {
+        if (released) return;
+        holder.conversationId = conversationId;
+        if (executionId) holder.executionId = executionId;
+      },
+      release: holder.release,
+    };
+  }
+
+  /**
+   * Free the slot of a turn the student just stopped, so the next question is admitted
+   * at once instead of waiting for the cancelled stream to finish its cleanup.
+   */
+  releaseExecution(owner: string, executionId: string) {
+    const holder = this.owners.get(owner);
+    if (holder?.executionId === executionId) holder.release();
   }
 }

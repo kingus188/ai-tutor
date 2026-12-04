@@ -628,6 +628,25 @@ test("learning for a conversation cleared after its answer is skipped, not unava
   );
 });
 
+test("learning for a conversation cleared while the model extracts is skipped", async (t) => {
+  const f = fixture(t);
+  const source = f.saved();
+  f.output(async () => {
+    f.conversations.clear(owner);
+    return JSON.stringify([addition]);
+  });
+  assert.equal(
+    await f.memory.learn(
+      owner,
+      source.conversationId,
+      source.position,
+      AbortSignal.timeout(5000),
+    ),
+    "skipped",
+  );
+  assert.deepEqual(f.repo.list(owner), []);
+});
+
 test("a learning pass queued behind another stops waiting when its turn is aborted", async (t) => {
   const f = fixture(t);
   const first = f.saved("我喜欢分步讲解"),

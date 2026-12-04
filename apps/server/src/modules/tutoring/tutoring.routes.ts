@@ -60,6 +60,8 @@ export function tutoringRoutes(
     admission?: TutoringAdmission;
   } = {},
 ): Hono {
+  // Production passes one configured instance shared by both listeners (see index.ts);
+  // the default only serves isolated test apps.
   const admission = options.admission ?? new TutoringAdmission(10);
   const repository = () => {
     if (!options.conversations)
@@ -454,10 +456,10 @@ export function tutoringRoutes(
     );
   });
   router.post("/executions/:id/stop", async (c) => {
-    const execution = repository().executions.cancel(
-      owner(c, true),
-      c.req.param("id"),
-    );
+    const scope = owner(c, true);
+    const execution = repository().executions.cancel(scope, c.req.param("id"));
+    if (execution.status === "cancelled")
+      admission.releaseExecution(scope, execution.id);
     return c.json(
       await restoreExecution(
         execution,

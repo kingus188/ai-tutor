@@ -180,6 +180,14 @@ export async function streamTutoringResponse(
         operation.signal.removeEventListener("abort", cancelWrite);
       }
     };
+    // A final event after the operation was aborted, bounded against backpressure.
+    const bounded = async (text: string) => {
+      if (out.aborted) return;
+      await Promise.race([
+        out.write(text).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1000).unref()),
+      ]);
+    };
     let answer = "";
     let saving = false;
     let committed = false;
@@ -206,14 +214,17 @@ export async function streamTutoringResponse(
           memoryStatus = "unavailable";
         }
       }
-      if (format === SSE && !operation.signal.aborted)
-        await write(
-          sse("done", {
-            conversationId: options.conversationId,
-            executionId: options.executionId,
-            memoryStatus,
-          }),
-        );
+      if (format === SSE) {
+        const done = sse("done", {
+          conversationId: options.conversationId,
+          executionId: options.executionId,
+          memoryStatus,
+        });
+        // The answer is saved: a later abort (deadline, shutdown) during memory learning
+        // must still end the stream with done, or the caller takes it as interrupted.
+        if (operation.signal.aborted) await bounded(done);
+        else await write(done);
+      }
     } catch (err) {
       options.failed?.(
         operation.signal.aborted
@@ -247,15 +258,10 @@ export async function streamTutoringResponse(
         operation.signal.aborted &&
         !out.aborted
       )
-        await Promise.race([
-          out
-            .write(format.error("EXECUTION_TIMEOUT", "回答生成超时"))
-            .catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 1000).unref()),
-        ]);
+        await bounded(format.error("EXECUTION_TIMEOUT", "回答生成超时"));
       release();
       requestSignal.removeEventListener("abort", abortRequest);
-      if (operation.signal.aborted) out.abort();
+      if (operation.signal.aborted && !committed) out.abort();
     }
   });
 }

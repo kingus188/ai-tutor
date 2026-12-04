@@ -94,12 +94,13 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 
 单进程内两个监听器共用一份准入计数，只支持单实例部署。准入在受理之前进行：被拒绝的请求不创建会话壳和执行记录，不调用模型，不消耗每日额度，`X-Client-Execution-Id` 也不算已使用，可以用同一个编号重试。`POST chat` 和未完成执行的 `POST executions/:id/resume` 都要经过准入；已完成执行的回放不调用模型，不需要准入。
 
-- **每个归属同时只允许一个答疑。** 同一个 `X-Agent-Owner` 已有回合在运行时，包括断线后仍在后台生成、stop 之后资源尚未释放的回合，新的 chat 或 resume 返回 `409 STUDENT_TURN_ACTIVE`。错误体为 `{error:{code,message,activeTurn:{conversationId,executionId}}}`，`activeTurn` 只包含本归属已经分配的标识，仍在准备中的回合可能缺少 `executionId`。Portal 可以引导学生查看这个执行的进度（`GET executions/:id` 或 `/events`），等待它结束，或者先 `POST executions/:id/stop` 再提问。
+- **每个归属同时只允许一个答疑。** 同一个 `X-Agent-Owner` 已有回合在运行时，包括断线后仍在后台生成的回合，新的 chat 或 resume 返回 `409 STUDENT_TURN_ACTIVE`。错误体为 `{error:{code,message,activeTurn:{conversationId,executionId}}}`，`activeTurn` 只包含本归属已经分配的标识，仍在准备中的回合可能缺少 `executionId`。Portal 可以引导学生查看这个执行的进度（`GET executions/:id` 或 `/events`），等待它结束，或者先 `POST executions/:id/stop` 再提问：stop 返回 `cancelled` 后，该归属的名额立即释放，可以马上提问。被停止的回合仍在后台收尾，所以同一会话的下一次提问在收尾完成前可能返回 `409 CONVERSATION_BUSY`。
 - **服务总并发**由 `TUTORING_MAX_CONCURRENT` 配置，默认 10，无归属请求也计入。达到上限时返回 `429 TUTORING_BUSY`，带 `Retry-After: 5` 响应头，错误体中的 `retryAfterSeconds` 与它相同。服务端不排队，不保证先到先得。
 - 名额从受理开始占用，到**答案和历史提交成功**时释放，此后才进行的记忆提炼、标题生成等收尾调用不占名额，学生可以马上追问。失败、取消、超时在资源释放时归还名额。进程重启后不保留名额，上一进程的 running 执行会被标为 interrupted。
 - 两种拒绝都在流开始之前以 JSON 返回，和 `RATE_LIMITED`（请求过于频繁）、`UPSTREAM_BUSY`（模型过载）是不同的错误码。因总并发已满（`TUTORING_BUSY`）被拒绝的请求会退还按来源计数的每分钟模型请求额度，按下述方式自动重试，不会挤占同一个 BFF 背后其他学生的提问额度；`STUDENT_TURN_ACTIVE` 不应自动重试，所以仍然计数。
 - resume 先通过准入，再读取原图，被拒绝时不会读取或解码原图。
-- 无归属请求同样有 5 分钟的总时限，到时中止生成、在流中写出 `EXECUTION_TIMEOUT` 错误并归还名额，避免卡住的连接一直占用总并发。
+- 无归属请求同样有 5 分钟的总时限，到时中止生成、在流中写出 `EXECUTION_TIMEOUT` 错误并归还名额，避免卡住的连接一直占用总并发。无归属请求不受“每个归属一个答疑”的限制，只能来自可信调用方：主端口只监听回环地址，兼容端口用 `RUOYU_COMPAT_ALLOWED_IPS` 限定来源。BFF 应始终为学生请求带上 `X-Agent-Owner`。
+- 答案已保存之后，如果因时限或停机中止了记忆提炼，流仍以 `done` 事件结束，其中 `memoryStatus` 为 `unavailable`，不会写出 `EXECUTION_TIMEOUT`。
 
 **Portal / BFF 对接：**BFF 必须原样透传 409 和 429 的状态码、错误体以及 `Retry-After` 响应头，不能映射成通用的 502。收到 `TUTORING_BUSY` 时，Portal 显示"排队中，请稍候"之类的等待提示，按 `Retry-After` 加 0–2 秒随机抖动后自动重试，沿用同一个 `X-Client-Execution-Id`；累计等待超过约 2 分钟后，提示学生稍后再试，并停止自动重试；学生离开页面或取消提问时也要停止。收到 `STUDENT_TURN_ACTIVE` 时不要自动重试，按上文处理正在运行的那个回合。
 

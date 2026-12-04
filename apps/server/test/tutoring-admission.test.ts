@@ -196,6 +196,11 @@ test("explicit stop releases the owner's slot and resume shares the same slot", 
     {},
   );
   assert.equal((await stopped.json()).status, "cancelled");
+  // The next question is admitted at once, before the stopped stream finishes cleanup.
+  f.setMode("answer");
+  const next = await f.chat("student-a");
+  assert.equal(next.status, 200);
+  await next.text();
   await first.drain().catch(() => "");
   await tick();
   assert.equal(f.admission.active, 0);
@@ -600,6 +605,8 @@ test("a deadline that fires after the answer is saved does not report a timeout"
   const output = await text;
   t.mock.timers.reset();
   assert.doesNotMatch(output, /EXECUTION_TIMEOUT/);
+  // The saved answer still ends with done, so the caller does not treat it as interrupted.
+  assert.match(output, /event: done\ndata: .*"memoryStatus":"unavailable"/);
   assert.equal(
     conversations.executions.detail("student-a", id).status,
     "completed",
