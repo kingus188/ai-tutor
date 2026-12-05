@@ -242,6 +242,7 @@ test("completed text extraction excludes images and owner; processed sources can
     await f.memory.learn(owner, source.conversationId, 0, signal),
     "updated",
   );
+  assert.equal(f.model.doGenerateCalls[0].maxOutputTokens, undefined);
   const prompt = JSON.stringify(f.model.doGenerateCalls[0].prompt);
   assert.match(prompt, /saved answer/);
   assert.match(prompt, /我喜欢分步讲解/);

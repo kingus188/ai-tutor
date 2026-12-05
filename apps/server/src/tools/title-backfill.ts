@@ -398,38 +398,27 @@ async function backfill(
       } else {
         // As in a live turn: the question with its recognized statements and the
         // photos the model actually receives, then the tutor's first reply.
-        const ask = (photos: FilePart[]) => {
-          modelCalls++;
-          return titleCandidate(
-            model,
-            { ...question, images: photos.length, reply: undefined },
-            question.reply ?? "",
-            statements,
-            options.modelId,
-            photos,
-            // Offline: a slower model is no outage.
-            60_000,
-          );
-        };
-        try {
-          title = await ask(parts);
-        } catch (error) {
-          // The photos may be what the provider refuses: name the turn from its
-          // words alone, when it has any and the budget allows one more call.
-          if (
-            !parts.length ||
-            !refused(error) ||
-            !(
-              question.captions.length ||
-              !!question.reply?.trim() ||
-              statements.length
-            )
-          )
-            throw error;
-          // No call left for the words-only request: not this turn's fault.
-          if (modelCalls >= maxCalls) throw new TitleError("CALL_BUDGET");
-          title = await ask([]);
-        }
+        title = await titleCandidate(
+          model,
+          { ...question, images: parts.length, reply: undefined },
+          question.reply ?? "",
+          statements,
+          {
+            modelId: options.modelId,
+            images: parts,
+            beforeCall: () => {
+              if (modelCalls >= maxCalls) throw new TitleError("CALL_BUDGET");
+              modelCalls++;
+            },
+            retryWithoutImages: (error) =>
+              refused(error) &&
+              Boolean(
+                question.captions.length ||
+                question.reply?.trim() ||
+                statements.length,
+              ),
+          },
+        );
         status = title === null ? "fallback" : "generated";
         answered = true;
         modelWorks = true;

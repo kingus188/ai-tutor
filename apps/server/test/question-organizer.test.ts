@@ -78,6 +78,7 @@ test("plain text fallback uses the explicit ordinary model and never fabricates 
     const organized = await job(db);
     assert.equal(organized.status, "completed");
     assert.equal(model.doGenerateCalls.length, 1);
+    assert.equal(model.doGenerateCalls[0].maxOutputTokens, undefined);
     assert.equal(model.doGenerateCalls[0].providerOptions?.aiTutor?.model, "ordinary");
     assert.equal(organized.events[0].question.outcome, "unknown"); assert.equal(organized.events[0].question.attempt, undefined);
   } finally { await db.close(); }

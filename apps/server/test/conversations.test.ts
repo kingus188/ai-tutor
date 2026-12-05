@@ -264,6 +264,28 @@ test("unknown photo topics stay neutral; title failures preserve the saved quest
   }
 });
 
+test("a live title is not capped in output; one that comes back too long is shortened by a second request", async t => {
+  const long = "勾股定理".repeat(25);
+  for (const [shortened, expected] of [["勾股定理的应用", "勾股定理的应用"], ["长".repeat(81), "勾股定理怎么用？"]] as const) {
+    const f = await fixture(t, undefined, "这是勾股定理的应用。");
+    const titleModel = new MockLanguageModelV4({ doGenerate: async ({ prompt }) => {
+      const title = JSON.stringify(prompt).includes("Shorten this conversation title") ? shortened : long;
+      return { content: [{ type: "text", text: JSON.stringify({ title }) }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] };
+    } });
+    const app = createApp({ model: f.model, titleModel, conversations: f.repository });
+    const res = await app.request(`${PATH}/chat`, { method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Owner": "owner-a" }, body: JSON.stringify({ messages: [{ ...USER, content: "勾股定理怎么用？" }] }) });
+    await res.text();
+    await f.repository.executions.shutdown();
+    // Still too long after shortening: the provisional title stays.
+    assert.equal((await f.repository.detail("owner-a", res.headers.get("X-Conversation-Id")!)).title, expected);
+    assert.equal(titleModel.doGenerateCalls.length, 2);
+    assert.ok(titleModel.doGenerateCalls.every((call) => call.maxOutputTokens === undefined));
+    // Only the title goes back to be shortened, not the question or the answer.
+    const second = JSON.stringify(titleModel.doGenerateCalls[1]!.prompt);
+    assert.ok(second.includes(long) && !second.includes("勾股定理怎么用") && !second.includes("应用。"));
+  }
+});
+
 test("shared originals survive database reopen, full-prefix resend and durable execution resume without persisting bytes", async (t) => {
   const shared = await testDatabase(t);
   const imageId = "171c07e8-323b-47c1-a521-49ea182958bc", token = "c".repeat(64);

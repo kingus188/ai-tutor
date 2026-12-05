@@ -338,3 +338,35 @@ test("a refused photo request with no call left for the words alone is not held 
   await f.run(2);
   assert.deepEqual(await f.db.one("SELECT status,error_code,invalid_outputs FROM agent_title_backfill WHERE conversation_id=$1", [id(2)]), { status: "failed", error_code: "CALL_BUDGET", invalid_outputs: 0 });
 });
+
+test("a title that comes back too long is shortened, and the shortening request counts against --max-calls", async (t) => {
+  const f = await fixture(t);
+  const long = "一元一次方程".repeat(15);
+  let shortened = "一元一次方程求解";
+  const model = new MockLanguageModelV4({ doGenerate: async (options) => {
+    const prompt = JSON.stringify(options.prompt);
+    if (!prompt.includes("Shorten this conversation title") && !prompt.includes("x+1=3"))
+      return f.model.doGenerate(options);
+    const title = prompt.includes("Shorten this conversation title") ? shortened : long;
+    return { content: [{ type: "text", text: JSON.stringify({ title }) }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] };
+  } });
+  const run = (maxCalls?: number) => backfillTitles({ db: f.db, store: f.store, model, maxCalls });
+  // One call left: the first request is made, the shortening one is not.
+  const tight = await run(1);
+  assert.equal(tight.modelCalls, 1);
+  assert.deepEqual(await f.db.one("SELECT status,error_code,invalid_outputs FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]), { status: "failed", error_code: "CALL_BUDGET", invalid_outputs: 0 });
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(1)]))!.title, "解方程 x+1=3");
+  const report = await run();
+  assert.equal(report.complete, true, JSON.stringify(report.retry));
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(1)]))!.title, "一元一次方程求解");
+  // Two requests for that conversation, and no output cap below the deployment's.
+  const own = model.doGenerateCalls.filter((call) => JSON.stringify(call.prompt).includes("x+1=3") || JSON.stringify(call.prompt).includes("Shorten"));
+  assert.equal(own.length, 3);
+  assert.ok(model.doGenerateCalls.every((call) => call.maxOutputTokens === undefined));
+  // Still too long after shortening: an unusable answer, retried like one.
+  shortened = "长".repeat(81);
+  await f.db.run("DELETE FROM agent_title_backfill");
+  await f.db.run("UPDATE agent_conversations SET title='解方程 x+1=3' WHERE id=$1", [id(1)]);
+  await run();
+  assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]), { status: "failed", error_code: "INVALID_OUTPUT" });
+});
