@@ -6,6 +6,7 @@ import {
   chmodSync,
   constants,
   existsSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -37,6 +38,7 @@ if (values.report) {
     // Without creating it: an aborted run leaves no empty report behind, and an
     // earlier report stays until this run's replaces it.
     if (existsSync(values.report)) {
+      if (!statSync(values.report).isFile()) throw new Error("不是普通文件");
       accessSync(values.report, constants.W_OK);
       chmodSync(values.report, 0o600);
     } else accessSync(dirname(resolve(values.report)), constants.W_OK);

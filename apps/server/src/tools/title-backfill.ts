@@ -9,6 +9,7 @@ import type { ObjectStore } from "../infra/storage/object-store";
 import {
   firstQuestion,
   InvalidTitle,
+  provisionalTitle,
   titleCandidate,
 } from "../modules/tutoring/conversation-title";
 import { blobKey, imageRefOf } from "../modules/tutoring/shared-originals";
@@ -356,11 +357,19 @@ async function backfill(
     let title: string | null = null;
     attempted++;
     // The first turn was finished after the import: the service titled it then,
-    // whether before or after this backfill first ran, and that title stays.
+    // whether before or after this backfill first ran, and that title stays,
+    // unless live naming failed and left a provisional title.
     // Retitled by something else since the baseline: that title stays too.
+    const provisional = new Set([
+      provisionalTitle(turn),
+      question.captions.join(" "),
+      "图片提问",
+      "新对话",
+    ]);
     const titleKept =
       conversation.current !== conversation.title ||
       (end !== -1 &&
+        !provisional.has(conversation.current) &&
         !(await db.one(
           "SELECT 1 FROM agent_import_ledger WHERE table_name='agent_messages' AND row_key=$1",
           [`${id}/${messages[end].position}`],
@@ -409,7 +418,6 @@ async function backfill(
           if (
             !parts.length ||
             !refused(error) ||
-            modelCalls >= maxCalls ||
             !(
               question.captions.length ||
               question.reply !== undefined ||
@@ -417,6 +425,8 @@ async function backfill(
             )
           )
             throw error;
+          // No call left for the words-only request: not this turn's fault.
+          if (modelCalls >= maxCalls) throw new TitleError("CALL_BUDGET");
           title = await ask([]);
         }
         status = title === null ? "fallback" : "generated";
@@ -489,6 +499,16 @@ async function backfill(
     });
     log(`${id} ${status}${errorCode ? ` ${errorCode}` : ""}`);
   }
+  // Including ones deleted while this run worked (their results went with them).
+  for (const row of await db.query<{ id: string }>(
+    `SELECT DISTINCT l.row_key AS id FROM agent_import_ledger l
+    LEFT JOIN agent_conversations c ON c.id = l.row_key
+    WHERE l.table_name = 'agent_conversations' AND c.id IS NULL ORDER BY l.row_key`,
+  ))
+    if (!gone.has(row.id)) {
+      gone.add(row.id);
+      missing.push(row.id);
+    }
   const results = new Map(
     (
       await db.query<{

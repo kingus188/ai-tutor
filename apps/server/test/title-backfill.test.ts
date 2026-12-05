@@ -315,3 +315,26 @@ test("a refused photo request is asked again from the turn's words alone", async
   assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(2)]))!.title, "勾股定理");
   assert.equal(report.counts.failed, 0);
 });
+
+test("a first turn finished live whose naming failed is still titled", async (t) => {
+  const f = await fixture(t);
+  // Conversation 4 was finished live, but live naming failed: its provisional title stays.
+  await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content) VALUES($1,1,'assistant','这是一道几何题')", [id(4)]);
+  await f.db.run("UPDATE agent_conversations SET title='这题' WHERE id=$1", [id(4)]);
+  await f.run();
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(4)]))!.title, "看图解题");
+});
+
+test("a refused photo request with no call left for the words alone is not held against the turn", async (t) => {
+  const f = await fixture(t);
+  const { APICallError } = await import("ai");
+  const generate = f.model.doGenerate.bind(f.model);
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) => {
+    if (JSON.stringify(options.prompt).includes('"type":"file"'))
+      throw new APICallError({ message: "image not supported", url: "http://x", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+    return generate(options);
+  };
+  // Conversation 1 answers first (the model works); conversation 2's photo request is the last call.
+  await f.run(2);
+  assert.deepEqual(await f.db.one("SELECT status,error_code,invalid_outputs FROM agent_title_backfill WHERE conversation_id=$1", [id(2)]), { status: "failed", error_code: "CALL_BUDGET", invalid_outputs: 0 });
+});

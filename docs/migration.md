@@ -93,7 +93,7 @@ node server/backfill-titles.js --max-calls 200 --report /secure/titles-report.js
   - `generated`：已写入新标题；
   - `fallback`：证据不足，保留原标题；模型判断无法命名时 `error_code` 为空，首轮没有任何可用内容（没有配文、回答、识别题干和可读图片，不调用模型）时为 `NO_EVIDENCE`；
   - `failed`：对象存储、模型或本机图片处理暂时不可用（`IMAGE_STORE_UNAVAILABLE`、`MODEL_UNAVAILABLE`、`IMAGE_PROCESSING_UNAVAILABLE`）、输出无效，保留原标题，`error_code` 记录原因，下次运行重试。模型服务商明确拒绝某个会话的请求内容（HTTP 400/413/415/422，如不支持其中的图片，`error_code` 为 `MODEL_REJECTED`）不算服务不可用；密钥错误、无权限、模型不存在等配置问题（401/403/404 等）按不可用处理，会让运行提前结束。带图片的请求被拒绝时，如果首轮有文字（配文、回答或识别题干），同一次处理中再只用文字请求一次（计入调用次数）。在当前规则版本下模型还没有正常回答过任何会话时，拒绝和无效输出都按不可用处理（例如模型总是用代码块包裹 JSON），避免配置问题让所有会话放弃。同一会话在当前规则版本下累计 3 次输出无效或被拒绝（中间的不可用不计入，成功即清零）时改记为 `fallback`（`error_code` 保留为 `INVALID_OUTPUT` 或 `MODEL_REJECTED`），保留原标题。
-  - 导入时首轮尚未完成、之后由学生在新服务上完成的会话（首轮回答不在导入台账中），服务已写入现场生成的标题，以现场标题为准，不调用模型，记为 `fallback`，`error_code` 为 `TITLE_CHANGED`。
+  - 导入时首轮尚未完成、之后由学生在新服务上完成的会话（首轮回答不在导入台账中），服务已写入现场生成的标题，以现场标题为准，不调用模型，记为 `fallback`，`error_code` 为 `TITLE_CHANGED`。如果现场命名失败，标题仍是临时标题（首轮配文、“图片提问”或“新对话”），照常生成。
   - 首次运行时记录每个会话当时的标题作为基准，之后只替换这个基准标题（回填自己写入的标题会成为新的基准），基准之后被其他途径改写的标题同样保留，记为 `TITLE_CHANGED`，以后的运行（包括新规则版本）不再为它调用模型。
 - 首轮中无法解码、超出尺寸上限、对象存储中缺失或内容与引用不符的图片不发给模型（规则不根据看不清的图片猜测），按其余文字和图片命名；首轮的题目识别元数据无法解析时视为没有识别题干。
 - 规则版本变化后重跑，旧版本的结果视为未处理，会重新生成。
@@ -104,18 +104,22 @@ node server/backfill-titles.js --max-calls 200 --report /secure/titles-report.js
 ### 运维核对（只输出聚合结果和会话 ID）
 
 ```sql
--- 清单中仍存在的每个会话都有结果，且最终结果只有 generated/fallback
-SELECT b.status, count(*) FROM (
+-- 清单中仍存在的每个会话都有当前规则版本（title-52+photos-1）的结果，且只有 generated/fallback
+SELECT b.rule_version, b.status, count(*) FROM (
     SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations'
   ) l
   JOIN agent_conversations c ON c.id = l.row_key
   LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
-  GROUP BY b.status;
--- 仍需重试的会话 ID 与原因
-SELECT conversation_id, error_code, attempts FROM agent_title_backfill WHERE status = 'failed';
+  GROUP BY b.rule_version, b.status;
+-- 仍需重试或尚未处理的会话 ID 与原因
+SELECT conversation_id, error_code, attempts FROM agent_title_backfill
+  WHERE rule_version = 'title-52+photos-1' AND status IN ('failed', 'pending');
 -- 已清空会话：仍存在、仍为已清空，并已有回填结果
 SELECT count(*) AS cleared, count(b.conversation_id) AS with_result
-  FROM agent_conversations c LEFT JOIN agent_title_backfill b ON b.conversation_id = c.id
+  FROM (SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations') l
+  JOIN agent_conversations c ON c.id = l.row_key
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = c.id
+    AND b.rule_version = 'title-52+photos-1' AND b.status IN ('generated', 'fallback')
   WHERE c.deleted_at IS NOT NULL;
 ```
 
