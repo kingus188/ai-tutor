@@ -165,6 +165,24 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
       )`,
     ],
   },
+  {
+    // Written only by the SQLite import tool: the hash of each row as imported, per
+    // source, so a re-run merges instead of duplicating or overwriting.
+    version: 2,
+    statements: [
+      `CREATE TABLE agent_import_ledger (
+        source text NOT NULL,
+        table_name text NOT NULL,
+        row_key text NOT NULL,
+        row_hash text NOT NULL,
+        target_key text,
+        imported_at int8 NOT NULL,
+        PRIMARY KEY (source, table_name, row_key)
+      )`,
+      // Lookups across sources (does any source know this conversation?).
+      "CREATE INDEX agent_import_ledger_row ON agent_import_ledger(table_name, row_key)",
+    ],
+  },
 ];
 
 /** Apply pending migrations once, holding an advisory lock against concurrent starts. */

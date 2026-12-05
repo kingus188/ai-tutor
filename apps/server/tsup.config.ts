@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/migrate.ts"],
   format: ["esm"],
   target: "node22",
   // 保留 node: 前缀导入，避免被改写成同名第三方包。

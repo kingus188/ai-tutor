@@ -14,7 +14,7 @@ VERIFY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres VERIFY_
 npm run package
 ```
 
-发布包只包含 `server/index.js`、环境变量模板、systemd 文件及部署说明。运行目录外保管模型密钥和数据库连接串。`deploy/ai-tutor-server.service` 示例从 `/opt/ai-tutor/.env` 读取配置，其中必须有 `DATABASE_URL`；按实际环境调整运行用户和 Node 路径后再安装。
+发布包只包含 `server/index.js`、迁移工具 `server/migrate.js`、环境变量模板、systemd 文件、部署说明和切换手册 `MIGRATION.md`。运行目录外保管模型密钥和数据库连接串。`deploy/ai-tutor-server.service` 示例从 `/opt/ai-tutor/.env` 读取配置，其中必须有 `DATABASE_URL`；按实际环境调整运行用户和 Node 路径后再安装。
 
 主服务默认 `127.0.0.1:8787`；HOST 只接受 127.0.0.1、::1 或 localhost。Ruoyu BFF 使用现有 `AiTutorService:Url` 指向同网络命名空间的回环地址，或开启 `RUOYU_COMPAT_PORT` 供跨主机访问，该端口不能等于 PORT。兼容入口 HOST 默认 0.0.0.0；非回环监听必须配置 `RUOYU_COMPAT_ALLOWED_IPS`，填入实际 BFF 来源 IP/CIDR；本机调用可设 `RUOYU_COMPAT_HOST=127.0.0.1`。兼容入口不开放模型管理接口。
 
@@ -43,10 +43,10 @@ npm run package
 旧版本把模型状态和会话保存在 SQLite（默认 `data/learning.sqlite`，Docker 卷 `ai-tutor-data`）。新版本不读取这些文件。升级采用停服切换：
 
 1. 停止旧服务，对旧 SQLite 文件取一致性快照，加密备份并冷归档；不要删除原文件和数据卷。
-2. 用迁移工具把快照中的 `agent_*` 和 `llm_*` 数据导入新的 PostgreSQL 库，并核对迁移报告。旧账号（`auth_*`）和旧学习模块的表不导入，报告中标为“已归档、未迁移”。
+2. 用发布包中的迁移工具 `server/migrate.js` 把快照中的 `agent_*` 和 `llm_*` 数据导入新的 PostgreSQL 库和对象存储，并核对迁移报告。旧账号（`auth_*`）和旧学习模块的表不导入，报告中标为“已归档、未迁移”。
 3. 在 `.env` 中配置 `DATABASE_URL` 和 `S3_*`，启动新版本，验证健康检查、历史会话、追问、流式输出和取消。
 
-迁移工具尚未包含在本版本中，将随 #57 提供；在它发布并通过对账之前，不要把生产环境切换到本版本。回滚时用旧版本和原 SQLite 文件启动；切换后在 PostgreSQL 中新产生的数据不会带回旧版本。
+完整步骤、演练、差异处理、回退和再次切换见 [切换手册](migration.md)。回滚时用旧版本和原 SQLite 文件启动；切换后在 PostgreSQL 中新产生的数据不会带回旧版本。
 
 ## 55.10 输出额度迁移
 

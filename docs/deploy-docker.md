@@ -7,7 +7,7 @@ docker build -t ai-tutor:agent .
 deploy/docker/run.sh ai-tutor:agent
 ```
 
-脚本读取本地 `.env`，缺少 `DATABASE_URL` 时拒绝启动，不再挂载数据卷。不会删除已有容器；升级前先按环境流程停止并移除旧容器。旧版本使用的 `ai-tutor-data`（或 `DATA_VOLUME`/`AUTH_VOLUME` 指定的）持久卷里有 SQLite 历史数据，必须保留，供迁移和冷归档使用，见 [部署](deploy.md#从-sqlite-升级到-postgresql)。容器要能连到 PostgreSQL：`host` 网络可直接用宿主地址；`container:<名称>` 或 bridge 网络时填写该网络内可达的数据库地址。
+脚本读取本地 `.env`，缺少 `DATABASE_URL` 时拒绝启动，不再挂载数据卷。不会删除已有容器；升级前先按环境流程停止并移除旧容器。旧版本使用的 `ai-tutor-data`（或 `DATA_VOLUME`/`AUTH_VOLUME` 指定的）持久卷里有 SQLite 历史数据，必须保留，供迁移和冷归档使用，见 [切换手册](migration.md)。镜像中的 `/app/server/migrate.js` 是迁移工具，可用 `docker run --rm --network host --env-file .env -v <SQLite备份目录>:/backup:ro -v <报告目录>:/report ai-tutor:agent node server/migrate.js --source agent=/backup/learning.sqlite --report /report/report.json` 运行：备份只读挂载，报告写到另挂的可写目录（不可写时工具在导入前就会退出）。`--network` 与服务使用的 `NETWORK_MODE` 保持一致：`host` 网络可直接用 `.env` 中的宿主地址（如 `127.0.0.1`）；`container:<名称>` 或 bridge 网络时填写该网络内可达的数据库地址。
 
 默认 `NETWORK_MODE=host` 适用于 Linux，使 BFF 通过宿主回环地址访问。Docker Desktop 需自行启用并验证 host networking，或使用 `NETWORK_MODE=container:<BFF容器名>` 共享网络命名空间。普通 bridge 网络中的另一个容器或宿主不能直接访问容器的回环地址，仅发布端口也无法解决。
 

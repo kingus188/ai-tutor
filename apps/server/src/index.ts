@@ -1,11 +1,8 @@
 import { s3ObjectStore } from "./infra/storage/object-store";
-import { existsSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { worksheetAdmission } from "./modules/problem/image-analysis.routes";
-import { loadConfig } from "./config";
+import { loadConfig, loadEnvFile } from "./config";
 import { openDatabase } from "./infra/db/database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
@@ -15,11 +12,7 @@ import { QuestionOrganizer } from "./modules/tutoring/question-organizer";
 import { TutoringAdmission } from "./modules/tutoring/admission";
 import { MemoryService } from "./modules/tutoring/memory.service";
 
-const envFile = [
-  path.resolve(".env"),
-  fileURLToPath(new URL("../../../.env", import.meta.url)),
-].find((file) => existsSync(file));
-if (envFile) process.loadEnvFile(envFile);
+loadEnvFile();
 
 const config = loadConfig();
 // Connects, then applies pending schema migrations under an advisory lock.

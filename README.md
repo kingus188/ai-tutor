@@ -39,7 +39,7 @@ For student-requested mistake review, set `RUOYU_LEARNING_URL` to the trusted Us
 
 所有在线数据（会话、消息、执行、恢复日志、记忆、题图，以及模型设置、调用记录、额度和审计）保存在 `DATABASE_URL` 指定的 PostgreSQL 中，启动时自动执行版本化表结构迁移。图片字节保存在 `S3_*` 配置的私有 S3 兼容存储桶中，数据库只保存引用，见 [部署](docs/deploy.md#对象存储图片)。必须配置 `DATABASE_URL`；不再读取 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH`，仅配置了旧 SQLite 路径时服务拒绝启动，不会新建或回退到 SQLite。
 
-从 SQLite 版本升级需要停服迁移历史数据，见 [部署](docs/deploy.md#从-sqlite-升级到-postgresql)。在迁移工具完成并对账之前，不要把生产环境切换到本版本。
+从 SQLite 版本升级需要停服，用发布包中的 `server/migrate.js` 把历史数据导入 PostgreSQL 和对象存储并对账，见 [切换手册](docs/migration.md)。
 
 这是后端服务化变更：旧网页和账号/学习接口已移除。升级时停止旧 Web 服务及公网代理，配置私有连通性，保留原持久卷。代码修改不代表服务器已升级。
 

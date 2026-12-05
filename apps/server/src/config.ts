@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { isIP } from "node:net";
 import {
@@ -6,6 +9,54 @@ import {
 } from "./modules/integration/allowed-clients";
 import { DEFAULT_STREAM_EVENT_FLUSH_MS } from "./infra/llm/ai-sdk";
 import { learningBaseUrl } from "./modules/tutoring/learning-tools";
+
+// PostgreSQL and object storage, shared by the service and the offline tools
+// (migrate.js) so they address the same database and keys.
+const storageShape = {
+  // All online data lives in PostgreSQL; there is no SQLite fallback.
+  DATABASE_URL: z
+    .string({ error: "必须配置 PostgreSQL 连接串（postgres://...）" })
+    .regex(/^postgres(?:ql)?:\/\//, "必须是 postgres:// 连接串"),
+  // Image bytes live in private S3-compatible object storage (path-style requests).
+  S3_ENDPOINT: z
+    .url({ error: "必须配置对象存储地址（https://...）" })
+    .regex(/^https?:\/\//, "必须是 http(s) 地址"),
+  S3_REGION: z.string().min(1).default("us-east-1"),
+  S3_BUCKET: z
+    .string({ error: "必须配置对象存储桶名" })
+    .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "桶名无效"),
+  S3_ACCESS_KEY_ID: z.string({ error: "必须配置对象存储访问密钥" }).min(1),
+  S3_SECRET_ACCESS_KEY: z.string({ error: "必须配置对象存储访问密钥" }).min(1),
+  S3_PREFIX: z
+    .string()
+    .regex(
+      /^(?:(?!\.+\/)[A-Za-z0-9._-]+\/)*$/,
+      "前缀须以 / 结尾，只含字母数字和 ._-，且不能有 . 或 .. 段",
+    )
+    .default(""),
+};
+const storageSchema = z.object(storageShape);
+export type StorageConfig = z.infer<typeof storageSchema>;
+
+export function loadStorageConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): StorageConfig {
+  const result = storageSchema.safeParse(env);
+  if (!result.success)
+    throw new Error(
+      `配置错误：${result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+    );
+  return result.data;
+}
+
+/** The service's .env: the working directory's, else the repository root's (development). */
+export function loadEnvFile() {
+  const file = [
+    path.resolve(".env"),
+    fileURLToPath(new URL("../../../.env", import.meta.url)),
+  ].find((candidate) => existsSync(candidate));
+  if (file) process.loadEnvFile(file);
+}
 
 const configSchema = z
   .object({
@@ -106,29 +157,7 @@ const configSchema = z
     WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
     // Model-backed tutoring turns across both listeners; each owner holds at most one.
     TUTORING_MAX_CONCURRENT: z.coerce.number().int().positive().default(10),
-    // All online data lives in PostgreSQL; there is no SQLite fallback.
-    DATABASE_URL: z
-      .string({ error: "必须配置 PostgreSQL 连接串（postgres://...）" })
-      .regex(/^postgres(?:ql)?:\/\//, "必须是 postgres:// 连接串"),
-    // Image bytes live in private S3-compatible object storage (path-style requests).
-    S3_ENDPOINT: z
-      .url({ error: "必须配置对象存储地址（https://...）" })
-      .regex(/^https?:\/\//, "必须是 http(s) 地址"),
-    S3_REGION: z.string().min(1).default("us-east-1"),
-    S3_BUCKET: z
-      .string({ error: "必须配置对象存储桶名" })
-      .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "桶名无效"),
-    S3_ACCESS_KEY_ID: z.string({ error: "必须配置对象存储访问密钥" }).min(1),
-    S3_SECRET_ACCESS_KEY: z
-      .string({ error: "必须配置对象存储访问密钥" })
-      .min(1),
-    S3_PREFIX: z
-      .string()
-      .regex(
-        /^(?:(?!\.+\/)[A-Za-z0-9._-]+\/)*$/,
-        "前缀须以 / 结尾，只含字母数字和 ._-，且不能有 . 或 .. 段",
-      )
-      .default(""),
+    ...storageShape,
   })
   .superRefine((config, ctx) => {
     if (config.RUOYU_QUESTIONS_ENABLED && !config.RUOYU_LEARNING_URL)
