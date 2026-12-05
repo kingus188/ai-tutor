@@ -4,6 +4,10 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { isIP } from "node:net";
 import {
+  DEFAULT_TUTORING_MAX_CONCURRENT,
+  DEFAULT_WORKSHEET_MAX_CONCURRENT,
+} from "./concurrency";
+import {
   isAllowedClientEntry,
   isLoopbackAddress,
 } from "./modules/integration/allowed-clients";
@@ -148,9 +152,17 @@ const configSchema = z
     QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
     EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
     QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
-    WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
+    WORKSHEET_MAX_CONCURRENT: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_WORKSHEET_MAX_CONCURRENT),
     // Model-backed tutoring turns across both listeners; each owner holds at most one.
-    TUTORING_MAX_CONCURRENT: z.coerce.number().int().positive().default(10),
+    TUTORING_MAX_CONCURRENT: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_TUTORING_MAX_CONCURRENT),
     CAPACITY_LOG_SECONDS: z.coerce.number().int().min(0).max(86400).default(0),
     ...storageShape,
   })

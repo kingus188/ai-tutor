@@ -97,6 +97,9 @@ const servers = listeners.map(({ app, port, hostname }) =>
     );
   }),
 );
+console.log(
+  `Admission limits: WORKSHEET_MAX_CONCURRENT=${config.WORKSHEET_MAX_CONCURRENT}, TUTORING_MAX_CONCURRENT=${config.TUTORING_MAX_CONCURRENT}`,
+);
 
 const stopCapacityLog = startCapacityLog(config.CAPACITY_LOG_SECONDS, () => ({
   tutoringActive: dependencies.tutoringAdmission.active,

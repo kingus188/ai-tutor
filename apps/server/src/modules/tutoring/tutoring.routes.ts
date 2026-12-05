@@ -10,6 +10,7 @@ import { streamSSE } from "hono/streaming";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono, type Context } from "hono";
 import { AppError, parseJsonBody } from "../../http/errors";
+import { DEFAULT_TUTORING_MAX_CONCURRENT } from "../../concurrency";
 import { acceptsEventStream, streamTutoringResponse } from "./chat-response";
 import type { TutoringService } from "./tutoring.service";
 import type {
@@ -62,7 +63,8 @@ export function tutoringRoutes(
 ): Hono {
   // Production passes one configured instance shared by both listeners (see index.ts);
   // the default only serves isolated test apps.
-  const admission = options.admission ?? new TutoringAdmission(10);
+  const admission =
+    options.admission ?? new TutoringAdmission(DEFAULT_TUTORING_MAX_CONCURRENT);
   const repository = () => {
     if (!options.conversations)
       throw new AppError(

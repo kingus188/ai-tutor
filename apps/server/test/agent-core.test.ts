@@ -113,3 +113,14 @@ test("stateless chat rejects saved conversation ids, invalid media and oversized
   assert.equal((await app.request("/api/v1/tutoring/chat", { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(128 * 1024 * 1024 + 1) }, body: JSON.stringify(body) })).status, 413);
   assert.equal(model.doGenerateCalls.length + model.doStreamCalls.length, 0);
 });
+test("worksheet and tutoring concurrency default to 4 and 10 and can be overridden independently", () => {
+  const env = { LLM_API_KEY: "synthetic-key", ...TEST_STORAGE_ENV };
+  const limits = (overrides: Record<string, string>) => {
+    const config = loadConfig({ ...env, ...overrides });
+    return [config.WORKSHEET_MAX_CONCURRENT, config.TUTORING_MAX_CONCURRENT];
+  };
+  assert.deepEqual(limits({}), [4, 10]);
+  assert.deepEqual(limits({ WORKSHEET_MAX_CONCURRENT: "2" }), [2, 10]);
+  assert.deepEqual(limits({ TUTORING_MAX_CONCURRENT: "12" }), [4, 12]);
+  assert.deepEqual(limits({ WORKSHEET_MAX_CONCURRENT: "3", TUTORING_MAX_CONCURRENT: "8" }), [3, 8]);
+});
