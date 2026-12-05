@@ -196,6 +196,8 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
         attempts int4 NOT NULL,
         -- Unusable model answers in a row under this rule version.
         invalid_outputs int4 NOT NULL DEFAULT 0,
+        -- Whether the model answered the latest attempt (titled or not).
+        answered boolean NOT NULL DEFAULT false,
         error_code text,
         updated_at int8 NOT NULL
       )`,

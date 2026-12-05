@@ -186,7 +186,8 @@ test("the model gets a live turn's evidence, outages do not count as unusable an
   // A recognized statement on the photo-only cleared conversation, and a second, unreadable photo.
   await f.db.run("UPDATE agent_messages SET meta=$1 WHERE conversation_id=$2 AND position=0", [JSON.stringify({ problems: [{ statement: "直角三角形斜边长度" }] }), id(2)]);
   await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,2,'user','',$2)", [id(2), "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"]);
-  // Two outages, then an unusable answer: still failed, not given up.
+  // Two outages, then an unusable answer before the model ever answered usably:
+  // still failed, and nothing counts against the turns yet.
   f.setModelFailing(true);
   await f.run();
   await f.run();
@@ -196,7 +197,7 @@ test("the model gets a live turn's evidence, outages do not count as unusable an
   (f.model as { doGenerate: typeof generate }).doGenerate = async (options) =>
     unusable ? { content: [{ type: "text", text: "not json" }], finishReason: { unified: "stop", raw: undefined }, usage: { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] } : generate(options);
   await f.run();
-  assert.deepEqual((await f.db.query<{ status: string; invalid_outputs: number }>("SELECT status,invalid_outputs FROM agent_title_backfill WHERE conversation_id IN ($1,$2) ORDER BY conversation_id", [id(1), id(2)])).map((r) => [r.status, r.invalid_outputs]), [["failed", 1], ["failed", 1]]);
+  assert.deepEqual((await f.db.query<{ status: string; invalid_outputs: number }>("SELECT status,invalid_outputs FROM agent_title_backfill WHERE conversation_id IN ($1,$2) ORDER BY conversation_id", [id(1), id(2)])).map((r) => [r.status, r.invalid_outputs]), [["failed", 0], ["failed", 0]]);
   unusable = false;
   const calls = f.model.doGenerateCalls.length;
   await f.run();
@@ -291,4 +292,26 @@ test("a turn with nothing to name is no proof the model works, and a title chang
   await f.run(1);
   assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]), { status: "fallback", error_code: "TITLE_CHANGED" });
   assert.equal(f.model.doGenerateCalls.length - calls, 0);
+});
+
+test("a model that never answers in the expected form stops the run without settling anything", async (t) => {
+  const f = await fixture(t);
+  (f.model as { doGenerate: unknown }).doGenerate = async () => ({ content: [{ type: "text", text: "```json\n{\"title\":\"x\"}\n```" }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] });
+  for (let run = 0; run < 4; run++) assert.equal((await f.run()).modelCalls, 3);
+  assert.deepEqual((await f.db.query<{ status: string }>("SELECT DISTINCT status FROM agent_title_backfill WHERE error_code='INVALID_OUTPUT'")).map((r) => r.status), ["failed"]);
+});
+
+test("a refused photo request is asked again from the turn's words alone", async (t) => {
+  const f = await fixture(t);
+  const { APICallError } = await import("ai");
+  const generate = f.model.doGenerate.bind(f.model);
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) => {
+    if (JSON.stringify(options.prompt).includes('"type":"file"'))
+      throw new APICallError({ message: "image not supported", url: "http://x", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+    return generate(options);
+  };
+  const report = await f.run();
+  // The photo-only cleared conversation is named from the tutor's reply.
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(2)]))!.title, "勾股定理");
+  assert.equal(report.counts.failed, 0);
 });

@@ -159,6 +159,10 @@ async function photos(
 const LEASE_MS = 10 * 60_000;
 // Statuses that refuse a request's content rather than the caller.
 const REFUSED = new Set([400, 413, 415, 422]);
+const refused = (error: unknown) =>
+  APICallError.isInstance(error) &&
+  !error.isRetryable &&
+  REFUSED.has(error.statusCode ?? 0);
 
 /** Take or renew the single run lease; false when another run holds it. */
 async function lease(db: Database, holder: string) {
@@ -275,7 +279,7 @@ async function backfill(
   let consecutiveOutages = 0;
   // Has the model answered under this rule version (this run or an earlier one)?
   let modelWorks = !!(await db.one(
-    "SELECT 1 FROM agent_title_backfill WHERE rule_version=$1 AND (status='generated' OR (status='fallback' AND error_code IS NULL)) LIMIT 1",
+    "SELECT 1 FROM agent_title_backfill WHERE rule_version=$1 AND answered LIMIT 1",
     [TITLE_RULE_VERSION],
   ));
   for (const id of todo) {
@@ -348,6 +352,7 @@ async function backfill(
     let status: "generated" | "fallback" | "failed";
     let errorCode: string | null = null;
     let invalidOutputs = failedBefore.get(id) ?? 0;
+    let answered = false;
     let title: string | null = null;
     attempted++;
     // The first turn was finished after the import: the service titled it then,
@@ -383,18 +388,39 @@ async function backfill(
         status = "fallback";
         errorCode = "NO_EVIDENCE";
       } else {
-        modelCalls++;
         // As in a live turn: the question with its recognized statements and the
         // photos the model actually receives, then the tutor's first reply.
-        title = await titleCandidate(
-          model,
-          { ...question, images: parts.length, reply: undefined },
-          question.reply ?? "",
-          statements,
-          options.modelId,
-          parts,
-        );
+        const ask = (photos: FilePart[]) => {
+          modelCalls++;
+          return titleCandidate(
+            model,
+            { ...question, images: photos.length, reply: undefined },
+            question.reply ?? "",
+            statements,
+            options.modelId,
+            photos,
+          );
+        };
+        try {
+          title = await ask(parts);
+        } catch (error) {
+          // The photos may be what the provider refuses: name the turn from its
+          // words alone, when it has any and the budget allows one more call.
+          if (
+            !parts.length ||
+            !refused(error) ||
+            modelCalls >= maxCalls ||
+            !(
+              question.captions.length ||
+              question.reply !== undefined ||
+              statements.length
+            )
+          )
+            throw error;
+          title = await ask([]);
+        }
         status = title === null ? "fallback" : "generated";
+        answered = true;
         modelWorks = true;
       }
       invalidOutputs = 0;
@@ -411,16 +437,16 @@ async function backfill(
             : // The provider refused this request's content for good (e.g. a
               // photo it cannot take). Authentication, permission and
               // unknown-model errors are configuration: outages, not refusals.
-              APICallError.isInstance(error) &&
-                !error.isRetryable &&
-                REFUSED.has(error.statusCode ?? 0)
+              refused(error)
               ? "MODEL_REJECTED"
               : "MODEL_UNAVAILABLE";
-      // A refusal is held against this turn only once the model has answered
-      // under this rule; before that it may be configuration, and stops the run.
+      // An unusable answer or a refusal is held against this turn only once the
+      // model has answered usably under this rule; before that it may be
+      // configuration (a model that never answers in the expected form, say),
+      // and stops the run.
       if (
-        errorCode === "INVALID_OUTPUT" ||
-        (errorCode === "MODEL_REJECTED" && modelWorks)
+        (errorCode === "INVALID_OUTPUT" || errorCode === "MODEL_REJECTED") &&
+        modelWorks
       ) {
         consecutiveOutages = 0;
         // Three unusable answers or refusals for this turn (outages between them
@@ -447,8 +473,8 @@ async function backfill(
       await tx.run(
         // A title this backfill wrote becomes the baseline a later rule replaces.
         `UPDATE agent_title_backfill SET status=$2,rule_version=$3,attempts=attempts+1,
-        invalid_outputs=$4,error_code=$5,updated_at=$6,base_title=COALESCE($7,base_title)
-        WHERE conversation_id=$1`,
+        invalid_outputs=$4,error_code=$5,updated_at=$6,base_title=COALESCE($7,base_title),
+        answered=$8 WHERE conversation_id=$1`,
         [
           id,
           status,
@@ -457,6 +483,7 @@ async function backfill(
           errorCode,
           Date.now(),
           status === "generated" ? title : null,
+          answered,
         ],
       );
     });

@@ -1,14 +1,21 @@
 // AI titles for conversations imported from SQLite (docs/migration.md). Run after the
 // import with the service's .env; re-run until the report is complete.
 // Usage: node server/backfill-titles.js [--max-calls 200] [--report titles.json]
-import { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig, loadEnvFile } from "./config";
 import { openDatabase } from "./infra/db/database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
 import { s3ObjectStore } from "./infra/storage/object-store";
-import { backfillTitles } from "./tools/title-backfill";
+import { BackfillRunning, backfillTitles } from "./tools/title-backfill";
 
 loadEnvFile();
 
@@ -27,9 +34,12 @@ const config = loadConfig();
 // Fail before spending model calls, not after, if the report cannot be written.
 if (values.report) {
   try {
-    // Appending nothing: an earlier report stays until this run's replaces it.
-    closeSync(openSync(values.report, "a", 0o600));
-    chmodSync(values.report, 0o600);
+    // Without creating it: an aborted run leaves no empty report behind, and an
+    // earlier report stays until this run's replaces it.
+    if (existsSync(values.report)) {
+      accessSync(values.report, constants.W_OK);
+      chmodSync(values.report, 0o600);
+    } else accessSync(dirname(resolve(values.report)), constants.W_OK);
   } catch (error) {
     console.error(`无法写入报告 ${values.report}：${(error as Error).message}`);
     process.exit(1);
@@ -97,6 +107,12 @@ try {
     `生成 ${generated}，证据不足保留原标题 ${fallback}，失败待重试 ${failed}，未处理 ${pending}${report.complete ? "：全部完成" : "：请稍后重跑"}`,
   );
   process.exitCode = report.complete ? 0 : 2;
+} catch (error) {
+  if (!(error instanceof BackfillRunning)) throw error;
+  console.error(
+    "另一个标题回填正在运行（或刚异常退出，租约 10 分钟后过期），请稍后再试",
+  );
+  process.exitCode = 1;
 } finally {
   await db.close();
 }
