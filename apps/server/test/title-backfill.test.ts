@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test, type TestContext } from "node:test";
+import { MockLanguageModelV4 } from "ai/test";
+import { MemoryObjectStore } from "../src/infra/storage/object-store";
+import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
+import { blobKey } from "../src/modules/tutoring/shared-originals";
+import { backfillTitles, TITLE_RULE_VERSION } from "../src/tools/title-backfill";
+import { testDatabase } from "./support/database";
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
+const SHA = createHash("sha256").update(Buffer.from(PNG, "base64")).digest("hex");
+const OWNER = "ruoyu:student:a";
+const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
+const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+
+async function fixture(t: TestContext) {
+  const db = await testDatabase(t);
+  const store = new MemoryObjectStore();
+  await store.put(blobKey(OWNER, SHA), Buffer.from(PNG, "base64"), "image/png");
+  const seed = async (n: number, title: string, messages: [string, string, string | null][], extra: { deleted?: number; revision?: number } = {}) => {
+    await db.run("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision,deleted_at) VALUES($1,$2,$3,100,200,$4,$5)", [id(n), OWNER, title, extra.revision ?? 1, extra.deleted ?? null]);
+    for (const [position, [role, content, image]] of messages.entries())
+      await db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,$2,$3,$4,$5)", [id(n), position, role, content, image]);
+    // The import's ledger is the manifest.
+    await db.run("INSERT INTO agent_import_ledger(source,table_name,row_key,row_hash,imported_at) VALUES('agent','agent_conversations',$1,'h',1)", [id(n)]);
+  };
+  // 1: captioned; 2: cleared, photo only; 3: no established topic; 4: unfinished first turn.
+  await seed(1, "解方程 x+1=3", [["user", "解方程 x+1=3", null], ["assistant", "x=2", null]]);
+  await seed(2, "图片提问", [["user", "", `blob:image/png:${SHA}`], ["assistant", "这是勾股定理", null]], { deleted: 300 });
+  await seed(3, "新对话", [["user", "嗯", null], ["assistant", "请说说你的问题", null]]);
+  await seed(4, "图片提问", [["user", "这题", `blob:image/png:${SHA}`]], { revision: 0 });
+  let failModel = false;
+  const model = new MockLanguageModelV4({ doGenerate: async ({ prompt }) => {
+    if (failModel) throw new Error("synthetic provider outage");
+    const text = JSON.stringify(prompt);
+    const title = text.includes("x+1=3") ? "一元一次方程求解" : text.includes("勾股定理") ? "勾股定理" : text.includes("这题") ? "看图解题" : null;
+    return { content: [{ type: "text", text: JSON.stringify({ title }) }], finishReason: { unified: "stop", raw: undefined }, usage: USAGE, warnings: [] };
+  } });
+  const run = (maxCalls?: number) => backfillTitles({ db, store, model, maxCalls });
+  return { db, store, model, run, setModelFailing: (value: boolean) => { failModel = value; } };
+}
+
+const rows = (db: Awaited<ReturnType<typeof testDatabase>>) =>
+  db.query<{ id: string; title: string; updated_at: number; created_at: number; revision: number; deleted_at: number | null }>("SELECT id,title,created_at,updated_at,revision,deleted_at FROM agent_conversations ORDER BY id");
+
+test("every migrated conversation gets its own result; only the title changes, cleared ones stay hidden", async (t) => {
+  const f = await fixture(t);
+  const before = await rows(f.db);
+  const report = await f.run();
+  assert.equal(report.complete, true, JSON.stringify(report.retry));
+  assert.deepEqual(report.counts, { generated: 3, fallback: 1, failed: 0, pending: 0 });
+  assert.equal(report.manifest, 4);
+  const after = await rows(f.db);
+  assert.deepEqual(after.map((row) => row.title), ["一元一次方程求解", "勾股定理", "新对话", "看图解题"]);
+  // Times, revision, order and deletion are unchanged.
+  assert.deepEqual(after.map(({ title: _t, ...rest }) => rest), before.map(({ title: _t, ...rest }) => rest));
+  // The photo-only conversation was named from its photo, which the model received.
+  const photoCall = f.model.doGenerateCalls.find((call) => JSON.stringify(call.prompt).includes("勾股定理"))!;
+  assert.ok(JSON.stringify(photoCall.prompt).includes('"type":"file"'));
+  // Results align with the manifest ID by ID and record the rule version.
+  const results = await f.db.query<{ conversation_id: string; status: string; rule_version: string }>("SELECT conversation_id,status,rule_version FROM agent_title_backfill ORDER BY conversation_id");
+  assert.deepEqual(results.map((row) => [row.conversation_id, row.status]), [[id(1), "generated"], [id(2), "generated"], [id(3), "fallback"], [id(4), "generated"]]);
+  assert.ok(results.every((row) => row.rule_version === TITLE_RULE_VERSION));
+  // The cleared conversation has its new title in the database but stays invisible to the student.
+  const conversations = await new ConversationRepository(f.db, f.store).init();
+  t.after(() => conversations.executions.shutdown());
+  assert.ok(!(await conversations.list(OWNER, true)).some((c) => c.id === id(2)));
+  await assert.rejects(conversations.detail(OWNER, id(2)), { code: "CONVERSATION_NOT_FOUND" });
+  // A finished backfill makes no further model calls.
+  const calls = f.model.doGenerateCalls.length;
+  assert.equal((await f.run()).attempted, 0);
+  assert.equal(f.model.doGenerateCalls.length, calls);
+});
+
+test("unavailable images or model keep the old title and are retried alone by the next run", async (t) => {
+  const f = await fixture(t);
+  const get = f.store.get.bind(f.store);
+  f.store.get = async () => { throw new Error("synthetic store outage"); };
+  const first = await f.run();
+  assert.equal(first.complete, false);
+  assert.deepEqual(first.counts, { generated: 1, fallback: 1, failed: 2, pending: 0 });
+  assert.deepEqual(first.retry.map((r) => [r.conversationId, r.status, r.errorCode]), [[id(2), "failed", "IMAGE_STORE_UNAVAILABLE"], [id(4), "failed", "IMAGE_STORE_UNAVAILABLE"]]);
+  assert.deepEqual((await rows(f.db)).map((row) => row.title), ["一元一次方程求解", "图片提问", "新对话", "图片提问"]);
+  // The store is back but the model is down: still failed, title kept.
+  f.store.get = get;
+  f.setModelFailing(true);
+  const second = await f.run();
+  assert.deepEqual(second.retry.map((r) => r.errorCode), ["MODEL_UNAVAILABLE", "MODEL_UNAVAILABLE"]);
+  assert.equal((await rows(f.db))[1].title, "图片提问");
+  // Both recover: only the two failed IDs are attempted.
+  f.setModelFailing(false);
+  const calls = f.model.doGenerateCalls.length;
+  const third = await f.run();
+  assert.equal(third.attempted, 2);
+  assert.equal(f.model.doGenerateCalls.length - calls, 2);
+  assert.equal(third.complete, true);
+  assert.deepEqual((await f.db.query<{ attempts: number }>("SELECT attempts FROM agent_title_backfill ORDER BY conversation_id")).map((r) => r.attempts), [1, 3, 1, 3]);
+});
+
+test("a call budget leaves the rest pending, and a run of failures stops early", async (t) => {
+  const f = await fixture(t);
+  const limited = await f.run(2);
+  assert.equal(limited.attempted, 2);
+  assert.equal(limited.counts.pending, 2);
+  assert.deepEqual(limited.retry.map((r) => r.status), ["pending", "pending"]);
+  f.setModelFailing(true);
+  await f.db.run("DELETE FROM agent_title_backfill");
+  const outage = await f.run();
+  // Stopped after three consecutive failures instead of burning through the manifest.
+  assert.equal(outage.attempted, 3);
+  assert.equal(outage.counts.failed + outage.counts.pending + outage.counts.fallback, 4);
+});
+
+test("a title changed meanwhile is kept, unreadable photos are skipped, and an older rule version is redone", async (t) => {
+  const f = await fixture(t);
+  // A corrupt-but-matching object: hashes to its key, but is not a decodable image.
+  const junk = Buffer.from("not an image");
+  const junkSha = createHash("sha256").update(junk).digest("hex");
+  await f.store.put(blobKey(OWNER, junkSha), junk, "image/png");
+  await f.db.run("UPDATE agent_messages SET image=$1 WHERE conversation_id=$2 AND position=0", [`blob:image/png:${junkSha}`, id(4)]);
+  // The student finishes the imported unfinished turn while the model is answering.
+  const generate = f.model.doGenerate.bind(f.model);
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) => {
+    if (JSON.stringify(options.prompt).includes("x+1=3")) await f.db.run("UPDATE agent_conversations SET title='现场标题' WHERE id=$1", [id(1)]);
+    return generate(options);
+  };
+  const report = await f.run();
+  assert.equal(report.complete, true, JSON.stringify(report.retry));
+  const titles = (await rows(f.db)).map((row) => row.title);
+  assert.equal(titles[0], "现场标题");
+  // The unreadable photo was dropped; the caption still names the turn.
+  assert.equal(titles[3], "看图解题");
+  const results = await f.db.query<{ status: string; error_code: string | null }>("SELECT status,error_code FROM agent_title_backfill ORDER BY conversation_id");
+  assert.deepEqual([results[0].status, results[0].error_code], ["fallback", "TITLE_CHANGED"]);
+  // Results from an earlier rule version count as pending and are redone.
+  await f.db.run("UPDATE agent_title_backfill SET rule_version='old' WHERE conversation_id=$1", [id(3)]);
+  const stale = await f.run(1);
+  assert.equal(stale.attempted, 1);
+  assert.equal(stale.complete, true);
+});

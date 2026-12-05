@@ -77,3 +77,39 @@ PostgreSQL 中的 `agent_import_ledger` 记录每一行导入时的内容哈希�
 - 只在上线后约 1–2 天内允许回退：停止新版本，用旧版本和**原 SQLite 文件**启动。
 - 回退期间，切换后产生的会话、执行和图片完整保留在 PostgreSQL/对象存储中，不删除、不覆盖；学生在旧版上暂时看不到这些内容。不提供从 PostgreSQL/对象存储导回 SQLite 的工具。
 - 问题修复后再次切换：按“正式切换”重做，第 4 步对**同一个已有数据的** PostgreSQL 和桶运行，`--source` 名称与第一次相同。回退期间 SQLite 中新增的数据会合并进来；切换后两边都有新回合的会话会作为冲突列出，需要人工决定保留哪一边。
+
+## AI 标题回填
+
+导入后，迁入的会话仍是旧版本的临时标题（首轮配文或“图片提问”）。`server/backfill-titles.js` 为**导入清单中的每个会话**（`agent_import_ledger` 记录的全部会话，包括已清空、未完成、纯图片和已有具体标题的会话）用 AI 重新生成标题：
+
+```sh
+node server/backfill-titles.js --max-calls 200 --report /secure/titles-report.json
+```
+
+- 读取与服务相同的 `.env`（模型、`DATABASE_URL`、`S3_*`），模型调用走服务的路由、调用记录和每日额度。`--max-calls` 限制本次最多调用模型的次数（默认 200），应明显低于 `LLM_DAILY_CALL_LIMIT`，在低峰时段分批运行，避免占用学生当天的额度。
+- 每个会话读取首轮全部文字、已识别题干、老师的首个回答，以及对象存储中的首轮图片（Ruoyu 持有的共享原图离线无法读取，按无图处理），按 #52 的标题规则生成。结果逐会话写入 `agent_title_backfill`，同时记录规则版本（`rule_version`）：
+  - `generated`：已写入新标题；
+  - `fallback`：证据不足，保留原标题；
+  - `failed`：对象存储或模型暂时不可用、输出无效，保留原标题，`error_code` 记录原因，下次运行重试。
+  - 回填期间学生恰好完成了一个导入时未完成的首轮，服务已写入现场生成的标题时，以现场标题为准，记为 `fallback`，`error_code` 为 `TITLE_CHANGED`。
+- 首轮中无法解码或超出尺寸上限的图片不发给模型（规则不根据看不清的图片猜测），按其余文字和图片命名。
+- 规则版本变化后重跑，旧版本的结果视为未处理，会重新生成。
+- 只修改 `title`，不改变创建/更新时间、修订号、排序、删除状态或归属。已清空的会话照常写入新标题，学生侧仍不可见。
+- 中断后直接重跑：只处理还没有结果或失败的会话。连续 3 次失败时本次运行提前结束（通常是模型或存储故障），稍后再跑。退出码 `0` 表示清单内全部会话都有最终结果，`2` 表示还有失败或未处理的会话（报告的 `retry` 列出其 ID 和原因）。
+
+### 运维核对（只输出聚合结果和会话 ID）
+
+```sql
+-- 清单中每个会话都有结果，且最终结果只有 generated/fallback
+SELECT b.status, count(*) FROM agent_import_ledger l
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
+  WHERE l.table_name = 'agent_conversations' GROUP BY b.status;
+-- 仍需重试的会话 ID 与原因
+SELECT conversation_id, error_code, attempts FROM agent_title_backfill WHERE status = 'failed';
+-- 已清空会话：仍存在、仍为已清空，并已有回填结果
+SELECT count(*) AS cleared, count(b.conversation_id) AS with_result
+  FROM agent_conversations c LEFT JOIN agent_title_backfill b ON b.conversation_id = c.id
+  WHERE c.deleted_at IS NOT NULL;
+```
+
+排序和删除状态未变，可在回填前后各导出一次 `SELECT id, created_at, updated_at, revision, deleted_at FROM agent_conversations ORDER BY id` 的哈希进行比较（如 `psql -Atc '...' | sha256sum`）。

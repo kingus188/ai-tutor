@@ -183,6 +183,20 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
       "CREATE INDEX agent_import_ledger_row ON agent_import_ledger(table_name, row_key)",
     ],
   },
+  {
+    // Written only by the title backfill: one result per migrated conversation.
+    version: 3,
+    statements: [
+      `CREATE TABLE agent_title_backfill (
+        conversation_id text PRIMARY KEY REFERENCES agent_conversations(id) ON DELETE CASCADE,
+        status text NOT NULL CHECK (status IN ('generated', 'fallback', 'failed')),
+        rule_version text NOT NULL,
+        attempts int4 NOT NULL,
+        error_code text,
+        updated_at int8 NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** Apply pending migrations once, holding an advisory lock against concurrent starts. */

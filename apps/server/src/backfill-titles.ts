@@ -1,0 +1,67 @@
+// AI titles for conversations imported from SQLite (docs/migration.md). Run after the
+// import with the service's .env; re-run until the report is complete.
+// Usage: node server/backfill-titles.js [--max-calls 200] [--report titles.json]
+import { writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { loadConfig, loadEnvFile } from "./config";
+import { openDatabase } from "./infra/db/database";
+import { createCallLog } from "./infra/llm/call-log";
+import { createModels } from "./infra/llm/models";
+import { s3ObjectStore } from "./infra/storage/object-store";
+import { backfillTitles } from "./tools/title-backfill";
+
+loadEnvFile();
+
+const { values } = parseArgs({
+  options: {
+    "max-calls": { type: "string", default: "200" },
+    report: { type: "string" },
+  },
+});
+const maxCalls = Number(values["max-calls"]);
+if (!Number.isInteger(maxCalls) || maxCalls < 1) {
+  console.error("--max-calls 必须是正整数");
+  process.exit(1);
+}
+const config = loadConfig();
+const db = await openDatabase(config.DATABASE_URL);
+try {
+  const store = s3ObjectStore({
+    endpoint: config.S3_ENDPOINT,
+    region: config.S3_REGION,
+    bucket: config.S3_BUCKET,
+    accessKeyId: config.S3_ACCESS_KEY_ID,
+    secretAccessKey: config.S3_SECRET_ACCESS_KEY,
+    prefix: config.S3_PREFIX,
+  });
+  await store.check();
+  const log = createCallLog({ db });
+  // The same routes, quotas and call log as the service: backfill calls count
+  // against LLM_DAILY_CALL_LIMIT, so keep --max-calls well below it.
+  const models = await createModels({
+    profiles: config.LLM_MODEL_PROFILES,
+    db,
+    log,
+    dailyCalls: config.LLM_DAILY_CALL_LIMIT,
+    maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
+    worksheetModelId: config.QUESTION_INTAKE_MODEL,
+  });
+  const report = await backfillTitles({
+    db,
+    store,
+    model: models.model,
+    maxCalls,
+    log: (line) => console.log(line),
+  });
+  await log.flush();
+  const text = JSON.stringify(report, null, 2);
+  if (values.report) writeFileSync(values.report, text + "\n", { mode: 0o600 });
+  else console.log(text);
+  const { generated, fallback, failed, pending } = report.counts;
+  console.log(
+    `生成 ${generated}，证据不足保留原标题 ${fallback}，失败待重试 ${failed}，未处理 ${pending}${report.complete ? "：全部完成" : "：请稍后重跑"}`,
+  );
+  process.exitCode = report.complete ? 0 : 2;
+} finally {
+  await db.close();
+}

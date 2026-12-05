@@ -13,6 +13,7 @@ WORKDIR /app
 COPY --from=build /repo/apps/server/dist/index.js /app/server/index.js
 # The one-off SQLite import for the cutover (docs/migration.md).
 COPY --from=build /repo/apps/server/dist/migrate.js /app/server/migrate.js
+COPY --from=build /repo/apps/server/dist/backfill-titles.js /app/server/backfill-titles.js
 ENV NODE_ENV=production
 ENV HOST=127.0.0.1
 ENV PORT=8787
