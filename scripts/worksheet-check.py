@@ -18,12 +18,8 @@ def check(body, response, font_path):
     count = len(sources) // 2
     font = ImageFont.truetype(font_path, 21)
     questions = response["questions"]
-    readings = []
-    for q in questions:
-        match = re.fullmatch(r"(?:Question\s+)?(\d+)[.)]?", str(q.get("questionNumber")), re.I)
-        readings.append(int(match[1]) if match else None)
-    if readings != list(range(1, count + 1)):
-        raise ValueError(f"unexpected question sequence: {readings}")
+    if len(questions) != count:
+        raise ValueError(f"expected {count} questions, received {len(questions)}")
     for i, q in enumerate(questions, 1):
         expected = ["unknown", "correct", "incorrect"][i % 3]
         value = i + 0.25

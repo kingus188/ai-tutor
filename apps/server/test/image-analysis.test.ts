@@ -286,14 +286,13 @@ test("requests a full worksheet transcription and intact diagram in initial and 
   ];
   const draft = {
     ...question,
-    questionNumber: "13",
     statement: fullStatement,
     regions,
   };
   const revision = {
     instruction: "Restore the original wording and diagram",
     scope: "questions",
-    questions: [{ ...draft, id, statement: "按图作弧得 E 及角平分线 BF。" }],
+    questions: [{ ...draft, id, questionNumber: "13", statement: "按图作弧得 E 及角平分线 BF。" }],
   };
   for (const body of [request, { ...request, revision }]) {
     const { app, model } = setup(
@@ -309,6 +308,7 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     });
     assert.equal(response.status, 200);
     const result = (await response.json()).questions[0];
+    assert.equal("questionNumber" in result, false);
     assert.equal(result.statement, fullStatement);
     assert.deepEqual(result.regions, regions);
 
@@ -320,7 +320,7 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     assert.match(prompt, /transcribe the complete printed question/i);
     assert.match(prompt, /do not summarize, paraphrase/i);
     assert.match(prompt, /entire diagram[^.]+labels/i);
-    assert.doesNotMatch(prompt, /keep text concise/i);
+    assert.doesNotMatch(prompt, /questionNumber|keep text concise/i);
     if ("revision" in body) assert.match(prompt, /use original images/i);
   }
 });
@@ -378,7 +378,7 @@ test("accepts image-only analysis and independently preserves each content grade
 test("returns 40 questions in order and rejects output-limited valid JSON", async () => {
   const questions = Array.from({ length: 40 }, (_, i) => ({
     ...question,
-    questionNumber: String(i + 1),
+    statement: `Problem ${i + 1}`,
   }));
   for (const finishReason of ["stop", "length"] as const) {
     const { app } = setup(
@@ -400,56 +400,18 @@ test("returns 40 questions in order and rejects output-limited valid JSON", asyn
       assert.deepEqual(await response.json(), { model: "vision", questions });
   }
 });
-test("keeps front/back question label, reading order and unknown without fabricated attempt", () => {
+test("keeps front/back reading order and unknown without fabricated attempt", () => {
   const regions = [{ ...region, sourceId: other }, region];
   const result = parseAnalysisOutput(
     JSON.stringify({
-      questions: [{ ...question, questionNumber: "三、2（1）", regions }],
+      questions: [{ ...question, regions }],
     }),
     new Set([source, other]),
   );
   assert.equal(result.length, 1);
-  assert.equal(result[0].questionNumber, "三、2（1）");
   assert.deepEqual(result[0].regions, regions);
   assert.equal(result[0].studentAnswer, null);
   assert.equal(result[0].outcome, "unknown");
-});
-test("accepts missing, null and repeated printed labels without merging questions", () => {
-  for (const questionNumber of [undefined, null, "1", "a".repeat(64)]) {
-    const result = parseAnalysisOutput(
-      JSON.stringify({
-        questions: [
-          { ...question, questionNumber },
-          { ...question, questionNumber },
-        ],
-      }),
-      new Set([source]),
-    );
-    assert.equal(result.length, 2);
-    assert.equal(result[0].questionNumber, questionNumber);
-    assert.equal(result[1].questionNumber, questionNumber);
-  }
-});
-test("rejects invalid printed labels rather than trimming or repairing them", () => {
-  for (const questionNumber of [
-    "",
-    " ",
-    " 1",
-    "1 ",
-    "1\n",
-    "1\u0000",
-    "1\u0085",
-    "a".repeat(65),
-    1,
-    {},
-    [],
-  ])
-    assert.throws(() =>
-      parseAnalysisOutput(
-        JSON.stringify({ questions: [{ ...question, questionNumber }] }),
-        new Set([source]),
-      ),
-    );
 });
 test("rejects malformed outputs, foreign sources and unsupported confident judgments", () => {
   for (const output of [
