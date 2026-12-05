@@ -109,6 +109,20 @@ test("failures keep only a short category, and cancellation is not an error", as
   assert.doesNotMatch(JSON.stringify((await f.rows())), /secret-canary|provider\.test/);
 });
 
+test("an unreadable provider stream releases the active call and records its failure", async (t) => {
+  const f = await fixture(t);
+  const stream = new ReadableStream<never>();
+  const reader = stream.getReader();
+  try {
+    const model = new MockLanguageModelV4({ doStream: async () => ({ stream }) });
+    await assert.rejects(async () => f.instrument(model).doStream({ prompt: [] }), TypeError);
+    assert.equal(f.activity.active, 0);
+    assert.deepEqual((await f.rows()).map(row => row.status), ["error"]);
+  } finally {
+    reader.releaseLock();
+  }
+});
+
 test("consumer cancellation records once and releases the provider stream", async (t) => {
   const f = await fixture(t);
   let released = false;

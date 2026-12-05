@@ -313,13 +313,14 @@ export function callLogMiddleware(options: {
       };
 
       let result: Awaited<ReturnType<typeof doStream>>;
+      let reader: ReadableStreamDefaultReader<StreamPart>;
       try {
         result = await doStream();
+        reader = result.stream.getReader();
       } catch (error) {
         record(failure(error, params.abortSignal, entry));
         throw error;
       }
-      const reader = result.stream.getReader();
       let streamError: unknown;
       let failed = false;
       const stream = new ReadableStream<StreamPart>({
