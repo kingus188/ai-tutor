@@ -84,6 +84,12 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 
 首轮 POST chat 携带归属头和 messages，不传 conversationId。服务分配会话 ID，通过 `X-Conversation-Id` 响应头返回；历史只在正常完成后保存。续聊发送相同归属头、UUID conversationId 和一条新的 user 消息。也接受完整、逐字段一致的已保存前缀加新消息；不允许客户端替换或删除历史。The combined history must fit the message and field limits and a separate 128 MiB retained-image budget. Exceeding these limits fails explicitly.读取接口同样要求该归属头，返回 ISO 时间、标题和按顺序的消息；跨归属或不存在的 ID 均返回 404。
 
+**拍照会话的拉取。** 使用同一 `X-Agent-Owner` 请求 `GET /api/v1/tutoring/conversations?needsAttention=true`。列表沿用会话标识 `id`，列表和详情都返回布尔值 `needsAttention` 和整数 `revision`。首次成功保存带图片的用户消息后，关注标识持续为 true，包括后来只用文字追问的会话。省略筛选参数返回原有范围，传 `false` 仅返回未标记的会话。已删除会话对两种筛选均不可见。
+
+调用方按归属和 `id` 保存已处理版本。首次看到会话或列表版本变大时，读取 `GET /api/v1/tutoring/conversations/:id`，处理消息中的图片和回答，成功后记录**详情返回的版本**。从早期 SQLite 库导入的图文会话首次出现时版本可能为 0，也需要读取。详情可能已包含列表查询之后保存的追问。每轮成功保存只递增一次版本，失败、取消、回放和标题更新均不递增。历史共享原图沿用本文的共享原图读取协议。
+
+升级到数据库版本 4 时，服务自动从已保存的用户消息回填关注标识，覆盖内联图片、对象存储引用及共享原图引用，保留原有会话 ID、版本和时间。后续从 SQLite 导入的历史图文消息同样会标记。首次升级在一个事务内扫描消息表并创建索引，耗时取决于历史数据量，失败会回滚。按现有单实例部署流程先备份数据库、升级服务，待服务就绪再启用外部轮询。旧版服务启动时会拒绝版本 4 的数据库。
+
 新会话先用首轮所有图片的配文生成临时标题，没有配文时显示“图片提问”。首轮答案保存后，服务最多发起一次独立的模型请求，根据配文、已识别题干和老师的回答提炼题意，不再上传原图。列表和详情读取同一已保存标题；提炼超时或失败不影响回答，后续提问不会触发改名。此流程不回填历史会话。
 
 会话与执行日志保存在 `DATABASE_URL` 指定的 PostgreSQL 的 agent_* 表，不需要账号或额外密钥配置。空的失败首轮不出现在列表；失败、取消和未完整生成的回合不追加到历史，已有历史保持原样。取消后的资源释放是异步的，完成释放前同会话请求可返回 409 CONVERSATION_BUSY。推理内容不进入历史或 SDK 日志。
