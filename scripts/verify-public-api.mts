@@ -185,6 +185,13 @@ try {
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
     assert.equal(restored.messages[0].image, IMAGE);
+    const savedUrl = `${compatBase}/api/v1/tutoring/conversations/${conversationId}`;
+    const savedOwner = { "X-Agent-Owner": "saved-owner" };
+    const removed = await fetch(savedUrl, { method: "DELETE", headers: savedOwner });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(await removed.json(), { id: conversationId });
+    assert.equal((await fetch(savedUrl, { headers: savedOwner })).status, 404);
+    // The database and object-store checks below must still find the retained photo.
     const db = new pg.Client({ connectionString: databaseUrl.href });
     await db.connect();
     try {

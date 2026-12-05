@@ -66,6 +66,38 @@ test("clear soft-deletes only the owner history and blocks reads, continuation a
   assert.equal((await (await f.list()).json()).length, 1);
 });
 
+test("single delete retains the target's data and leaves a different running turn alone", async t => {
+  const f = await fixture(t);
+  const first = await f.chat();
+  const id = first.headers.get("X-Conversation-Id")!;
+  const execution = first.headers.get("X-Execution-Id")!;
+  await first.text();
+  const running = await f.repository.begin("owner-a", { messages: [USER] });
+  const live = await f.repository.executions.start("owner-a", running.id, { messages: [USER] }, running.revision);
+  const remove = (target: string, owner = "owner-a") => f.app.request(`${PATH}/conversations/${target}`, { method: "DELETE", headers: { "X-Agent-Owner": owner } });
+  assert.equal((await remove(id, "owner-b")).status, 404);
+  assert.equal((await remove(running.id)).status, 409);
+  running.release();
+  assert.equal((await remove(running.id)).status, 409);
+  const checkpoints = () => f.db.query("SELECT seq FROM agent_durable_commits WHERE conversation_id=$1 ORDER BY seq", [id]);
+  const before = await checkpoints();
+  assert.ok(before.length);
+  assert.deepEqual(await (await remove(id)).json(), { id });
+  assert.equal((await remove(id)).status, 404);
+  assert.equal((await f.detail(id)).status, 404);
+  assert.equal((await f.chat([USER], id)).status, 404);
+  for (const [method, suffix] of [["GET", ""], ["GET", "/events"], ["POST", "/resume"]])
+    assert.equal((await f.app.request(`${PATH}/executions/${execution}${suffix}`, {method, headers: {"X-Agent-Owner":"owner-a", "Content-Type":"application/json"}, ...(method === "POST" && {body:"{}"})})).status, 404);
+  assert.deepEqual((await f.repository.list("owner-a", true)).map(c => c.id), [running.id]);
+  assert.equal((await f.repository.executions.detail("owner-a", live)).status, "running");
+  assert.deepEqual(await f.db.query("SELECT content,image FROM agent_messages WHERE conversation_id=$1 ORDER BY position", [id]), [
+    {content: USER.content, image: IMAGE}, {content: "答案=2", image: null},
+  ]);
+  assert.equal((await f.db.one("SELECT status FROM agent_executions WHERE id=$1", [execution]))?.status, "completed");
+  assert.deepEqual(await checkpoints(), before);
+  await f.repository.executions.cancel("owner-a", live);
+});
+
 test("clear blocks completed replay when deletion happens while the resume body is being read", { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
   const first = await f.chat();

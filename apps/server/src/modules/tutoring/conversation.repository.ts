@@ -130,6 +130,38 @@ export class ConversationRepository {
     );
   }
 
+  async remove(owner: string, id: string): Promise<void> {
+    await this.row(owner, id);
+    const busy = () =>
+      new AppError(
+        409,
+        "CONVERSATION_BUSY",
+        "该对话正在生成回答，请先停止再删除",
+      );
+    if (this.active.has(id)) throw busy();
+    this.active.set(id, owner);
+    try {
+      await this.db.transaction(async (tx) => {
+        if (
+          await tx.one(
+            "SELECT 1 FROM agent_executions WHERE conversation_id=$1 AND owner_id=$2 AND status='running' LIMIT 1",
+            [id, owner],
+          )
+        )
+          throw busy();
+        const changed = await tx.run(
+          "UPDATE agent_conversations SET deleted_at=$1 WHERE id=$2 AND owner_id=$3 AND deleted_at IS NULL",
+          [Date.now(), id, owner],
+        );
+        if (!changed)
+          throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
+        await this.memories.invalidateDetached(owner, tx);
+      });
+    } finally {
+      this.active.delete(id);
+    }
+  }
+
   async clear(owner: string): Promise<number> {
     // Refused while any of the owner's turns holds a lock, including a first turn
     // whose conversation row is still being inserted; new turns wait for the clear.
