@@ -35,6 +35,7 @@ export async function createModels(options: {
           ? { requestOverrides: profile.requestOverrides }
           : {}),
       }));
+  const providerCalls = { active: 0 };
   const outputLimit = llmOutputLimit({
     maxOutputTokens: options.maxOutputTokens,
   });
@@ -44,7 +45,12 @@ export async function createModels(options: {
       wrapLanguageModel({
         model: wrapLanguageModel({
           model: provider(profile),
-          middleware: callLogMiddleware({ log, modelId: profile.id, now }),
+          middleware: callLogMiddleware({
+            log,
+            modelId: profile.id,
+            now,
+            activity: providerCalls,
+          }),
         }),
         middleware: outputLimit,
       }),
@@ -59,6 +65,9 @@ export async function createModels(options: {
     profiles.map((profile) => [profile.id, profile.label]),
   );
   return {
+    get activeProviderCalls() {
+      return providerCalls.active;
+    },
     model: createModelRouter({ models: routed, settings }),
     // 公开的可选模型列表：只有 id 和名称，按当前优先级排列
     catalog: () =>

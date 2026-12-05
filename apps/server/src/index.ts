@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app";
 import { worksheetAdmission } from "./modules/problem/image-analysis.routes";
 import { loadConfig, loadEnvFile } from "./config";
+import { startCapacityLog } from "./infra/capacity-log";
 import { openDatabase } from "./infra/db/database";
 import { createCallLog } from "./infra/llm/call-log";
 import { createModels } from "./infra/llm/models";
@@ -97,11 +98,18 @@ const servers = listeners.map(({ app, port, hostname }) =>
   }),
 );
 
+const stopCapacityLog = startCapacityLog(config.CAPACITY_LOG_SECONDS, () => ({
+  tutoringActive: dependencies.tutoringAdmission.active,
+  ...dependencies.imageAnalysis.admission.snapshot(),
+  providerActive: models.activeProviderCalls,
+}));
+
 let closing = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const)
   process.on(signal, () => {
     if (closing) return;
     closing = true;
+    stopCapacityLog?.();
     const executionsStopped = dependencies.conversations.executions.shutdown();
     let remaining = servers.length;
     for (const server of servers) {
