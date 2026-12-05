@@ -112,6 +112,9 @@ test("imports every source with images by reference, archives retired tables and
   const tables = (label: string) => Object.fromEntries(report.sources.find((s) => s.label === label)!.tables.map((table) => [table.table, table]));
   assert.deepEqual([tables("learning").auth_users.status, tables("learning").auth_users.rows], ["archived", 1]);
   assert.deepEqual([tables("learning").mistakes.status, tables("learning").mistakes.rows], ["archived", 2]);
+  // The daily quota was removed: its old counters are archived with the source, not imported.
+  assert.deepEqual([tables("agent").llm_daily_usage.status, tables("agent").llm_daily_usage.rows], ["archived", 1]);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM llm_daily_usage"))!.n, 0);
   assert.equal(tables("learning").agent_messages.inserted, 6);
   assert.equal(tables("agent").agent_messages.inserted, 2);
   assert.equal(tables("agent").agent_messages.targetRows, 8);
@@ -167,14 +170,12 @@ test("a re-cutover merges rollback-period data into the live target and reports 
   // After the cutover the live service adds a turn to the text conversation and changes settings.
   await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content) VALUES($1,2,'user','新问'),($1,3,'assistant','新答')", [ID.text]);
   await f.db.run("UPDATE agent_conversations SET revision=2,updated_at=9000 WHERE id=$1", [ID.text]);
-  await f.db.run("UPDATE llm_daily_usage SET day='2026-12-05',calls=1");
   // During a rollback the old release adds turns to both conversations and a new one.
   conversation(f.current, "00000000-0000-4000-8000-000000000004", [["user", "回滚期间", IMAGE], ["assistant", "答", null]]);
   f.current.prepare("INSERT INTO agent_messages VALUES(?,2,'user','回滚追问',NULL)").run(ID.text);
   f.current.prepare("UPDATE agent_conversations SET revision=2,updated_at=8000 WHERE id=?").run(ID.text);
   f.old.prepare("INSERT INTO agent_messages VALUES(?,4,'user','回滚追问',NULL,NULL),(?,5,'assistant','答3',NULL,NULL)").run(ID.image, ID.image);
   f.old.prepare("UPDATE agent_conversations SET revision=3,updated_at=8000 WHERE id=?").run(ID.image);
-  f.current.prepare("UPDATE llm_daily_usage SET calls=9").run();
   const report = await f.run();
   assert.equal(report.ok, false);
   // Changed on both sides: reported, nothing of it overwritten.
@@ -184,8 +185,6 @@ test("a re-cutover merges rollback-period data into the live target and reports 
   assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_messages WHERE conversation_id=$1", [ID.image]))!.n, 6);
   assert.equal((await f.db.one<{ revision: number }>("SELECT revision FROM agent_conversations WHERE id=$1", [ID.image]))!.revision, 3);
   assert.ok(await f.db.one("SELECT 1 FROM agent_conversations WHERE id='00000000-0000-4000-8000-000000000004'"));
-  // Today's quota stays the live service's.
-  assert.deepEqual(await f.db.one("SELECT day,calls FROM llm_daily_usage"), { day: "2026-12-05", calls: 1 });
 });
 
 test("undecodable images, orphans and unknown agent tables are reported and their rows held back", async (t) => {

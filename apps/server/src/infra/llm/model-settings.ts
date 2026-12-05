@@ -3,7 +3,6 @@ import type {
   LlmModelSettingsAudit,
   SaveLlmModelSettings,
 } from "@ai-tutor/shared";
-import type { LanguageModelMiddleware } from "ai";
 import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
@@ -160,62 +159,5 @@ function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
     order: [...order],
     disabled: order.filter((id) => input.disabled.includes(id)),
     fallbackAfterSeconds: input.fallbackAfterSeconds,
-  };
-}
-
-// 每个模型的每日调用上限（可选）。和全局额度一样调用前原子预占、UTC 日切换，
-// 没配上限时也计数，供管理页面显示今日用量。
-export interface ModelUsage {
-  middleware(modelId: string, dailyCalls?: number): LanguageModelMiddleware;
-  usedToday(modelId: string): Promise<number>;
-}
-
-export function createModelUsage(options: {
-  db: Database;
-  now?: () => number;
-}): ModelUsage {
-  const { db } = options;
-  const now = options.now ?? Date.now;
-  const reserve = (modelId: string, day: string, limit: number) =>
-    db.one(
-      `INSERT INTO llm_model_daily_usage(model_id,day,calls) VALUES ($1,$2,1)
-    ON CONFLICT(model_id) DO UPDATE SET day=excluded.day,
-      calls=CASE WHEN llm_model_daily_usage.day=excluded.day THEN llm_model_daily_usage.calls+1 ELSE 1 END
-    WHERE llm_model_daily_usage.day<>excluded.day OR llm_model_daily_usage.calls<$3
-    RETURNING calls`,
-      [modelId, day, limit],
-    );
-  const today = () => new Date(now()).toISOString().slice(0, 10);
-  return {
-    middleware(modelId, dailyCalls) {
-      return {
-        specificationVersion: "v4",
-        async transformParams({ params }) {
-          params.abortSignal?.throwIfAborted();
-          if (
-            !(await reserve(
-              modelId,
-              today(),
-              // int4 column: an unconfigured limit only counts.
-              dailyCalls ?? 2_147_483_647,
-            ))
-          )
-            // 路由会换下一个模型；全部用完时再统一返回 LLM_DAILY_LIMIT
-            throw new AppError(
-              429,
-              "LLM_MODEL_DAILY_LIMIT",
-              "该模型今日用量已达上限",
-            );
-          return params;
-        },
-      };
-    },
-    async usedToday(modelId) {
-      const row = await db.one<{ day: string; calls: number }>(
-        "SELECT day, calls FROM llm_model_daily_usage WHERE model_id=$1",
-        [modelId],
-      );
-      return row?.day === today() ? row.calls : 0;
-    },
   };
 }

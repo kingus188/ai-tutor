@@ -59,18 +59,16 @@ try {
   });
   await store.check();
   const log = createCallLog({ db });
-  // The same routes, quotas and call log as the service: backfill calls count
-  // against LLM_DAILY_CALL_LIMIT, so keep --max-calls well below it.
+  // The same models, output budget and call log as the service.
   const models = await createModels({
     profiles: config.LLM_MODEL_PROFILES,
     db,
     log,
-    dailyCalls: config.LLM_DAILY_CALL_LIMIT,
     maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
     worksheetModelId: config.QUESTION_INTAKE_MODEL,
   });
   // One model, no fallback: each attempt is exactly one provider call, so
-  // --max-calls bounds what the run takes from the daily quota.
+  // --max-calls bounds what the run spends.
   // Enabled ones only (candidates() falls back to every model when none is).
   const settings = models.admin.settings.get();
   const modelId = settings.order.find((id) => !settings.disabled.includes(id));

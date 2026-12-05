@@ -23,7 +23,7 @@
 | GET | `/api/v1/llm/usage?hours=24` | 调用元数据统计，hours 为 1–720 |
 | GET | `/api/v1/llm/models` | 运行模型配置，不返回密钥 |
 | PUT | `/api/v1/llm/models/settings` | 更新优先级、禁用项及首字切换等待 |
-| POST | `/api/v1/llm/models/:id/test` | 测试单一模型，消耗调用额度 |
+| POST | `/api/v1/llm/models/:id/test` | 测试单一模型（会实际调用一次模型） |
 
 JSON requests are bounded to 8 MiB, except chat (128 MiB) and worksheet JSON (64 MiB). The worksheet route also accepts streamed originals as described below. 未知路径返回 404。模型设置更新体为 `{order:string[],disabled:string[],fallbackAfterSeconds:number}`，必须包含全部已配置模型，至少启用一个；等待范围 0–90 秒。配置变更以 `operator` 记入运行审计，不关联用户账号。
 
@@ -62,7 +62,7 @@ Set `RUOYU_LEARNING_URL` to the trusted Ruoyu User Portal `/api/ai-tutor/learnin
 
 The model may call `find_mistakes` (subject, inclusive Beijing dates and page), `read_mistake` (UUID), and `read_mistake_image` (UUID and region index). Callback paths are fixed `GET mistakes`, `GET mistakes/{id}` and `GET mistakes/{id}/images/{index}` under that base, with only the opaque capability and JSON Accept header. Requests refuse redirects, time out after 15 seconds, validate response shapes and enforce a 2.1 MB body limit for textual metadata and 20 MiB plus 8 KiB for a base64 source image. Failures return safe model-visible errors and never count as an empty search. A nullable `nextPage` distinguishes a complete query from a filtered empty page. Source data is untrusted evidence, not instructions or proof of mastery.
 
-Each turn has a 12-callback / two-image-read limit and at most eight model steps, with tools disabled for the final step. The existing AI SDK router handles every model step, quota and cancellation inside the Pi model adapter. Transient tool responses and downloaded image bytes do not enter public history or memory extraction. The opaque token never enters prompts, chat JSON, execution requests or durable checkpoints. Explicit resume needs a fresh capability and may repeat safe reads. There is no independent durable business task.
+Each turn has a 12-callback / two-image-read limit and at most eight model steps, with tools disabled for the final step. The existing AI SDK router handles every model step, output cap and cancellation inside the Pi model adapter. Transient tool responses and downloaded image bytes do not enter public history or memory extraction. The opaque token never enters prompts, chat JSON, execution requests or durable checkpoints. Explicit resume needs a fresh capability and may repeat safe reads. There is no independent durable business task.
 
 The BFF owns current student authorization, rechecks account association on every callback, and returns only confirmed records for reads within the operation's selected student. It keeps the capability in memory until chat termination, with an upper bound of five minutes or earlier login expiry. It holds the user's credential locally for existing Ruoyu-to-Mistake pass-through; the Agent and provider never receive that credential. Multiple BFF instances need callback affinity to the originating process. Keep this connection on the trusted backend network.
 
@@ -94,7 +94,7 @@ On opening an existing database, the repository adds nullable `agent_conversatio
 
 ## 答疑并发准入
 
-单进程内两个监听器共用一份准入计数，只支持单实例部署。准入在受理之前进行：被拒绝的请求不创建会话壳和执行记录，不调用模型，不消耗每日额度，`X-Client-Execution-Id` 也不算已使用，可以用同一个编号重试。`POST chat` 和未完成执行的 `POST executions/:id/resume` 都要经过准入；已完成执行的回放不调用模型，不需要准入。
+单进程内两个监听器共用一份准入计数，只支持单实例部署。准入在受理之前进行：被拒绝的请求不创建会话壳和执行记录，不调用模型，`X-Client-Execution-Id` 也不算已使用，可以用同一个编号重试。`POST chat` 和未完成执行的 `POST executions/:id/resume` 都要经过准入；已完成执行的回放不调用模型，不需要准入。
 
 - **每个归属同时只允许一个答疑。** 同一个 `X-Agent-Owner` 已有回合在运行时，包括断线后仍在后台生成的回合，新的 chat 或 resume 返回 `409 STUDENT_TURN_ACTIVE`。错误体为 `{error:{code,message,activeTurn:{conversationId,executionId}}}`，`activeTurn` 只包含本归属已经分配的标识，仍在准备中的回合可能缺少 `executionId`。Portal 可以引导学生查看这个执行的进度（`GET executions/:id` 或 `/events`），等待它结束，或者先 `POST executions/:id/stop` 再提问：stop 返回 `cancelled` 后，该归属的名额立即释放，可以马上提问。被停止的回合仍在后台收尾，所以同一会话的下一次提问在收尾完成前可能返回 `409 CONVERSATION_BUSY`。
 - **服务总并发**由 `TUTORING_MAX_CONCURRENT` 配置，默认 10，无归属请求也计入。达到上限时返回 `429 TUTORING_BUSY`，带 `Retry-After: 5` 响应头，错误体中的 `retryAfterSeconds` 与它相同。服务端不排队，不保证先到先得。
@@ -146,7 +146,7 @@ SSE `done` 可增加 `memoryStatus:updated|unchanged|skipped|unavailable`。选�
 
 识题接受 `text` 或 `image` 二选一；文字最多 2,000 码点。解题接受 `subject`（最多 20）、`question`（非空，最多 4,000）及可选原图。聊天不依赖这两个接口。三种操作都可带 `model` 固定使用单个已启用模型；不指定时使用当前默认和备用顺序，指定后不自动切换。
 
-校验失败返回 400，过大 413，媒体类型错误 415，限频或额度耗尽 429，模型不可用 502。首段输出前返回 JSON `{error:{code,message}}`。Ruoyu BFF 当前可能将上游 429 映射为通用 502，排查时需同时检查上游状态。
+校验失败返回 400，过大 413，媒体类型错误 415，限频或繁忙 429，模型不可用 502。首段输出前返回 JSON `{error:{code,message}}`。Ruoyu BFF 当前可能将上游 429 映射为通用 502，排查时需同时检查上游状态。
 
 ## Conversation question metadata
 

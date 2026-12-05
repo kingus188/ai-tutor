@@ -52,7 +52,7 @@ let calls = 0;
 let cancellations = 0;
 let continueReply!: () => void;
 const replyGate = new Promise<void>((resolve) => { continueReply = resolve; });
-const dailyCallLimit = 7; // Two problem calls, four chat calls and one first-turn title.
+const callsBeforeRestart = 8; // Three problem calls, four chat calls and one first-turn title.
 const savedTitle = "Saved equation";
 const solved = "<subject>数学</subject><question>x+1=3</question><answer>x=2</answer><steps>两边减1</steps><points>方程</points>";
 const upstream = createServer(async (req, res) => {
@@ -106,7 +106,7 @@ try {
     let diagnostics = "";
     child = spawn(process.execPath, [path.join(directory, "runtime/server/index.mjs")], {
       cwd: directory,
-      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", DATABASE_URL: undefined, AGENT_DATABASE_PATH: undefined, LEARNING_DATABASE_PATH: undefined, ...env, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: String(dailyCallLimit), LLM_REQUESTS_PER_MINUTE: "1000" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: String(port), RUOYU_COMPAT_PORT: String(compatPort), RUOYU_COMPAT_HOST: "0.0.0.0", RUOYU_COMPAT_ALLOWED_IPS: "127.0.0.1", DATABASE_URL: undefined, AGENT_DATABASE_PATH: undefined, LEARNING_DATABASE_PATH: undefined, ...env, LLM_API_KEY: "synthetic-key", LLM_MODEL: "synthetic", LLM_MODELS: "", LLM_BASE_URL: `http://127.0.0.1:${address.port}/v1`, LLM_DAILY_CALL_LIMIT: undefined, LLM_REQUESTS_PER_MINUTE: "1000", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.on("error", (error) => { diagnostics = error.message; });
@@ -171,16 +171,19 @@ try {
     await cancelledReader.cancel();
     for (let attempt = 0; attempt < 100 && !cancellations; attempt++) await delay(20);
     assert.equal(cancellations, 1);
-    assert.equal((await post("problems/recognize", { text: "quota" })).status, 429);
-    assert.equal(calls, dailyCallLimit);
+    // No daily quota: calls keep reaching the model.
+    assert.equal((await post("problems/recognize", { text: "x+1=3" })).status, 200);
+    assert.equal(calls, callsBeforeRestart);
     await stop();
     // A deployment still configured for SQLite refuses to start instead of losing data.
     await assert.rejects(start({ AGENT_DATABASE_PATH: path.join(directory, "learning.sqlite") }), /不再使用 SQLite/);
     // Without a reachable bucket the service refuses to start rather than lose images.
     await assert.rejects(start({ DATABASE_URL: databaseUrl.href, ...s3, S3_BUCKET: `${s3.S3_BUCKET}-missing` }), /对象存储不可用/);
+    // A deployment still setting the removed daily quota is told so instead of running uncapped unawares.
+    await assert.rejects(start({ DATABASE_URL: databaseUrl.href, ...s3, LLM_DAILY_CALL_LIMIT: "1000" }), /LLM_DAILY_CALL_LIMIT: 已移除/);
     await start();
-    assert.equal((await post("problems/recognize", { text: "still-exhausted" })).status, 429);
-    assert.equal(calls, dailyCallLimit);
+    assert.equal((await post("problems/recognize", { text: "x+1=3" })).status, 200);
+    assert.equal(calls, callsBeforeRestart + 1);
     const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
@@ -213,7 +216,7 @@ try {
       assert.ok(keys[0].startsWith("verify/images/") && keys[0].endsWith(`/${sha}`), keys[0]);
       assert.deepEqual(Buffer.from(await (await s3Admin.fetch(`${bucketUrl}/${keys[0]}`)).arrayBuffer()), bytes);
     } finally { await db.end(); }
-    console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, persistent quotas, saved sessions/images (S3 by reference) after restart and owner isolation");
+    console.log("PASS: built Agent API, Ruoyu port, streaming, cancellation, no daily quota, saved sessions/images (S3 by reference) after restart and owner isolation");
   } finally { await stop(); }
 } finally {
   continueReply();

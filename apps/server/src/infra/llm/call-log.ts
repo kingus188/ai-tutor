@@ -42,7 +42,7 @@ export interface CallLog {
   record(entry: CallLogEntry): void;
   /** Resolves once every queued write has settled (tests and shutdown). */
   flush(): Promise<void>;
-  stats(hours: number, dailyCallLimit: number): Promise<LlmUsageStats>;
+  stats(hours: number): Promise<LlmUsageStats>;
 }
 
 interface Row {
@@ -111,7 +111,7 @@ export function createCallLog(options: {
     async flush() {
       await Promise.all([...pending]);
     },
-    async stats(hours, dailyCallLimit) {
+    async stats(hours) {
       const time = now();
       const since = time - hours * 3_600_000;
       const rows = await db.query<Row>(
@@ -125,7 +125,6 @@ export function createCallLog(options: {
         hours,
         since: new Date(since).toISOString(),
         retentionDays: CALL_LOG_RETENTION_DAYS,
-        quota: await quota(db, time, dailyCallLimit),
         models: modelStats(rows),
         operations: [...group(rows, (row) => row.operation)].map(
           ([operation, items]) => ({
@@ -138,14 +137,6 @@ export function createCallLog(options: {
       };
     },
   };
-}
-
-async function quota(db: Database, time: number, limit: number) {
-  const day = new Date(time).toISOString().slice(0, 10);
-  const row = await db.one<{ day: string; calls: number }>(
-    "SELECT day, calls FROM llm_daily_usage WHERE id=1",
-  );
-  return { day, used: row?.day === day ? row.calls : 0, limit };
 }
 
 function group<T>(rows: Row[], key: (row: Row) => T): Map<T, Row[]> {

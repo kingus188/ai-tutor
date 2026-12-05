@@ -25,10 +25,10 @@ function attemptOptions(params: CallOptions, attempt: number): CallOptions {
   };
 }
 
-// 全局额度用完、调用方取消时直接停止；其他失败（含单模型额度）都换下一个模型
+// 调用方取消或本服务自己拒绝（AppError）时直接停止；服务商的失败都换下一个模型
 function canFallback(error: unknown, signal: AbortSignal | undefined) {
   if (signal?.aborted) return false;
-  return !(error instanceof AppError) || error.code === "LLM_MODEL_DAILY_LIMIT";
+  return !(error instanceof AppError);
 }
 
 // 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不占用额度
@@ -43,16 +43,6 @@ function plan(params: CallOptions, settings: ModelSettingsStore): string[] {
       "所选模型不可用，请换一个模型或不指定模型",
     );
   return [requested];
-}
-
-function finalError(error: unknown): unknown {
-  if (error instanceof AppError && error.code === "LLM_MODEL_DAILY_LIMIT")
-    return new AppError(
-      429,
-      "LLM_DAILY_LIMIT",
-      "今日 AI 用量已达上限，请明天再试",
-    );
-  return error;
 }
 
 // 按管理员设置的优先级依次尝试已启用的模型。只在出第一个字之前切换：
@@ -88,7 +78,7 @@ export function createModelRouter(options: {
           lastError = error;
         }
       }
-      throw finalError(lastError);
+      throw lastError;
     },
 
     async doStream(params) {
@@ -106,10 +96,10 @@ export function createModelRouter(options: {
         );
         if (outcome.result) return outcome.result;
         if (!canFallback(outcome.error, params.abortSignal) || last)
-          throw finalError(outcome.error);
+          throw outcome.error;
         lastError = outcome.error;
       }
-      throw finalError(lastError);
+      throw lastError;
     },
   };
 }

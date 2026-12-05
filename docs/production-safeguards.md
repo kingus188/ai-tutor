@@ -1,8 +1,8 @@
 # 模型配置与请求保护
 
-需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv`、`dailyCalls` 和 `requestOverrides`。密钥只从对应环境变量读取，不持久化或返回。
+需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv` 和 `requestOverrides`。密钥只从对应环境变量读取，不持久化或返回。
 
-默认每个客户端每分钟 30 次模型操作，所有模型合计每天 1,000 次调用尝试，单次输出最多 4,096 tokens。分别由 `LLM_REQUESTS_PER_MINUTE`、`LLM_DAILY_CALL_LIMIT`、`LLM_MAX_OUTPUT_TOKENS` 配置。每日额度保存在运行状态数据库中，重启不会清零；失败尝试和单模型测试也消耗额度。
+默认每个客户端每分钟 30 次模型操作，单次输出最多 4,096 tokens，分别由 `LLM_REQUESTS_PER_MINUTE`、`LLM_MAX_OUTPUT_TOKENS` 配置。服务没有每日调用额度：花费上限在模型服务商处设置。旧版本的 `LLM_DAILY_CALL_LIMIT` 和模型的 `dailyCalls` 已移除，配置中仍出现时服务拒绝启动，提示删除。
 
 普通问答和整卷错题分析共用 `LLM_MAX_OUTPUT_TOKENS`，取值为 1 到 100000 的整数。若调用方或模型级 `requestOverrides` 指定更小的输出预算，发给供应商的请求采用其中的最小值。
 
