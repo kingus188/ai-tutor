@@ -224,12 +224,16 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
        AFTER INSERT OR UPDATE OF image,role,conversation_id ON agent_messages FOR EACH ROW
        WHEN (NEW.role='user' AND octet_length(NEW.image)>0)
        EXECUTE FUNCTION agent_mark_photo_conversation()`,
+      // Both table locks are held. A large history may take longer than the
+      // normal 30s request deadline to scan and index on first startup.
+      "SET LOCAL statement_timeout = 0",
       `UPDATE agent_conversations c SET needs_attention=true
        WHERE EXISTS (SELECT 1 FROM agent_messages m WHERE m.conversation_id=c.id
          AND m.role='user' AND octet_length(m.image)>0)`,
       `CREATE INDEX agent_conversations_owner_attention
        ON agent_conversations(owner_id, updated_at DESC, id DESC)
        WHERE needs_attention AND deleted_at IS NULL`,
+      "SET LOCAL statement_timeout TO DEFAULT",
     ],
   },
 ];

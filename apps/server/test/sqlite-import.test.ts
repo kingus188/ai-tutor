@@ -110,6 +110,8 @@ const inline = async (db: Awaited<ReturnType<typeof testDatabase>>) => {
 
 test("imports every source with images by reference, archives retired tables and keeps soft deletes", async (t) => {
   const f = await fixture(t);
+  // Early databases can have saved messages but no revision column.
+  f.old.exec("ALTER TABLE agent_conversations DROP COLUMN revision");
   const report = await f.run();
   assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
   const tables = (label: string) => Object.fromEntries(report.sources.find((s) => s.label === label)!.tables.map((table) => [table.table, table]));
@@ -126,7 +128,7 @@ test("imports every source with images by reference, archives retired tables and
   assert.equal(report.reconciliation.mismatchedConversations, 0);
   const conversations = await new ConversationRepository(f.db, f.store).init();
   t.after(() => conversations.executions.shutdown());
-  assert.deepEqual((await conversations.list(OWNER, false, true)).map(c => c.id), [ID.image]);
+  assert.deepEqual((await conversations.list(OWNER, false, true)).map(c => [c.id, c.revision]), [[ID.image, 0]]);
   assert.deepEqual((await conversations.detail(OWNER, ID.image)).messages.map((m) => m.image), [`blob:image/png:${sha(PNG)}`, undefined, "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33", undefined]);
   await assert.rejects(conversations.detail(OWNER, ID.cleared), { code: "CONVERSATION_NOT_FOUND" });
   const journal = (await f.db.one<{ writes: string }>("SELECT writes FROM agent_durable_commits"))!.writes;

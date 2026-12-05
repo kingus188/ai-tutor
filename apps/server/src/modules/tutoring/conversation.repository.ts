@@ -119,7 +119,7 @@ export class ConversationRepository {
     const rows = await this.db.query<ConversationRow>(
       `SELECT * FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL
        AND ($3::boolean IS NULL OR needs_attention=$3)
-       AND (revision>0 OR ($2::boolean AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id)))
+       AND ($3 IS TRUE OR revision>0 OR ($2::boolean AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id)))
        ORDER BY updated_at DESC,id DESC`,
       [owner, includeIncomplete, needsAttention ?? null],
     );
