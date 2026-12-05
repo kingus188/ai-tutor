@@ -96,7 +96,6 @@ export class QuestionOrganizer {
           model: this.model,
           abortSignal: signal,
           maxRetries: 0,
-          maxOutputTokens: 4096,
           providerOptions: callLabel("question", this.modelId),
           // Share the same field meaning with the live recording tool's JSON schema.
           // The version-1 wire shape stays unchanged for existing consumers.

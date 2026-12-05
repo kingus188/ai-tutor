@@ -43,7 +43,6 @@ export class MemoryService {
       abortSignal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       providerOptions: callLabel("memory"),
       maxRetries: 0,
-      maxOutputTokens: 2048,
     });
     signal.throwIfAborted();
     return JSON.parse(text);
