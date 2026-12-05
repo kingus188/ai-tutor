@@ -13,7 +13,6 @@ import type { RoutedModels } from "../../infra/llm/model-router";
 import {
   MAX_FALLBACK_AFTER_SECONDS,
   type ModelSettingsStore,
-  type ModelUsage,
 } from "../../infra/llm/model-settings";
 
 const TEST_PROMPT = "请只回答：1+1 等于几？";
@@ -23,7 +22,6 @@ export interface LlmAdminModels {
   profiles: ModelProfile[];
   routed: RoutedModels;
   settings: ModelSettingsStore;
-  usage: ModelUsage;
   actor: { id: string; name: string };
 }
 
@@ -42,7 +40,6 @@ const saveSettings = z
 // Mounted only on the private Agent API; model keys stay in environment variables.
 export function llmAdminRoutes(options: {
   log: CallLog;
-  dailyCallLimit: number;
   models?: LlmAdminModels;
 }): Hono {
   const router = new Hono().get("/usage", async (c) => {
@@ -51,25 +48,19 @@ export function llmAdminRoutes(options: {
       .safeParse(c.req.query());
     if (!parsed.success)
       throw new AppError(400, "INVALID_REQUEST", "统计时间范围不正确");
-    return c.json(
-      await options.log.stats(parsed.data.hours, options.dailyCallLimit),
-    );
+    return c.json(await options.log.stats(parsed.data.hours));
   });
   const models = options.models;
   if (!models) return router;
 
   const view = async (): Promise<LlmModelsView> => ({
-    profiles: await Promise.all(
-      models.profiles.map(async (profile) => ({
-        id: profile.id,
-        label: profile.label,
-        model: profile.model,
-        baseURL: profile.baseURL,
-        apiKeyEnv: profile.apiKeyEnv,
-        dailyCalls: profile.dailyCalls ?? null,
-        usedToday: await models.usage.usedToday(profile.id),
-      })),
-    ),
+    profiles: models.profiles.map((profile) => ({
+      id: profile.id,
+      label: profile.label,
+      model: profile.model,
+      baseURL: profile.baseURL,
+      apiKeyEnv: profile.apiKeyEnv,
+    })),
     settings: models.settings.get(),
     audit: await models.settings.audit(),
     maxFallbackAfterSeconds: MAX_FALLBACK_AFTER_SECONDS,
@@ -83,7 +74,7 @@ export function llmAdminRoutes(options: {
     );
     return c.json(await view());
   });
-  // 只测这一个模型，不走兜底；会占用每日额度并写入调用记录（用途为后台测试）
+  // 只测这一个模型，不走兜底；会实际调用一次并写入调用记录（用途为后台测试）
   router.post("/models/:id/test", async (c) => {
     await parseJsonBody(c, z.object({}).strict());
     const model = models.routed.get(c.req.param("id"));

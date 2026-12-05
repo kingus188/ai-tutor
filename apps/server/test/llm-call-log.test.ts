@@ -123,17 +123,17 @@ test("consumer cancellation records once and releases the provider stream", asyn
   assert.deepEqual((await f.rows()).map((row) => [row.status, row.first_output_ms !== null]), [["cancelled", true]]);
 });
 
-test("stats group by model and operation with percentiles, fallbacks and today's quota", async (t) => {
+test("stats group by model and operation with percentiles and fallbacks", async (t) => {
   const f = await fixture(t);
   const base: CallLogEntry = { at: f.clock.now - 3600_000, operation: "chat", modelId: "qwen", model: "qwen3-vl-plus", mode: "stream", status: "ok", error: "", attempt: 1, firstOutputMs: 100, durationMs: 1000, inputTokens: 10, outputTokens: 20 };
   for (const firstOutputMs of [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]) f.log.record({ ...base, firstOutputMs, durationMs: firstOutputMs * 10 });
   f.log.record({ ...base, status: "error", error: "http_503", firstOutputMs: null, durationMs: 5, inputTokens: null, outputTokens: null });
   f.log.record({ ...base, modelId: "doubao", model: "doubao-vision", attempt: 2, operation: "recognize", mode: "generate", firstOutputMs: null });
   f.log.record({ ...base, at: f.clock.now - 30 * 3600_000 }); // 超出 24 小时窗口
-  await f.db.run("INSERT INTO llm_daily_usage VALUES (1, '2026-10-25', 37)");
   await f.log.flush();
-  const stats = await f.log.stats(24, 1000);
-  assert.deepEqual(stats.quota, { day: "2026-10-25", used: 37, limit: 1000 });
+  const stats = await f.log.stats(24);
+  // No daily quota any more: nothing to report about one.
+  assert.equal("quota" in stats, false);
   assert.equal(stats.retentionDays, CALL_LOG_RETENTION_DAYS);
   const qwen = stats.models.find((model) => model.modelId === "qwen")!;
   assert.deepEqual([qwen.calls, qwen.ok, qwen.errors, qwen.fallbacks], [11, 10, 1, 0]);
@@ -143,10 +143,7 @@ test("stats group by model and operation with percentiles, fallbacks and today's
   assert.deepEqual([doubao.calls, doubao.fallbacks, doubao.firstOutputP50Ms, doubao.durationP50Ms], [1, 1, null, 1000]);
   assert.deepEqual(stats.operations, [{ operation: "chat", calls: 11, errors: 1 }, { operation: "recognize", calls: 1, errors: 0 }]);
   assert.equal(stats.recent.length, 13); assert.equal(stats.recent[0]!.modelId, "qwen");
-  assert.equal((await f.log.stats(48, 1000)).models.find((model) => model.modelId === "qwen")!.calls, 12);
-  // 过期的昨天额度显示为 0
-  await f.db.run("UPDATE llm_daily_usage SET day='2026-10-24'");
-  assert.equal((await f.log.stats(24, 1000)).quota.used, 0);
+  assert.equal((await f.log.stats(48)).models.find((model) => model.modelId === "qwen")!.calls, 12);
 });
 
 test("rows older than the retention period are pruned on write", async (t) => {
@@ -186,7 +183,7 @@ test("tutoring chat through the app is labelled as chat", async (t) => {
 test("private usage endpoint validates the time range and rejects browser requests", async (t) => {
   const f = await fixture(t);
   try {
-    const app = createApp({ model: new MockLanguageModelV4(), llmAdmin: { log: f.log, dailyCallLimit: 1000 } });
+    const app = createApp({ model: new MockLanguageModelV4(), llmAdmin: { log: f.log } });
     const request = (path: string) => app.request(`/api/v1/llm${path}`);
     assert.equal((await app.request("/api/v1/llm/usage", { headers: { Origin: "https://example.test" } })).status, 403);
     f.log.record({ at: Date.now(), operation: "chat", modelId: "qwen", model: "m", mode: "stream", status: "ok", error: "", attempt: 1, firstOutputMs: 3, durationMs: 9, inputTokens: 1, outputTokens: 2 });

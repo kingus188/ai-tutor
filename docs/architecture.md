@@ -23,11 +23,11 @@ MemoryRepository 在独立 `agent_memories` 表存储有来源的事实/推断�
 
 Optional mistake tools use an operator-configured `RUOYU_LEARNING_URL` callback to Ruoyu, plus a per-operation opaque capability supplied by the BFF. The BFF retains authorization and business data ownership and validates student association on every callback. `learning-tools.ts` constrains read paths, response projections, cancellation and budgets. The tools are read-only: the `save_mistake` submission was removed after Student's upload workflow was retired. The AI SDK tool loop runs within the Pi model adapter (at most eight model steps); final answer text and source references use the existing durable completion transaction, while tool results and capability remain transient. Explicit resume obtains a new capability and can repeat safe reads. No new data owner or review bypass is introduced. Full contract: [Mistake tools](api.md#mistake-tools).
 
-`infra/llm` 负责供应商协议、模型路由、出字前自动切换、输出限制、持久化额度与无正文的调用记录。`modules/llm-admin` 是私有模型运行接口，没有账号或权限业务。`infra/db/agent.database.ts` 打开启用外键的 SQLite 连接；模型使用 llm_* 表，会话使用独立 agent_* 表，均不依赖旧账号或学习表。
+`infra/llm` 负责供应商协议、模型路由、出字前自动切换、输出上限与无正文的调用记录。`modules/llm-admin` 是私有模型运行接口，没有账号或权限业务。`infra/db/agent.database.ts` 打开启用外键的 SQLite 连接；模型使用 llm_* 表，会话使用独立 agent_* 表，均不依赖旧账号或学习表。
 
 `packages/shared` 保留 Agent 请求校验、会话/响应类型和模型运行类型。不存在独立前端、学生、教职、错题、作业、词汇、上传或账号模块。学习业务仍由调用方拥有，会话保存是 Agent 自身能力。
 
-测试使用 AI SDK MockLanguageModelV4 验证输入、模型切换、取消和流边界；`verify:public-api` 额外启动打包后的服务，以模拟 OpenAI 供应商验证真实 HTTP 链路、Unicode 流、取消和重启后的额度。
+测试使用 AI SDK MockLanguageModelV4 验证输入、模型切换、取消和流边界；`verify:public-api` 额外启动打包后的服务，以模拟 OpenAI 供应商验证真实 HTTP 链路、Unicode 流、取消、重启后的会话和图片，以及没有每日额度。
 
 ## Conversation-backed question evidence
 

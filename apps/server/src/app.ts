@@ -47,7 +47,6 @@ export interface AppDeps {
   modelCatalog?: () => TutoringModelsResponse["models"];
   llmAdmin?: {
     log: CallLog;
-    dailyCallLimit: number;
     models?: Omit<LlmAdminModels, "actor">;
   };
 }

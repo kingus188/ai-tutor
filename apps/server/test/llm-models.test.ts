@@ -48,12 +48,12 @@ function provider(id: string, behaviour: () => Behaviour, events: string[]) {
   });
 }
 
-async function fixture(t: TestContext, ids: string[], behaviours: Record<string, () => Behaviour>, options: { dailyCalls?: number; profiles?: ModelProfile[] } = {}) {
+async function fixture(t: TestContext, ids: string[], behaviours: Record<string, () => Behaviour>, options: { profiles?: ModelProfile[] } = {}) {
   const db = await testDatabase(t);
   const log = createCallLog({ db });
   const events: string[] = [];
   const models = await createModels({
-    profiles: options.profiles ?? ids.map((id) => profile(id)), db, log, dailyCalls: options.dailyCalls ?? 1000, maxOutputTokens: 4096,
+    profiles: options.profiles ?? ids.map((id) => profile(id)), db, log, maxOutputTokens: 4096,
     provider: (p) => provider(p.id, behaviours[p.id]!, events),
   });
   const calls = async () => { await log.flush(); return (await db.query<{ model_id: string; status: string; error: string; attempt: number }>("SELECT model_id, status, error, attempt FROM llm_calls ORDER BY id")).map((r) => `${r.model_id}#${r.attempt}:${r.status}${r.error ? `:${r.error}` : ""}`); };
@@ -68,13 +68,16 @@ test("config keeps the single-model variables and parses LLM_MODELS profiles", a
   assert.throws(() => loadConfig(base), /LLM_API_KEY: 缺少 LLM_API_KEY/);
   const models = JSON.stringify([
     { id: "qwen", label: "通义", model: "qwen3-vl-plus" },
-    { id: "doubao", model: "doubao-vision", baseURL: "https://ark.example.test/api/v3", apiKeyEnv: "DOUBAO_KEY", dailyCalls: 200 },
+    { id: "doubao", model: "doubao-vision", baseURL: "https://ark.example.test/api/v3", apiKeyEnv: "DOUBAO_KEY" },
   ]);
   const parsed = loadConfig({ ...base, LLM_API_KEY: "qwen-key", DOUBAO_KEY: "doubao-key", LLM_MODELS: models }).LLM_MODEL_PROFILES;
-  assert.deepEqual(parsed.map((p) => [p.id, p.label, p.baseURL, p.apiKey, p.dailyCalls]), [
-    ["qwen", "通义", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-key", undefined],
-    ["doubao", "doubao", "https://ark.example.test/api/v3", "doubao-key", 200],
+  assert.deepEqual(parsed.map((p) => [p.id, p.label, p.baseURL, p.apiKey]), [
+    ["qwen", "通义", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-key"],
+    ["doubao", "doubao", "https://ark.example.test/api/v3", "doubao-key"],
   ]);
+  // The daily quota is gone: a deployment that still sets one is told so, not silently uncapped.
+  assert.throws(() => loadConfig({ ...base, LLM_API_KEY: "k", LLM_MODELS: JSON.stringify([{ id: "a", model: "m", dailyCalls: 200 }]) }), /LLM_MODELS: dailyCalls 已移除/);
+  assert.throws(() => loadConfig({ ...base, LLM_API_KEY: "k", LLM_DAILY_CALL_LIMIT: "1000" }), /LLM_DAILY_CALL_LIMIT: 已移除/);
   // 只用各自 apiKeyEnv 时可以不配 LLM_API_KEY
   assert.equal(loadConfig({ ...base, K: "x", LLM_MODELS: JSON.stringify([{ id: "a", model: "m", apiKeyEnv: "K" }]) }).LLM_MODEL_PROFILES.length, 1);
   for (const [value, pattern] of [
@@ -182,16 +185,10 @@ test("a silent model is abandoned after the configured wait, but the last model 
   assert.deepEqual((await disabledWait.calls()), ["qwen#1:cancelled:cancelled"]);
 });
 
-test("quotas: the global limit stops routing, per-model limits move to the next model", async (t) => {
-  const global = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { dailyCalls: 1 });
-  assert.equal((await generateText({ model: global.models.model, prompt: "x", maxRetries: 0 })).text, "qwen answer");
-  await assert.rejects(generateText({ model: global.models.model, prompt: "x", maxRetries: 0 }), { code: "LLM_DAILY_LIMIT" });
-  assert.deepEqual(global.events, ["qwen:generate:ok"]);
-  const perModel = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) }, { profiles: [profile("qwen", { dailyCalls: 1 }), profile("doubao", { dailyCalls: 1 })] });
-  assert.equal((await generateText({ model: perModel.models.model, prompt: "x" })).text, "qwen answer");
-  assert.equal(await streamText({ model: perModel.models.model, prompt: "x" }).text, "doubao answer");
-  await assert.rejects(generateText({ model: perModel.models.model, prompt: "x", maxRetries: 0 }), (error: unknown) => (error as { code?: string }).code === "LLM_DAILY_LIMIT" && (error as { status?: number }).status === 429);
-  assert.deepEqual([await perModel.models.admin.usage.usedToday("qwen"), await perModel.models.admin.usage.usedToday("doubao")], [1, 1]);
+test("there is no daily quota: calls keep going to the first model", async (t) => {
+  const f = await fixture(t, ["qwen", "doubao"], { qwen: () => ({ kind: "ok" }), doubao: () => ({ kind: "ok" }) });
+  for (let i = 0; i < 5; i++) assert.equal((await generateText({ model: f.models.model, prompt: "x", maxRetries: 0 })).text, "qwen answer");
+  assert.deepEqual(f.events, Array(5).fill("qwen:generate:ok"));
 });
 
 test("caller cancellation stops routing instead of trying the next model", async (t) => {
@@ -208,16 +205,19 @@ test("private model endpoints show profiles without keys, save settings with aud
   const db = await testDatabase(t);
   const log = createCallLog({ db });
   const events: string[] = [];
-  const models = await createModels({ profiles: [profile("qwen", { apiKey: "SECRET-KEY-qwen" }), profile("doubao", { dailyCalls: 50, apiKeyEnv: "DOUBAO_KEY", apiKey: "SECRET-KEY-doubao" })], db, log, dailyCalls: 1000, maxOutputTokens: 4096,
+  const models = await createModels({ profiles: [profile("qwen", { apiKey: "SECRET-KEY-qwen" }), profile("doubao", { apiKeyEnv: "DOUBAO_KEY", apiKey: "SECRET-KEY-doubao" })], db, log, maxOutputTokens: 4096,
     provider: (p) => provider(p.id, () => (p.id === "qwen" ? { kind: "ok", text: "2" } : { kind: "throw", status: 401 }), events) });
-  const app = createApp({ model: models.model, llmAdmin: { log, dailyCallLimit: 1000, models: models.admin } });
+  const app = createApp({ model: models.model, llmAdmin: { log, models: models.admin } });
   const request = (path: string, method = "GET", body?: unknown) => app.request(`/api/v1${path}`, { method, headers: JSON_HEADERS, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   try {
     const view = await request("/llm/models");
     const text = await view.text();
     assert.doesNotMatch(text, /SECRET-KEY/);
     const body = JSON.parse(text);
-    assert.deepEqual(body.profiles.map((p: { id: string; apiKeyEnv: string; dailyCalls: number | null }) => [p.id, p.apiKeyEnv, p.dailyCalls]), [["qwen", "LLM_API_KEY", null], ["doubao", "DOUBAO_KEY", 50]]);
+    assert.deepEqual(body.profiles, [
+      { id: "qwen", label: "qwen", model: "qwen-model", baseURL: "https://provider.test/v1", apiKeyEnv: "LLM_API_KEY" },
+      { id: "doubao", label: "doubao", model: "doubao-model", baseURL: "https://provider.test/v1", apiKeyEnv: "DOUBAO_KEY" },
+    ]);
     assert.equal(body.maxFallbackAfterSeconds, 90);
     for (const invalid of [{ order: ["qwen"], disabled: [], fallbackAfterSeconds: 30 }, { order: ["doubao", "qwen"], disabled: [], fallbackAfterSeconds: 91 }, { order: ["doubao", "qwen"], disabled: ["doubao", "qwen"], fallbackAfterSeconds: 30 }, { order: ["doubao", "qwen"], disabled: [], fallbackAfterSeconds: 30, extra: 1 }])
       assert.equal((await request("/llm/models/settings", "PUT", invalid)).status, 400);
@@ -267,7 +267,6 @@ test("callers can pin one enabled model by id; it never falls back and unknown i
   for (const model of ["Qwen", "qwen model", "", 1]) assert.equal((await post("/tutoring/chat", { messages, model })).status, 400);
   assert.equal(f.events.length, before, "rejected models never reach a provider");
   assert.deepEqual((await f.calls()), ["qwen#1:ok", "doubao#1:error:http_503", "qwen#1:ok", "doubao#1:error:http_503"]);
-  assert.equal((await f.db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 4);
 });
 
 test("the public model list is empty when the app has no catalog", async (t) => {

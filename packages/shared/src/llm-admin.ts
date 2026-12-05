@@ -54,7 +54,6 @@ export interface LlmUsageStats {
   hours: number;
   since: string;
   retentionDays: number;
-  quota: { day: string; used: number; limit: number };
   models: LlmModelStats[];
   operations: LlmOperationStats[];
   recent: LlmCall[];
@@ -87,8 +86,6 @@ export interface LlmModelProfile {
   model: string;
   baseURL: string;
   apiKeyEnv: string;
-  dailyCalls: number | null;
-  usedToday: number;
 }
 
 export interface LlmModelsView {

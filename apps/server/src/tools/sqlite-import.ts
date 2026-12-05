@@ -55,7 +55,7 @@ export interface ImportOptions {
 }
 
 type Row = Record<string, unknown>;
-type Merge = "3way" | "append" | "target" | "max";
+type Merge = "3way" | "append" | "max";
 interface Spec {
   table: string;
   key: string[];
@@ -268,27 +268,17 @@ const OTHERS: Spec[] = [
     merge: "append",
     order: "id",
   },
-  // Today's quota counters belong to the running service: never overwritten.
-  {
-    table: "llm_daily_usage",
-    key: ["id"],
-    columns: ["id", "day", "calls"],
-    merge: "target",
-  },
-  {
-    table: "llm_model_daily_usage",
-    key: ["model_id"],
-    columns: ["model_id", "day", "calls"],
-    merge: "target",
-  },
 ];
 const MIGRATED = new Set(
   [CONVERSATION, ...CHILDREN, ...OTHERS].map((spec) => spec.table),
 );
-// Agent tables a former release dropped itself; nothing reads them.
+// Agent tables a former release dropped itself, and the daily quota counters of
+// releases before the quota was removed; nothing reads them.
 const RETIRED = new Set([
   "agent_question_operations",
   "agent_question_analyses",
+  "llm_daily_usage",
+  "llm_model_daily_usage",
 ]);
 
 type TableStatus = "migrated" | "archived" | "unknown";
@@ -814,10 +804,6 @@ async function mergeRow(
   if (targetHash === hash) {
     await record();
     counters.identical++;
-    return;
-  }
-  if (spec.merge === "target") {
-    counters.keptTarget++;
     return;
   }
   const assignments = spec.columns

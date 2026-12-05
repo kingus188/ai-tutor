@@ -48,6 +48,10 @@ npm run package
 
 完整步骤、演练、差异处理、回退和再次切换见 [切换手册](migration.md)。回滚时用旧版本和原 SQLite 文件启动；切换后在 PostgreSQL 中新产生的数据不会带回旧版本。
 
+## 删除每日调用额度配置
+
+服务不再有应用内的每日调用额度。升级前从 `.env` 中删除 `LLM_DAILY_CALL_LIMIT`，并删除 `LLM_MODELS` 各项中的 `dailyCalls`；仍有这些设置时服务拒绝启动并提示删除。花费上限在模型服务商处设置。数据库中旧的 `llm_daily_usage`、`llm_model_daily_usage` 表不再读写，保留不删，以便需要时回退到上一版本。
+
 ## 55.10 输出额度迁移
 
 55.10 现有普通问答上限为 16384，整卷错题分析为 32768。新版共用 `LLM_MAX_OUTPUT_TOKENS`。保留现有全局值 16384 时，整卷上限也会降到 16384。

@@ -83,12 +83,6 @@ const configSchema = z
       .positive()
       .max(10000)
       .default(30),
-    LLM_DAILY_CALL_LIMIT: z.coerce
-      .number()
-      .int()
-      .positive()
-      .max(1000000)
-      .default(1000),
     LLM_MAX_OUTPUT_TOKENS: z.coerce
       .number()
       .int()
@@ -203,7 +197,6 @@ export interface ModelProfile {
   // 只在内存里使用，不写库、不返回给管理页面
   apiKey: string;
   apiKeyEnv: string;
-  dailyCalls?: number;
   requestOverrides?: Record<string, unknown>;
 }
 
@@ -224,7 +217,6 @@ const profileSchema = z
       .string()
       .regex(ENV_NAME, "apiKeyEnv 必须是环境变量名")
       .optional(),
-    dailyCalls: z.number().int().positive().max(1000000).optional(),
     requestOverrides: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
@@ -254,6 +246,13 @@ function modelProfiles(
   } catch {
     throw new Error("配置错误：LLM_MODELS: 不是合法的 JSON");
   }
+  if (
+    Array.isArray(raw) &&
+    raw.some((item) => typeof item === "object" && item && "dailyCalls" in item)
+  )
+    throw new Error(
+      "配置错误：LLM_MODELS: dailyCalls 已移除，不再有应用内的每日调用额度。请删除该字段，花费在模型服务商处设置额度",
+    );
   const parsed = z
     .array(profileSchema)
     .min(1, "至少配置一个模型")
@@ -283,7 +282,6 @@ function modelProfiles(
       baseURL: profile.baseURL ?? config.LLM_BASE_URL,
       apiKey,
       apiKeyEnv,
-      ...(profile.dailyCalls ? { dailyCalls: profile.dailyCalls } : {}),
       ...(profile.requestOverrides
         ? { requestOverrides: profile.requestOverrides }
         : {}),
@@ -298,6 +296,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (env.AGENT_DATABASE_PATH || env.LEARNING_DATABASE_PATH)
     throw new Error(
       `配置错误：${env.DATABASE_URL ? "AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH" : "DATABASE_URL"}: 已不再使用 SQLite（AGENT_DATABASE_PATH/LEARNING_DATABASE_PATH）。请配置 PostgreSQL，按 docs/deploy.md 迁移历史数据后删除这两项设置`,
+    );
+  // A deployment that still sets it would believe it has a spending cap.
+  if (env.LLM_DAILY_CALL_LIMIT !== undefined)
+    throw new Error(
+      "配置错误：LLM_DAILY_CALL_LIMIT: 已移除，不再有应用内的每日调用额度。请删除该设置，花费在模型服务商处设置额度",
     );
   const result = configSchema.safeParse(env);
   if (!result.success) {

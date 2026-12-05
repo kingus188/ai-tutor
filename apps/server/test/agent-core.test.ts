@@ -38,11 +38,11 @@ test("the schema holds only agent and model tables, no account or learning table
   const log = createCallLog({ db });
   await createModels({
     db, log, profiles: loadConfig({ LLM_API_KEY: "synthetic-key", ...TEST_STORAGE_ENV }).LLM_MODEL_PROFILES,
-    dailyCalls: 10, maxOutputTokens: 100,
+    maxOutputTokens: 100,
     provider: () => new MockLanguageModelV4(),
   });
   const names = (await db.query<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public'")).map((row) => row.name);
-  assert.ok(names.includes("llm_daily_usage"));
+  assert.ok(names.includes("llm_model_settings"));
   assert.ok(names.includes("llm_calls"));
   assert.ok(names.every((name) => /^(llm_|agent_|schema_migrations$)/.test(name)), names.join(","));
 });
@@ -75,9 +75,9 @@ test("upgrading v3 marks historical user photos without changing revisions or ti
 
 test("re-running migrations preserves data and a newer schema refuses to start", async (t) => {
   const db = await testDatabase(t);
-  await db.run("INSERT INTO llm_daily_usage VALUES(1, '2026-11-01', 17)");
+  await db.run("INSERT INTO llm_calls(at,operation,model_id,model,mode,status,error,attempt,duration_ms) VALUES(1,'chat','m','m','stream','ok','',1,17)");
   assert.equal(await migrate(db), 0);
-  assert.equal((await db.one<{ calls: number }>("SELECT calls FROM llm_daily_usage"))!.calls, 17);
+  assert.equal((await db.one<{ duration_ms: number }>("SELECT duration_ms FROM llm_calls"))!.duration_ms, 17);
   await db.run("INSERT INTO schema_migrations VALUES($1, 0)", [MIGRATIONS.at(-1)!.version + 1]);
   await assert.rejects(migrate(db), /newer than this release/);
 });

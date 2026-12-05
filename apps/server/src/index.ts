@@ -22,7 +22,6 @@ const models = await createModels({
   profiles: config.LLM_MODEL_PROFILES,
   db,
   log,
-  dailyCalls: config.LLM_DAILY_CALL_LIMIT,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
 });
@@ -66,7 +65,6 @@ const app = createApp({
   ...dependencies,
   llmAdmin: {
     log,
-    dailyCallLimit: config.LLM_DAILY_CALL_LIMIT,
     models: models.admin,
   },
 });

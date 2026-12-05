@@ -152,13 +152,13 @@ test("stream and streamSimple both call the supplied model and forward sampling 
   }
 });
 
-test("keeps existing router, per-request model selection, call logging, quotas and hot settings", async (t) => {
+test("keeps existing router, per-request model selection, call logging and hot settings", async (t) => {
   const db = await testDatabase(t);
   const log = createCallLog({ db });
   {
-    const profiles: ModelProfile[] = ["a", "b"].map((id) => ({ id, label: id, model: `${id}-upstream`, apiKey: "fixture", apiKeyEnv: "FIXTURE", baseURL: "https://fixture.test/v1", dailyCalls: 3, requestOverrides: { reasoning_effort: "low" } }));
+    const profiles: ModelProfile[] = ["a", "b"].map((id) => ({ id, label: id, model: `${id}-upstream`, apiKey: "fixture", apiKeyEnv: "FIXTURE", baseURL: "https://fixture.test/v1", requestOverrides: { reasoning_effort: "low" } }));
     const providers = new Map(profiles.map((entry) => [entry.id, mockModel(answer(entry.id))]));
-    const routed = await createModels({ profiles, db, log, dailyCalls: 4, maxOutputTokens: 73, provider: (entry) => {
+    const routed = await createModels({ profiles, db, log, maxOutputTokens: 73, provider: (entry) => {
       assert.deepEqual(entry.requestOverrides, { reasoning_effort: "low" });
       return providers.get(entry.id)!;
     } });
@@ -172,17 +172,14 @@ test("keeps existing router, per-request model selection, call logging, quotas a
     assert.deepEqual(await db.query("SELECT operation, model_id, status FROM llm_calls ORDER BY id"), [
       { operation: "chat", model_id: "b", status: "ok" }, { operation: "chat", model_id: "b", status: "ok" },
     ]);
-    await collect(createTutoringModels(routed.model, "b"));
-    const exhausted = await collect(createTutoringModels(routed.model, "b"));
-    assert.equal(exhausted.message.stopReason, "error");
-    assert.equal("code" in exhausted.message && exhausted.message.code, "LLM_DAILY_LIMIT");
-    await collect(createTutoringModels(routed.model, "a"));
-    assert.equal((await collect(models)).message.stopReason, "error");
+    // No daily quota: further calls keep reaching the provider.
+    for (let i = 0; i < 4; i++) assert.notEqual((await collect(createTutoringModels(routed.model, "b"))).message.stopReason, "error");
+    assert.deepEqual((await collect(createTutoringModels(routed.model, "a"))).message.content, [{ type: "text", text: "a" }]);
   }
 });
 
 test("preserves AppError code, status and public message on setup and midstream errors", async () => {
-  const error = new AppError(429, "LLM_DAILY_LIMIT", "今日额度已用完");
+  const error = new AppError(429, "TUTORING_BUSY", "答疑排队中，请稍候");
   for (const mode of ["setup", "part", "after-text"] as const) {
     const provider = mode === "setup" ? new MockLanguageModelV4({ doStream: async () => { throw error; } }) : mockModel([
       ...(mode === "after-text" ? [{ type: "text-start", id: "t" } as const, text("部分")] : []), { type: "error", error },

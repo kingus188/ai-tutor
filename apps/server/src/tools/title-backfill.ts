@@ -31,7 +31,7 @@ export interface BackfillOptions {
   store: ObjectStore;
   model: LanguageModel;
   modelId?: string;
-  /** Model calls this run may make, so a backfill never uses up the day's quota. */
+  /** Model calls this run may make, bounding what one run spends. */
   maxCalls?: number;
   log?: (line: string) => void;
 }
