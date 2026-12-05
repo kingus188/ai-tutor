@@ -424,6 +424,76 @@ test("rejects malformed outputs, foreign sources and unsupported confident judgm
   ])
     assert.throws(() => parseAnalysisOutput(output, new Set([source])));
 });
+test("failed worksheet requests expose a safe correlated diagnostic", async (t) => {
+  const logs = t.mock.method(console, "warn", () => {});
+  const marker = "private model text";
+  for (const [output, finish, reason, path] of [
+    [marker, "stop", "invalid_json", undefined],
+    [marker, "length", "incomplete_generation", undefined],
+    [
+      JSON.stringify({
+        questions: [{ ...question, statement: marker, outcome: "correct" }],
+      }),
+      "stop",
+      "invalid_fields",
+      ["questions", 0, "studentAnswer"],
+    ],
+    [
+      JSON.stringify({
+        questions: [{ ...question, regions: [{ ...region, sourceId: other }] }],
+      }),
+      "stop",
+      "foreign_source",
+      ["questions", 0, "regions", 0, "sourceId"],
+    ],
+  ] as const) {
+    const { app } = setup(output, finish);
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST",
+      body: JSON.stringify(request),
+      headers: {
+        "Content-Type": "application/json",
+        "X-Emenda-Analysis-Key": key,
+        "X-Request-Id": source,
+        "X-Emenda-Job-Id": other,
+      },
+    });
+    assert.equal(response.status, 502);
+    assert.equal(response.headers.get("X-Request-Id"), source);
+    assert.equal(
+      response.headers.get("X-Analysis-Error-Code"),
+      "INVALID_ANALYSIS_RESPONSE",
+    );
+    assert.deepEqual((await response.json()).error, {
+      code: "INVALID_ANALYSIS_RESPONSE",
+      message: "题目分析响应无效",
+    });
+    const raw = logs.mock.calls.at(-1)!.arguments[0];
+    const event = JSON.parse(raw);
+    assert.deepEqual(
+      [
+        event.event,
+        event.stage,
+        event.reason,
+        event.finishReason,
+        event.issues?.[0].path,
+      ],
+      ["worksheet_analysis_failed", "validate", reason, finish, path],
+    );
+    assert.deepEqual(
+      [
+        event.jobId,
+        event.requestId,
+        event.modelId,
+        event.pageCount,
+        event.outputTokens,
+      ],
+      [other, source, "vision", 1, 1],
+    );
+    for (const sensitive of [marker, key, request.images[0].dataUrl])
+      assert.ok(!raw.includes(sensitive));
+  }
+});
 test("accepts 30 ordered pages and rejects a distinct 31st page", () => {
   const pages = Array.from({ length: 31 }, (_, index) => ({
     ...request.images[0],
