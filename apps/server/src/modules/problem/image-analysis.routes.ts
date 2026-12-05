@@ -5,6 +5,7 @@ import { z } from "zod";
 import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
 import { AppError, errorBody } from "../../http/errors";
+import { DEFAULT_WORKSHEET_MAX_CONCURRENT } from "../../concurrency";
 import {
   worksheetLines,
   originalStreamMedia,
@@ -404,7 +405,10 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
     return next();
   });
-  routes.post("/analyze-images", deps.admission ?? worksheetAdmission(2));
+  routes.post(
+    "/analyze-images",
+    deps.admission ?? worksheetAdmission(DEFAULT_WORKSHEET_MAX_CONCURRENT),
+  );
   routes.post("/analyze-images", async (c) => {
     const { modelId } = deps;
     const request = await prepareWorksheet(c.req.raw, c.var.reserveBytes);
