@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "@ai-tutor/shared";
 import { APICallError, type FilePart, type LanguageModel } from "ai";
+import { AppError } from "../http/errors";
 import type { Database } from "../infra/db/database";
 import { chatPhotoBytes, chatPhotoPixels } from "../infra/llm/chat-images";
 import { modelImage } from "../infra/llm/model-image";
@@ -119,42 +120,40 @@ async function photos(
   }
   // A title needs the gist, not full detail: the readable photos share one
   // photo's pixel and byte budget, keeping each request small.
-  // Undecodable or oversized photos are dropped first (retrying will not help,
-  // and the rule never guesses from unreadable photos), so they take no share.
-  const decodable: { data: Buffer; mime: string }[] = [];
-  for (const photo of readable) {
-    try {
-      await modelImage(
-        photo.data,
-        photo.mime,
-        chatPhotoPixels,
-        undefined,
-        chatPhotoBytes,
-      );
-      decodable.push(photo);
-    } catch {
-      continue;
+  // The readable photos share one photo's budget. A photo that cannot be read
+  // or fit its share is dropped (retrying will not help, and the rule never
+  // guesses from unreadable photos), and the rest share again without it.
+  let usable = readable;
+  for (;;) {
+    const limit = Math.floor(chatPhotoPixels / Math.max(1, usable.length));
+    const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, usable.length));
+    const parts: FilePart[] = [];
+    const kept: typeof usable = [];
+    for (const photo of usable) {
+      try {
+        const prepared = await modelImage(
+          photo.data,
+          photo.mime,
+          limit,
+          undefined,
+          bytesLimit,
+        );
+        parts.push({
+          type: "file",
+          mediaType: prepared.mime,
+          data: prepared.data,
+        });
+        kept.push(photo);
+      } catch (error) {
+        // A fault of this photo; anything else (the image library failing to
+        // load, say) is this machine's, and the next run retries the turn.
+        if (!(error instanceof AppError))
+          throw new TitleError("IMAGE_PROCESSING_UNAVAILABLE");
+      }
     }
+    if (kept.length === usable.length) return parts;
+    usable = kept;
   }
-  const parts: FilePart[] = [];
-  const limit = Math.floor(chatPhotoPixels / Math.max(1, decodable.length));
-  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, decodable.length));
-  for (const { data, mime } of decodable) {
-    let prepared;
-    try {
-      prepared = await modelImage(data, mime, limit, undefined, bytesLimit);
-    } catch {
-      // Undecodable or oversized: retrying will not help, and the rule never
-      // guesses from unreadable photos. Name the turn from the rest.
-      continue;
-    }
-    parts.push({
-      type: "file",
-      mediaType: prepared.mime,
-      data: prepared.data,
-    });
-  }
-  return parts;
 }
 
 const LEASE_MS = 10 * 60_000;
@@ -185,8 +184,9 @@ export async function backfillTitles(
   // Renewed while a slow conversation is in progress, and checked before each
   // write: a run that lost its lease writes nothing more.
   let held = true;
+  let renewing: Promise<unknown> = Promise.resolve();
   const timer = setInterval(() => {
-    lease(options.db, holder).then(
+    renewing = lease(options.db, holder).then(
       (ok) => (held &&= ok),
       () => {},
     );
@@ -199,10 +199,17 @@ export async function backfillTitles(
     });
   } finally {
     clearInterval(timer);
-    await options.db.run(
-      "UPDATE agent_title_backfill_lease SET expires_at=0 WHERE holder=$1",
-      [holder],
-    );
+    // A renewal already sent must land before the release, not after it.
+    await renewing;
+    try {
+      await options.db.run(
+        "UPDATE agent_title_backfill_lease SET expires_at=0 WHERE holder=$1",
+        [holder],
+      );
+    } catch (error) {
+      // Never in place of the error that ended the run; the lease expires.
+      options.log?.(`lease release failed: ${(error as Error).message}`);
+    }
   }
 }
 
