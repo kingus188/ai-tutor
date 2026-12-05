@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
   copyFileSync,
   createReadStream,
   existsSync,
@@ -8,7 +10,7 @@ import {
 } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import type { Database, Queryable } from "../infra/db/database";
 import type { ObjectStore } from "../infra/storage/object-store";
@@ -868,30 +870,51 @@ async function fileSha256(path: string) {
 async function snapshot(path: string, directory: string, index: number) {
   // A backup reads a consistent state, including transactions committed to the WAL.
   const copy = join(directory, `${index}.sqlite`);
+  // A WAL-mode file needs a writable -shm beside it. In a read-only directory (a
+  // backup mounted :ro), or beside a read-only -shm an earlier reader left, SQLite
+  // either cannot open it or opens it and then restarts the backup forever. The
+  // service is stopped, so the file and its WAL are copied together and opened from
+  // the private copy.
+  const local = () => {
+    const file = join(directory, `${index}.source.sqlite`);
+    copyFileSync(path, file);
+    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${file}-wal`);
+    return new DatabaseSync(file, { readOnly: true });
+  };
   let source: DatabaseSync;
-  try {
-    source = new DatabaseSync(path, { readOnly: true });
+  const inPlace =
+    writable(dirname(path)) &&
+    [`${path}-shm`, `${path}-wal`].every(
+      (file) => !existsSync(file) || writable(file),
+    );
+  if (!inPlace) source = local();
+  else
     try {
-      // Opening is lazy; the first read is what fails in a read-only directory.
-      source.prepare("SELECT count(*) FROM sqlite_master").get();
-    } catch (error) {
-      source.close();
-      throw error;
+      source = new DatabaseSync(path, { readOnly: true });
+      try {
+        // Opening is lazy; the first read is what fails.
+        source.prepare("SELECT count(*) FROM sqlite_master").get();
+      } catch (error) {
+        source.close();
+        throw error;
+      }
+    } catch {
+      source = local();
     }
-  } catch {
-    // A WAL-mode file in a read-only directory (a backup mounted :ro) cannot be
-    // opened in place: SQLite needs its -shm beside it. The service is stopped, so
-    // the file and its WAL are copied together and opened from the private copy.
-    const local = join(directory, `${index}.source.sqlite`);
-    copyFileSync(path, local);
-    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${local}-wal`);
-    source = new DatabaseSync(local, { readOnly: true });
-  }
   try {
     await backup(source, copy);
     return copy;
   } finally {
     source.close();
+  }
+}
+
+function writable(path: string) {
+  try {
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
