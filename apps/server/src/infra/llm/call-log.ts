@@ -241,12 +241,15 @@ function label(params: Params) {
 export function callLogMiddleware(options: {
   log: CallLog;
   modelId: string;
+  activity?: { active: number };
   now?: () => number;
 }): LanguageModelMiddleware {
   const now = options.now ?? Date.now;
+  const activity = options.activity;
   return {
     specificationVersion: "v4",
     async wrapGenerate({ doGenerate, params, model }) {
+      if (activity) activity.active++;
       const started = now();
       const entry = (status: LlmCallStatus, error = "") => ({
         at: started,
@@ -274,9 +277,12 @@ export function callLogMiddleware(options: {
           outputTokens: null,
         });
         throw error;
+      } finally {
+        if (activity) activity.active--;
       }
     },
     async wrapStream({ doStream, params, model }) {
+      if (activity) activity.active++;
       const started = now();
       let firstOutputMs: number | null = null;
       let usage: { input: number | null; output: number | null } = {
@@ -298,6 +304,7 @@ export function callLogMiddleware(options: {
       const record = (value: ReturnType<typeof entry>) => {
         if (recorded) return;
         recorded = true;
+        if (activity) activity.active--;
         options.log.record({
           ...value,
           inputTokens: usage.input,
@@ -306,13 +313,14 @@ export function callLogMiddleware(options: {
       };
 
       let result: Awaited<ReturnType<typeof doStream>>;
+      let reader: ReadableStreamDefaultReader<StreamPart>;
       try {
         result = await doStream();
+        reader = result.stream.getReader();
       } catch (error) {
         record(failure(error, params.abortSignal, entry));
         throw error;
       }
-      const reader = result.stream.getReader();
       let streamError: unknown;
       let failed = false;
       const stream = new ReadableStream<StreamPart>({

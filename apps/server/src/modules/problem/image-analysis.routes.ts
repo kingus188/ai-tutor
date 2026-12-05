@@ -173,12 +173,10 @@ export interface ImageAnalysisDeps {
   admission?: MiddlewareHandler<WorksheetEnv>;
 }
 
-export function worksheetAdmission(
-  maxConcurrent: number,
-): MiddlewareHandler<WorksheetEnv> {
+export function worksheetAdmission(maxConcurrent: number) {
   let active = 0;
   let inFlightBytes = 0;
-  return async (c, next) => {
+  const middleware: MiddlewareHandler<WorksheetEnv> = async (c, next) => {
     const declared = Number(c.req.header("Content-Length"));
     const streamed = originalStreamMedia.test(
       c.req.header("Content-Type") ?? "",
@@ -215,6 +213,12 @@ export function worksheetAdmission(
       active--;
     }
   };
+  return Object.assign(middleware, {
+    snapshot: () => ({
+      worksheetActive: active,
+      worksheetReservedBytes: inFlightBytes,
+    }),
+  });
 }
 
 async function readWorksheetBody(

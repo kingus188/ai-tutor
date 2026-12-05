@@ -151,6 +151,7 @@ const configSchema = z
     WORKSHEET_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
     // Model-backed tutoring turns across both listeners; each owner holds at most one.
     TUTORING_MAX_CONCURRENT: z.coerce.number().int().positive().default(10),
+    CAPACITY_LOG_SECONDS: z.coerce.number().int().min(0).max(86400).default(0),
     ...storageShape,
   })
   .superRefine((config, ctx) => {

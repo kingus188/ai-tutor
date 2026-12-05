@@ -568,10 +568,14 @@ test(`worksheet admissions by ${mode} are shared by listeners and released after
   assert.equal(busy.status, 429);
   assert.ok(busy.headers.get("Retry-After"));
   assert.equal((await busy.json()).error.code, "ANALYSIS_BUSY");
+  assert.deepEqual(imageAnalysis.admission.snapshot(), {
+    worksheetActive: 1, worksheetReservedBytes: mode === "bytes" ? WORKSHEET_REQUEST_MAX_BYTES : 0,
+  });
   assert.equal(model.doGenerateCalls.length, 0);
   finish();
   assert.equal((await pending).status, 400);
   assert.equal((await second.request(path, valid)).status, 200);
+  assert.deepEqual(imageAnalysis.admission.snapshot(), { worksheetActive: 0, worksheetReservedBytes: 0 });
 });
 
 test("requires service key, rejects browser access and oversized payloads without a model call", async () => {

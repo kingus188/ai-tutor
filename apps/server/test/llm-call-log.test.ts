@@ -32,14 +32,15 @@ async function fixture(t: TestContext) {
   const clock = { now: Date.UTC(2026, 9, 25, 2) };
   const db = await testDatabase(t);
   const log = createCallLog({ db, now: () => clock.now });
+  const activity = { active: 0 };
   const instrument = (model: MockLanguageModelV4, modelId = "qwen") =>
-    wrapLanguageModel({ model, middleware: callLogMiddleware({ log, modelId, now: () => clock.now }) });
+    wrapLanguageModel({ model, middleware: callLogMiddleware({ log, modelId, activity, now: () => clock.now }) });
   // Writes are queued; flush before reading.
   const rows = async () => {
     await log.flush();
     return db.query<Record<string, unknown>>("SELECT * FROM llm_calls ORDER BY id");
   };
-  return { clock, db, log, instrument, rows };
+  return { clock, db, log, activity, instrument, rows };
 }
 
 test("generate calls record operation, model, duration and tokens without content", async (t) => {
@@ -108,6 +109,20 @@ test("failures keep only a short category, and cancellation is not an error", as
   assert.doesNotMatch(JSON.stringify((await f.rows())), /secret-canary|provider\.test/);
 });
 
+test("an unreadable provider stream releases the active call and records its failure", async (t) => {
+  const f = await fixture(t);
+  const stream = new ReadableStream<never>();
+  const reader = stream.getReader();
+  try {
+    const model = new MockLanguageModelV4({ doStream: async () => ({ stream }) });
+    await assert.rejects(async () => f.instrument(model).doStream({ prompt: [] }), TypeError);
+    assert.equal(f.activity.active, 0);
+    assert.deepEqual((await f.rows()).map(row => row.status), ["error"]);
+  } finally {
+    reader.releaseLock();
+  }
+});
+
 test("consumer cancellation records once and releases the provider stream", async (t) => {
   const f = await fixture(t);
   let released = false;
@@ -118,7 +133,9 @@ test("consumer cancellation records once and releases the provider stream", asyn
   const { stream } = await f.instrument(model).doStream({ prompt: [{ role: "user", content: [{ type: "text", text: "x" }] }], providerOptions: callLabel("chat") });
   const reader = stream.getReader();
   await reader.read(); await reader.read();
+  assert.equal(f.activity.active, 1);
   await reader.cancel();
+  assert.equal(f.activity.active, 0);
   assert.equal(released, true);
   assert.deepEqual((await f.rows()).map((row) => [row.status, row.first_output_ms !== null]), [["cancelled", true]]);
 });
