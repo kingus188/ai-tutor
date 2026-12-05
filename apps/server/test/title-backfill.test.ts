@@ -21,7 +21,10 @@ async function fixture(t: TestContext) {
   const seed = async (n: number, title: string, messages: [string, string, string | null][], extra: { deleted?: number; revision?: number } = {}) => {
     await db.run("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision,deleted_at) VALUES($1,$2,$3,100,200,$4,$5)", [id(n), OWNER, title, extra.revision ?? 1, extra.deleted ?? null]);
     for (const [position, [role, content, image]] of messages.entries())
+    {
       await db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,$2,$3,$4,$5)", [id(n), position, role, content, image]);
+      await db.run("INSERT INTO agent_import_ledger(source,table_name,row_key,row_hash,imported_at) VALUES('agent','agent_messages',$1,'h',1)", [`${id(n)}/${position}`]);
+    }
     // The import's ledger is the manifest.
     await db.run("INSERT INTO agent_import_ledger(source,table_name,row_key,row_hash,imported_at) VALUES('agent','agent_conversations',$1,'h',1)", [id(n)]);
   };
@@ -206,7 +209,7 @@ test("the model gets a live turn's evidence, outages do not count as unusable an
   await assert.rejects(f.run(), /another title backfill is running/);
 });
 
-test("a live title written between runs is kept, provider refusals settle without stopping the run, and statements alone can name a turn", async (t) => {
+test("a live title written between runs is kept; configuration errors stop the run and refusals settle only once the model has answered", async (t) => {
   const f = await fixture(t);
   // First run cannot reach the model: every conversation's baseline is recorded.
   f.setModelFailing(true);
@@ -218,18 +221,48 @@ test("a live title written between runs is kept, provider refusals settle withou
   assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(4)]))!.title, "现场标题");
   assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(4)]), { status: "fallback", error_code: "TITLE_CHANGED" });
 
-  // A conversation the provider always refuses (and every other one, too).
+  // Under a new rule version nothing has been titled yet.
   await f.db.run("UPDATE agent_title_backfill SET status='failed',rule_version='old'");
   const { APICallError } = await import("ai");
-  (f.model as { doGenerate: unknown }).doGenerate = async () => {
-    throw new APICallError({ message: "unsupported image", url: "http://x", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+  const generate = f.model.doGenerate.bind(f.model);
+  let fail: { statusCode: number } | null = { statusCode: 401 };
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) => {
+    if (fail) throw new APICallError({ message: "no", url: "http://x", requestBodyValues: {}, statusCode: fail.statusCode, isRetryable: false });
+    return generate(options);
   };
-  const refused = await f.run();
-  // Refusals are not outages: the run goes through every conversation.
-  assert.ok(refused.retry.every((r) => r.errorCode === "MODEL_REJECTED"), JSON.stringify(refused.retry));
-  assert.ok(refused.retry.length > 3, "more than three refusals in one run");
+  // A bad key is an outage: the run stops after three and nothing gives up.
+  const badKey = await f.run();
+  assert.equal(badKey.modelCalls, 3);
+  assert.deepEqual(badKey.retry.filter((r) => r.status === "failed").map((r) => r.errorCode), ["MODEL_UNAVAILABLE", "MODEL_UNAVAILABLE", "MODEL_UNAVAILABLE"]);
+  // Refusals before the model has answered at all may be configuration too.
+  fail = { statusCode: 400 };
   await f.run();
-  assert.equal((await f.run()).complete, true);
+  assert.deepEqual((await f.db.query<{ invalid_outputs: number }>("SELECT invalid_outputs FROM agent_title_backfill")).map((r) => r.invalid_outputs), [0, 0, 0, 0]);
+  // Once the model answers, a turn it keeps refusing settles after three refusals.
+  fail = null;
+  await f.run(1);
+  fail = { statusCode: 400 };
+  await f.run();
+  await f.run();
+  const last = await f.run();
+  assert.equal(last.complete, true, JSON.stringify(last.retry));
+  assert.ok((await f.db.query<{ error_code: string }>("SELECT error_code FROM agent_title_backfill WHERE status='fallback'")).some((r) => r.error_code === "MODEL_REJECTED"));
+});
+
+test("a first turn finished live before the backfill first ran keeps its title", async (t) => {
+  const f = await fixture(t);
+  // Conversation 4 was imported unfinished; the student finished it live and the service titled it.
+  await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content) VALUES($1,1,'assistant','这是一道几何题')", [id(4)]);
+  await f.db.run("UPDATE agent_conversations SET title='现场标题' WHERE id=$1", [id(4)]);
+  // And a baseline row removed by hand is recreated, not taken for a deletion.
+  const report = await f.run();
+  assert.deepEqual(report.missing, []);
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(4)]))!.title, "现场标题");
+  assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(4)]), { status: "fallback", error_code: "TITLE_CHANGED" });
+  await f.db.run("UPDATE agent_title_backfill SET rule_version='old'");
+  await f.db.run("DELETE FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]);
+  assert.deepEqual((await f.run()).missing, []);
+  assert.equal((await f.db.one<{ status: string }>("SELECT status FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]))!.status, "generated");
 });
 
 test("recognized statements alone are enough to ask the model", async (t) => {

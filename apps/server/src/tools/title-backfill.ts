@@ -119,10 +119,27 @@ async function photos(
   }
   // A title needs the gist, not full detail: the readable photos share one
   // photo's pixel and byte budget, keeping each request small.
+  // Undecodable or oversized photos are dropped first (retrying will not help,
+  // and the rule never guesses from unreadable photos), so they take no share.
+  const decodable: { data: Buffer; mime: string }[] = [];
+  for (const photo of readable) {
+    try {
+      await modelImage(
+        photo.data,
+        photo.mime,
+        chatPhotoPixels,
+        undefined,
+        chatPhotoBytes,
+      );
+      decodable.push(photo);
+    } catch {
+      continue;
+    }
+  }
   const parts: FilePart[] = [];
-  const limit = Math.floor(chatPhotoPixels / Math.max(1, readable.length));
-  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, readable.length));
-  for (const { data, mime } of readable) {
+  const limit = Math.floor(chatPhotoPixels / Math.max(1, decodable.length));
+  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, decodable.length));
+  for (const { data, mime } of decodable) {
     let prepared;
     try {
       prepared = await modelImage(data, mime, limit, undefined, bytesLimit);
@@ -141,6 +158,8 @@ async function photos(
 }
 
 const LEASE_MS = 10 * 60_000;
+// Statuses that refuse a request's content rather than the caller.
+const REFUSED = new Set([400, 413, 415, 422]);
 
 /** Take or renew the single run lease; false when another run holds it. */
 async function lease(db: Database, holder: string) {
@@ -233,12 +252,25 @@ async function backfill(
   let attempted = 0;
   let modelCalls = 0;
   let consecutiveOutages = 0;
+  // Has the model answered under this rule version (this run or an earlier one)?
+  let modelWorks = !!(await db.one(
+    "SELECT 1 FROM agent_title_backfill WHERE rule_version=$1 AND (status='generated' OR (status='fallback' AND error_code IS NULL)) LIMIT 1",
+    [TITLE_RULE_VERSION],
+  ));
   for (const id of todo) {
     if (modelCalls >= maxCalls) break;
     if (!(await renew()))
       throw new BackfillRunning("title backfill lease lost");
     // Three outages in a row mean the model or store is down: stop, retry later.
     if (consecutiveOutages >= 3) break;
+    // A conversation without a baseline row yet (removed by hand, or imported
+    // after this run began) gets one now.
+    await db.run(
+      `INSERT INTO agent_title_backfill(conversation_id,status,rule_version,attempts,base_title,updated_at)
+      SELECT id,'pending',$2,0,title,$3 FROM agent_conversations WHERE id=$1
+      ON CONFLICT(conversation_id) DO NOTHING`,
+      [id, TITLE_RULE_VERSION, Date.now()],
+    );
     const conversation = await db.one<{ owner_id: string; title: string }>(
       "SELECT c.owner_id,b.base_title AS title FROM agent_conversations c JOIN agent_title_backfill b ON b.conversation_id=c.id WHERE c.id=$1",
       [id],
@@ -250,12 +282,13 @@ async function backfill(
       continue;
     }
     const messages = await db.query<{
+      position: number;
       role: ChatMessage["role"];
       content: string;
       image: string | null;
       meta: string | null;
     }>(
-      "SELECT role,content,image,meta FROM agent_messages WHERE conversation_id=$1 ORDER BY position",
+      "SELECT position,role,content,image,meta FROM agent_messages WHERE conversation_id=$1 ORDER BY position",
       [id],
     );
     const turn: ChatMessage[] = messages.map((message) => ({
@@ -292,14 +325,28 @@ async function backfill(
     let invalidOutputs = failedBefore.get(id) ?? 0;
     let title: string | null = null;
     attempted++;
+    // The first turn was finished after the import: the service titled it then,
+    // whether before or after this backfill first ran, and that title stays.
+    const liveFirstTurn =
+      end !== -1 &&
+      !(await db.one(
+        "SELECT 1 FROM agent_import_ledger WHERE table_name='agent_messages' AND row_key=$1",
+        [`${id}/${messages[end].position}`],
+      ));
     try {
-      const parts = await photos(
-        store,
-        conversation.owner_id,
-        first.flatMap((message) => (message.image ? [message.image] : [])),
-      );
+      const parts = liveFirstTurn
+        ? []
+        : await photos(
+            store,
+            conversation.owner_id,
+            first.flatMap((message) => (message.image ? [message.image] : [])),
+          );
+      if (liveFirstTurn) {
+        status = "fallback";
+        errorCode = "TITLE_CHANGED";
+      }
       // Nothing to name: no caption, no reply and no readable photo.
-      if (
+      else if (
         !question.captions.length &&
         question.reply === undefined &&
         !statements.length &&
@@ -319,6 +366,7 @@ async function backfill(
           parts,
         );
         status = title === null ? "fallback" : "generated";
+        modelWorks = true;
       }
       invalidOutputs = 0;
       consecutiveOutages = 0;
@@ -331,12 +379,20 @@ async function backfill(
               error instanceof SyntaxError ||
               (error as Error)?.name === "ZodError"
             ? "INVALID_OUTPUT"
-            : // The provider refused this request for good (e.g. a photo it
-              // cannot take): a fault of this turn, not an outage.
-              APICallError.isInstance(error) && !error.isRetryable
+            : // The provider refused this request's content for good (e.g. a
+              // photo it cannot take). Authentication, permission and
+              // unknown-model errors are configuration: outages, not refusals.
+              APICallError.isInstance(error) &&
+                !error.isRetryable &&
+                REFUSED.has(error.statusCode ?? 0)
               ? "MODEL_REJECTED"
               : "MODEL_UNAVAILABLE";
-      if (errorCode === "INVALID_OUTPUT" || errorCode === "MODEL_REJECTED") {
+      // A refusal is held against this turn only once the model has answered
+      // under this rule; before that it may be configuration, and stops the run.
+      if (
+        errorCode === "INVALID_OUTPUT" ||
+        (errorCode === "MODEL_REJECTED" && modelWorks)
+      ) {
         consecutiveOutages = 0;
         // Three unusable answers or refusals for this turn (outages between them
         // not counted): there is no title to give, and the title stays.
