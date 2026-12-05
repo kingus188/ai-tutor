@@ -8,7 +8,7 @@ type StreamResult = Awaited<ReturnType<Model["doStream"]>>;
 type StreamPart =
   StreamResult["stream"] extends ReadableStream<infer P> ? P : never;
 
-// 已经套好单模型额度、全局额度和调用记录的模型，key 是配置里的 id
+// 已经套好输出上限和调用记录的模型，key 是配置里的 id
 export type RoutedModels = Map<string, Model>;
 
 const timeoutError = () =>

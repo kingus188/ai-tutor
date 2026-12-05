@@ -74,7 +74,7 @@ export function llmAdminRoutes(options: {
     );
     return c.json(await view());
   });
-  // 只测这一个模型，不走兜底；会占用每日额度并写入调用记录（用途为后台测试）
+  // 只测这一个模型，不走兜底；会实际调用一次并写入调用记录（用途为后台测试）
   router.post("/models/:id/test", async (c) => {
     await parseJsonBody(c, z.object({}).strict());
     const model = models.routed.get(c.req.param("id"));
