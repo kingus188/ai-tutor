@@ -179,6 +179,8 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
         imported_at int8 NOT NULL,
         PRIMARY KEY (source, table_name, row_key)
       )`,
+      // Lookups across sources (does any source know this conversation?).
+      "CREATE INDEX agent_import_ledger_row ON agent_import_ledger(table_name, row_key)",
     ],
   },
 ];

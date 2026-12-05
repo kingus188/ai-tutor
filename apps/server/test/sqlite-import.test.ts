@@ -371,13 +371,16 @@ test("values PostgreSQL refuses are conflicts of their rows, and log batches sti
   // SQLite kept text in an integer column, and an integer beyond int4.
   f.old.prepare("INSERT INTO agent_question_jobs(id,owner_id,conversation_id,position,status,updated_at) VALUES('j-bad',?,?,'abc','pending',1)").run(OWNER, ID.image);
   f.current.prepare("INSERT INTO llm_calls(at,operation,model_id,model,mode,status,error,attempt,duration_ms) VALUES(2,'chat','m','m','stream','ok','',1,?)").run(2n ** 60n);
+  // A conversation stamped beyond 2^53: PostgreSQL would take it, the service could not read it.
+  f.old.prepare("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision) VALUES(?,?,?,?,?,?)").run("00000000-0000-4000-8000-000000000041", OWNER, "t", 1, 2n ** 60n, 0);
   // Many memories in one batch, one of them pointing at no conversation.
   for (let i = 0; i < 30; i++)
     f.current.prepare("INSERT INTO agent_memories(id,owner_id,content,kind,source_conversation_id,source_position,source_quote,updated_at) VALUES(?,?,?,?,?,?,?,?)").run(`mm${i}`, OWNER, "记忆", "fact", i === 7 ? "00000000-0000-4000-8000-0000000000ff" : ID.text, 0, "1+1", 2000);
   const report = await f.run();
   assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.table, d.key?.split(":")[0]]).sort(), [
     ["conflict", "agent_question_jobs", ID.image],
-    ["conflict", "llm_calls", "2"],
+    ["invalid-value", "llm_calls", "2"],
+    ["invalid-value", "agent_conversations", "00000000-0000-4000-8000-000000000041"],
     ["orphan", "agent_memories", "mm7"],
     // Its conversation was held back by the bad job.
     ["orphan", "agent_memories", "m1"],

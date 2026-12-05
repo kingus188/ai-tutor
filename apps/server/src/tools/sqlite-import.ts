@@ -309,6 +309,7 @@ export interface Discrepancy {
     | "conflict"
     | "orphan"
     | "undecodable-image"
+    | "invalid-value"
     | "owner-mismatch"
     | "unknown-table"
     | "verification";
@@ -438,6 +439,8 @@ function decodeBase64(text: string) {
 }
 
 class Undecodable extends Error {}
+/** A value the service could not read back (an integer beyond 2^53). */
+class InvalidValue extends Undecodable {}
 
 /** A reference as the service would read it; malformed ones are reported. */
 function checkedRef(value: string): string {
@@ -625,10 +628,18 @@ async function convertRow(
   images: Images,
 ): Promise<Row> {
   const out: Row = {};
-  for (const column of spec.columns)
-    out[column] = normalize(
-      column in row ? row[column] : spec.defaults?.[column],
-    );
+  for (const column of spec.columns) {
+    const value = column in row ? row[column] : spec.defaults?.[column];
+    // PostgreSQL would store it in int8, but the service reads int8 only up to
+    // 2^53: refuse it here rather than write a row nobody can load.
+    if (
+      typeof value === "bigint" &&
+      (value > BigInt(Number.MAX_SAFE_INTEGER) ||
+        value < BigInt(Number.MIN_SAFE_INTEGER))
+    )
+      throw new InvalidValue(`${column} beyond 2^53`);
+    out[column] = normalize(value);
+  }
   await convertImages(spec, out, owner, images);
   return out;
 }
@@ -939,8 +950,12 @@ async function importedUnchanged(
   const ledger = new Map(
     (
       await q.query<{ table_name: string; row_key: string; row_hash: string }>(
-        "SELECT table_name,row_key,row_hash FROM agent_import_ledger WHERE source=$1 AND row_key = ANY($2)",
-        [source, [...new Set(rows.map((row) => row.key))]],
+        "SELECT table_name,row_key,row_hash FROM agent_import_ledger WHERE source=$1 AND table_name = ANY($2) AND row_key = ANY($3)",
+        [
+          source,
+          [...new Set(rows.map((row) => row.spec.table))],
+          [...new Set(rows.map((row) => row.key))],
+        ],
       )
     ).map((row) => [`${row.table_name}\n${row.row_key}`, row.row_hash]),
   );
@@ -1198,16 +1213,19 @@ export async function importSqlite(
           summary.conflicted++;
           discrepancies.push({
             source: label,
-            kind: "undecodable-image",
+            kind:
+              error instanceof InvalidValue
+                ? "invalid-value"
+                : "undecodable-image",
             table: CONVERSATION.table,
             key: id,
             detail: error.message,
           });
           continue;
         }
-        const before = converted.map(({ spec }) => ({
-          ...counters.get(spec.table)!,
-        }));
+        const before = new Map(
+          [...counters].map(([table, counter]) => [table, { ...counter }]),
+        );
         let changed = false;
         let removed = false;
         try {
@@ -1280,11 +1298,10 @@ export async function importSqlite(
           if (error instanceof ConflictError) {
             images.discard();
             // Nothing of this conversation was written; restore the counts.
-            converted.forEach(({ spec }, index) => {
-              const counter = counters.get(spec.table)!;
-              const conflicts = counter.conflicts;
-              Object.assign(counter, before[index], { conflicts });
-            });
+            for (const [table, counter] of counters)
+              Object.assign(counter, before.get(table), {
+                conflicts: counter.conflicts,
+              });
             summary.conflicted++;
             const where = error as ConflictError & {
               table: string;
@@ -1388,10 +1405,22 @@ export async function importSqlite(
               `SELECT rowid AS __rowid, * FROM "${spec.table}" ${spec.order ? `ORDER BY ${spec.order}` : ""}`,
             )
             .iterate() as Iterable<Row>) {
-            batch.push({
-              key: keyOf(spec, raw),
-              row: await convertRow(spec, raw, "", images),
-            });
+            const key = keyOf(spec, raw);
+            let row: Row;
+            try {
+              row = await convertRow(spec, raw, "", images);
+            } catch (error) {
+              if (!(error instanceof InvalidValue)) throw error;
+              discrepancies.push({
+                source: label,
+                kind: "invalid-value",
+                table: spec.table,
+                key,
+                detail: error.message,
+              });
+              continue;
+            }
+            batch.push({ key, row });
             if (batch.length === 500) {
               await flush(batch);
               batch = [];
