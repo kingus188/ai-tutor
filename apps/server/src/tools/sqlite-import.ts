@@ -299,6 +299,7 @@ export interface TableReport {
   inserted?: number;
   identical?: number;
   updated?: number;
+  deleted?: number;
   keptTarget?: number;
   conflicts?: number;
 }
@@ -495,6 +496,16 @@ class Images {
   /** Uploads of the conversation being converted, counted once it commits. */
   private pending: { owner: string; hash: string }[] = [];
   private pendingShared = new Set<string>();
+  private pendingRequired: { owner: string; hash: string }[] = [];
+  /** Source `blob:` references of committed conversations, to read back. */
+  readonly required = new Map<string, Set<string>>();
+
+  /** A shared original reference, counted once its conversation commits. */
+  original(value: string) {
+    const ref = checkedRef(value);
+    this.pendingShared.add(ref);
+    return ref;
+  }
   /** owner → sha256s written or referenced in this run, to verify afterwards. */
   readonly written = new Map<string, Set<string>>();
   constructor(
@@ -515,11 +526,15 @@ class Images {
   ): Promise<unknown> {
     if (value === null || value === undefined) return null;
     if (typeof value !== "string") throw new Undecodable("not text");
-    if (value.startsWith("original:")) {
-      if (write) this.pendingShared.add(value);
-      return checkedRef(value);
+    if (value.startsWith("original:")) return this.original(value);
+    if (value.startsWith("blob:")) {
+      // No SQLite release wrote these: the object must already exist.
+      const ref = checkedRef(value);
+      const hash = ref.slice(ref.lastIndexOf(":") + 1);
+      if (write) this.pendingRequired.push({ owner, hash });
+      else this.seen.push({ owner, hash });
+      return ref;
     }
-    if (value.startsWith("blob:")) return checkedRef(value);
     const match = DATA_URL.exec(value);
     if (match) return this.put(owner, match[1].toLowerCase(), match[2], write);
     // Image content stored without a data URL prefix.
@@ -564,8 +579,14 @@ class Images {
       set.add(hash);
     }
     for (const ref of this.pendingShared) this.shared.add(ref);
+    for (const { owner, hash } of this.pendingRequired) {
+      let set = this.required.get(owner);
+      if (!set) this.required.set(owner, (set = new Set()));
+      set.add(hash);
+    }
     this.pending = [];
     this.pendingShared = new Set();
+    this.pendingRequired = [];
   }
 
   /**
@@ -592,6 +613,7 @@ class Images {
         this.unreferenced.add(`${owner}/${hash}`);
     this.pending = [];
     this.pendingShared = new Set();
+    this.pendingRequired = [];
   }
 }
 
@@ -666,7 +688,9 @@ async function convertJournal(text: string, owner: string, images: Images) {
       : Array.isArray(parsed?.originalIds)
         ? parsed.originalIds.map((id: unknown) => `original:${String(id)}`)
         : []
-    ).map(checkedRef),
+    ).map((ref) =>
+      ref.startsWith("original:") ? images.original(ref) : checkedRef(ref),
+    ),
   );
   const blocks: { mimeType: string; data: string }[] = [];
   JSON.stringify(writes, (_key, value) => {
@@ -676,7 +700,7 @@ async function convertJournal(text: string, owner: string, images: Images) {
   });
   for (const block of blocks) {
     if (block.data.startsWith("original:") || block.data.startsWith("blob:")) {
-      refs.add(checkedRef(block.data));
+      refs.add(String(await images.ref(owner, block.data)));
       continue;
     }
     block.data = await images.put(owner, block.mimeType, block.data);
@@ -697,6 +721,8 @@ interface Counters {
   inserted: number;
   identical: number;
   updated: number;
+  /** Imported before, since deleted in the source, unchanged in the target. */
+  deleted: number;
   keptTarget: number;
   conflicts: number;
 }
@@ -881,6 +907,27 @@ function indexByConversation(copy: string) {
   }
 }
 
+/** Remove a row this source imported and has since deleted, with its ledger entry. */
+async function removeImported(
+  tx: Queryable,
+  source: string,
+  spec: Spec,
+  key: string,
+  row: Row,
+) {
+  const where = spec.key
+    .map((column, index) => `${column}=$${index + 1}`)
+    .join(" AND ");
+  await tx.run(
+    `DELETE FROM ${spec.table} WHERE ${where}`,
+    spec.key.map((column) => row[column]),
+  );
+  await tx.run(
+    "DELETE FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
+    [source, spec.table, key],
+  );
+}
+
 type Converted = { spec: Spec; key: string; row: Row };
 
 /** Whether every row is recorded in the ledger with exactly this content. */
@@ -1003,6 +1050,7 @@ export async function importSqlite(
             updated: 0,
             keptTarget: 0,
             conflicts: 0,
+            deleted: 0,
           };
           counters.set(table, counter);
           return {
@@ -1111,6 +1159,25 @@ export async function importSqlite(
             }
           return converted;
         };
+        // Imported before and deleted in the target since, by an operator or by the
+        // student clearing it in the new service: it stays deleted, whatever the
+        // source did meanwhile, and nothing of it is read or uploaded again.
+        const target = await reader.one<{ deleted_at: number | null }>(
+          "SELECT deleted_at FROM agent_conversations WHERE id=$1",
+          [id],
+        );
+        if (
+          (!target || target.deleted_at !== null) &&
+          (await reader.one(
+            "SELECT 1 FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
+            [label, CONVERSATION.table, id],
+          ))
+        ) {
+          summary.unchanged++;
+          counters.get(CONVERSATION.table)!.keptTarget++;
+          log(`${label}: conversation ${id} deleted in target, kept deleted`);
+          continue;
+        }
         let converted: Converted[];
         try {
           // References first, without uploading: a conversation imported before
@@ -1119,23 +1186,6 @@ export async function importSqlite(
           images.seen = [];
           converted = await convertAll();
           images.writing = true;
-          // Imported before and deleted in the target since: it stays deleted, and
-          // nothing of it is uploaded again.
-          if (
-            !(await reader.one(
-              "SELECT 1 FROM agent_conversations WHERE id=$1",
-              [id],
-            )) &&
-            (await reader.one(
-              "SELECT 1 FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
-              [label, CONVERSATION.table, id],
-            ))
-          ) {
-            summary.unchanged++;
-            counters.get(CONVERSATION.table)!.keptTarget++;
-            log(`${label}: conversation ${id} removed in target, kept removed`);
-            continue;
-          }
           if (
             !(await importedUnchanged(reader, label, converted)) ||
             !(await images.present())
@@ -1187,6 +1237,42 @@ export async function importSqlite(
               ) {
                 removed = true;
                 return;
+              }
+            }
+            // Rows this source imported before and has deleted since (e.g. the old
+            // release dropping a finished draft during a rollback) are deleted in
+            // the target too, unless the target changed them: then a conflict.
+            for (const spec of [...CHILDREN].reverse()) {
+              const counter = counters.get(spec.table);
+              if (!counter) continue;
+              const present = new Set(
+                converted
+                  .filter((item) => item.spec === spec)
+                  .map((item) => item.key),
+              );
+              for (const target of await tx.query<Row>(
+                `SELECT ${spec.columns.join(",")} FROM ${spec.table} WHERE ${spec.conversation}=$1`,
+                [id],
+              )) {
+                const key = keyOf(spec, target);
+                if (present.has(key)) continue;
+                const ledger = await tx.one<{ row_hash: string }>(
+                  "SELECT row_hash FROM agent_import_ledger WHERE source=$1 AND table_name=$2 AND row_key=$3",
+                  [label, spec.table, key],
+                );
+                if (!ledger) continue;
+                if (ledger.row_hash !== rowHash(target, spec.columns)) {
+                  counter.conflicts++;
+                  throw Object.assign(
+                    new ConflictError("deleted in source, changed in target"),
+                    { table: spec.table, key },
+                  );
+                }
+                await merging(spec, counter, () =>
+                  removeImported(tx, label, spec, key, target),
+                );
+                counter.deleted++;
+                changed = true;
               }
             }
           });
@@ -1241,8 +1327,20 @@ export async function importSqlite(
               !(await tx.one("SELECT 1 FROM agent_conversations WHERE id=$1", [
                 row.source_conversation_id,
               ]))
-            )
+            ) {
+              // Its conversation was imported and deleted in the target since
+              // (its memories went with it): kept as the target has it.
+              if (
+                await tx.one(
+                  "SELECT 1 FROM agent_import_ledger WHERE table_name=$1 AND row_key=$2",
+                  [CONVERSATION.table, row.source_conversation_id],
+                )
+              ) {
+                counter.keptTarget++;
+                return;
+              }
               throw new Orphan();
+            }
             await merging(spec, counter, () =>
               mergeRow(tx, label, spec, key, row, counter),
             );
@@ -1379,6 +1477,27 @@ export async function importSqlite(
             });
         }
     }
+    // Source blob references point at objects that must exist already.
+    for (const [owner, hashes] of images.required)
+      for (const hash of hashes) {
+        if (
+          images.written.get(owner)?.has(hash) ||
+          images.checked.get(owner)?.has(hash)
+        )
+          continue;
+        const bytes = await store.get(blobKey(owner, hash));
+        if (bytes && sha256(bytes) === hash) {
+          let set = images.checked.get(owner);
+          if (!set) images.checked.set(owner, (set = new Set()));
+          set.add(hash);
+        } else
+          discrepancies.push({
+            source: "",
+            kind: "verification",
+            key: hash,
+            detail: "source blob reference without its object",
+          });
+      }
     // Objects of unchanged conversations were read back before skipping them.
     for (const [owner, hashes] of images.checked)
       for (const hash of hashes)

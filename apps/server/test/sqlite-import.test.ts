@@ -386,3 +386,54 @@ test("values PostgreSQL refuses are conflicts of their rows, and log batches sti
   // Every other conversation and row is imported.
   assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_conversations"))!.n, 2);
 });
+
+test("re-cutover keeps conversations deleted or cleared in the target, carries source deletions and checks source blob references", async (t) => {
+  const f = await fixture(t);
+  assert.equal((await f.run()).ok, true);
+  // An operator removes the image conversation in the target (its memories go with it)...
+  for (const [table, column] of [["agent_memory_sources", "conversation_id"], ["agent_memories", "source_conversation_id"], ["agent_question_drafts", "conversation_id"], ["agent_question_jobs", "conversation_id"], ["agent_question_assets", "conversation_id"], ["agent_durable_commits", "conversation_id"], ["agent_executions", "conversation_id"], ["agent_messages", "conversation_id"], ["agent_conversations", "id"]])
+    await f.db.run(`DELETE FROM ${table} WHERE ${column}=$1`, [ID.image]);
+  // ...and a student clears the text conversation in the new service.
+  await f.db.run("UPDATE agent_conversations SET deleted_at=9000 WHERE id=$1", [ID.text]);
+  // Meanwhile the old release added turns to both (one with an undecodable image).
+  f.old.prepare("INSERT INTO agent_messages VALUES(?,4,'user','后来','data:image/png;base64,@@@',NULL)").run(ID.image);
+  f.old.prepare("UPDATE agent_conversations SET revision=3,updated_at=9500 WHERE id=?").run(ID.image);
+  f.current.prepare("INSERT INTO agent_messages VALUES(?,2,'user','后来',NULL)").run(ID.text);
+  f.current.prepare("UPDATE agent_conversations SET revision=2,updated_at=9500 WHERE id=?").run(ID.text);
+  const report = await f.run();
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  assert.equal(await f.db.one("SELECT 1 FROM agent_conversations WHERE id=$1", [ID.image]), undefined);
+  assert.equal(await f.db.one("SELECT 1 FROM agent_memories WHERE id='m1'"), undefined);
+  assert.deepEqual(await f.db.one("SELECT deleted_at,revision FROM agent_conversations WHERE id=$1", [ID.text]), { deleted_at: 9000, revision: 1 });
+});
+
+test("rows the source deleted after their import are deleted in the target unless the target changed them", async (t) => {
+  const f = await fixture(t);
+  // A fresh conversation in the learning source with a draft that the old release finishes.
+  const id = "00000000-0000-4000-8000-000000000021";
+  conversation(f.old, id, [["user", "草稿", null]]);
+  f.old.prepare("INSERT INTO agent_question_drafts VALUES(?,?,?,?)").run("e-draft", OWNER, id, JSON.stringify({ meta: {}, assets: [] }));
+  f.old.prepare("INSERT INTO agent_question_drafts VALUES(?,?,?,?)").run("e-draft2", OWNER, id, JSON.stringify({ meta: {}, assets: [] }));
+  assert.equal((await f.run()).ok, true);
+  f.old.prepare("DELETE FROM agent_question_drafts WHERE conversation_id=?").run(id);
+  // The target changed one of them since: that one is a conflict, nothing is deleted.
+  await f.db.run("UPDATE agent_question_drafts SET state='{\"meta\":{},\"assets\":[],\"x\":1}' WHERE execution_id='e-draft2'");
+  const conflicted = await f.run();
+  assert.deepEqual(conflicted.discrepancies.map((d) => [d.kind, d.detail]), [["conflict", "deleted in source, changed in target"]]);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_question_drafts WHERE conversation_id=$1", [id]))!.n, 2);
+  // Restored to the imported state: both are deleted, and a re-run is clean.
+  await f.db.run("UPDATE agent_question_drafts SET state=$1 WHERE execution_id='e-draft2'", [JSON.stringify({ meta: {}, assets: [] })]);
+  const report = await f.run();
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  const drafts = report.sources.find((s) => s.label === "learning")!.tables.find((table) => table.table === "agent_question_drafts")!;
+  assert.equal(drafts.deleted, 2);
+  assert.equal((await f.db.one<{ n: number }>("SELECT count(*)::int AS n FROM agent_question_drafts WHERE conversation_id=$1", [id]))!.n, 0);
+  assert.equal((await f.run()).ok, true);
+});
+
+test("a blob reference in a source must point at an existing object", async (t) => {
+  const f = await fixture(t);
+  conversation(f.old, "00000000-0000-4000-8000-000000000031", [["user", "引用", `blob:image/png:${"0".repeat(64)}`]]);
+  const report = await f.run();
+  assert.deepEqual(report.discrepancies.map((d) => [d.kind, d.detail]), [["verification", "source blob reference without its object"]]);
+});
