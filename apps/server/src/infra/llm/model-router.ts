@@ -31,7 +31,7 @@ function canFallback(error: unknown, signal: AbortSignal | undefined) {
   return !(error instanceof AppError);
 }
 
-// 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不占用额度
+// 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不调用任何模型
 function plan(params: CallOptions, settings: ModelSettingsStore): string[] {
   const requested = params.providerOptions?.aiTutor?.model;
   const enabled = settings.candidates();
