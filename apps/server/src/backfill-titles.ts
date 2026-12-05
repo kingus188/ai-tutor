@@ -1,7 +1,7 @@
 // AI titles for conversations imported from SQLite (docs/migration.md). Run after the
 // import with the service's .env; re-run until the report is complete.
 // Usage: node server/backfill-titles.js [--max-calls 200] [--report titles.json]
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, openSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig, loadEnvFile } from "./config";
 import { openDatabase } from "./infra/db/database";
@@ -24,6 +24,17 @@ if (!Number.isInteger(maxCalls) || maxCalls < 1) {
   process.exit(1);
 }
 const config = loadConfig();
+// Fail before spending model calls, not after, if the report cannot be written.
+if (values.report) {
+  try {
+    // Appending nothing: an earlier report stays until this run's replaces it.
+    closeSync(openSync(values.report, "a", 0o600));
+    chmodSync(values.report, 0o600);
+  } catch (error) {
+    console.error(`无法写入报告 ${values.report}：${(error as Error).message}`);
+    process.exit(1);
+  }
+}
 const db = await openDatabase(config.DATABASE_URL);
 try {
   const store = s3ObjectStore({
@@ -68,11 +79,19 @@ try {
     await log.flush();
   }
   const text = JSON.stringify(report, null, 2);
-  if (values.report) {
-    writeFileSync(values.report, text + "\n", { mode: 0o600 });
-    // Also when the file already existed with wider permissions.
-    chmodSync(values.report, 0o600);
-  } else console.log(text);
+  let written = false;
+  if (values.report)
+    try {
+      writeFileSync(values.report, text + "\n", { mode: 0o600 });
+      // Also when the file already existed with wider permissions.
+      chmodSync(values.report, 0o600);
+      written = true;
+    } catch (error) {
+      console.error(
+        `报告写入失败（${(error as Error).message}），改为输出到标准输出：`,
+      );
+    }
+  if (!written) console.log(text);
   const { generated, fallback, failed, pending } = report.counts;
   console.log(
     `生成 ${generated}，证据不足保留原标题 ${fallback}，失败待重试 ${failed}，未处理 ${pending}${report.complete ? "：全部完成" : "：请稍后重跑"}`,

@@ -182,9 +182,23 @@ export async function backfillTitles(
   const holder = randomUUID();
   if (!(await lease(options.db, holder)))
     throw new BackfillRunning("another title backfill is running");
+  // Renewed while a slow conversation is in progress, and checked before each
+  // write: a run that lost its lease writes nothing more.
+  let held = true;
+  const timer = setInterval(() => {
+    lease(options.db, holder).then(
+      (ok) => (held &&= ok),
+      () => {},
+    );
+  }, LEASE_MS / 5);
+  timer.unref();
   try {
-    return await backfill(options, () => lease(options.db, holder));
+    return await backfill(options, async () => {
+      held &&= await lease(options.db, holder);
+      return held;
+    });
   } finally {
+    clearInterval(timer);
     await options.db.run(
       "UPDATE agent_title_backfill_lease SET expires_at=0 WHERE holder=$1",
       [holder],
@@ -271,8 +285,12 @@ async function backfill(
       ON CONFLICT(conversation_id) DO NOTHING`,
       [id, TITLE_RULE_VERSION, Date.now()],
     );
-    const conversation = await db.one<{ owner_id: string; title: string }>(
-      "SELECT c.owner_id,b.base_title AS title FROM agent_conversations c JOIN agent_title_backfill b ON b.conversation_id=c.id WHERE c.id=$1",
+    const conversation = await db.one<{
+      owner_id: string;
+      title: string;
+      current: string;
+    }>(
+      "SELECT c.owner_id,b.base_title AS title,c.title AS current FROM agent_conversations c JOIN agent_title_backfill b ON b.conversation_id=c.id WHERE c.id=$1",
       [id],
     );
     if (!conversation) {
@@ -327,21 +345,23 @@ async function backfill(
     attempted++;
     // The first turn was finished after the import: the service titled it then,
     // whether before or after this backfill first ran, and that title stays.
-    const liveFirstTurn =
-      end !== -1 &&
-      !(await db.one(
-        "SELECT 1 FROM agent_import_ledger WHERE table_name='agent_messages' AND row_key=$1",
-        [`${id}/${messages[end].position}`],
-      ));
+    // Retitled by something else since the baseline: that title stays too.
+    const titleKept =
+      conversation.current !== conversation.title ||
+      (end !== -1 &&
+        !(await db.one(
+          "SELECT 1 FROM agent_import_ledger WHERE table_name='agent_messages' AND row_key=$1",
+          [`${id}/${messages[end].position}`],
+        )));
     try {
-      const parts = liveFirstTurn
+      const parts = titleKept
         ? []
         : await photos(
             store,
             conversation.owner_id,
             first.flatMap((message) => (message.image ? [message.image] : [])),
           );
-      if (liveFirstTurn) {
+      if (titleKept) {
         status = "fallback";
         errorCode = "TITLE_CHANGED";
       }
@@ -351,9 +371,11 @@ async function backfill(
         question.reply === undefined &&
         !statements.length &&
         !parts.length
-      )
+      ) {
+        // Not an answer from the model: kept apart from its null titles.
         status = "fallback";
-      else {
+        errorCode = "NO_EVIDENCE";
+      } else {
         modelCalls++;
         // As in a live turn: the question with its recognized statements and the
         // photos the model actually receives, then the tutor's first reply.
@@ -400,6 +422,8 @@ async function backfill(
         if (invalidOutputs >= 3) status = "fallback";
       } else consecutiveOutages++;
     }
+    if (!(await renew()))
+      throw new BackfillRunning("title backfill lease lost");
     await db.transaction(async (tx) => {
       // Only over the baseline title: a live first-turn title written since (an
       // imported unfinished turn the student completed) is kept.

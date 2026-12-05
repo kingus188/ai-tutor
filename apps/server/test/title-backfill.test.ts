@@ -273,3 +273,22 @@ test("recognized statements alone are enough to ask the model", async (t) => {
   await f.run();
   assert.ok(f.model.doGenerateCalls.slice(calls).some((call) => JSON.stringify(call.prompt).includes("求二次函数顶点坐标")));
 });
+
+test("a turn with nothing to name is no proof the model works, and a title changed since the baseline costs no call", async (t) => {
+  const f = await fixture(t);
+  // Conversation 3 has nothing to name once its caption and reply are gone.
+  await f.db.run("UPDATE agent_messages SET content='',role='user' WHERE conversation_id=$1", [id(3)]);
+  const { APICallError } = await import("ai");
+  (f.model as { doGenerate: unknown }).doGenerate = async () => {
+    throw new APICallError({ message: "bad parameter", url: "http://x", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+  };
+  for (let run = 0; run < 4; run++) await f.run();
+  // The model never answered: no conversation gave up on a refusal.
+  assert.deepEqual((await f.db.query<{ status: string; error_code: string; invalid_outputs: number }>("SELECT status,error_code,invalid_outputs FROM agent_title_backfill ORDER BY conversation_id")).map((r) => `${r.status}/${r.error_code}/${r.invalid_outputs}`), ["failed/MODEL_REJECTED/0", "failed/MODEL_REJECTED/0", "fallback/NO_EVIDENCE/0", "failed/MODEL_REJECTED/0"]);
+  // Retitled by something else since the baseline: settled without a model call.
+  await f.db.run("UPDATE agent_conversations SET title='管理员改的' WHERE id=$1", [id(1)]);
+  const calls = f.model.doGenerateCalls.length;
+  await f.run(1);
+  assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(1)]), { status: "fallback", error_code: "TITLE_CHANGED" });
+  assert.equal(f.model.doGenerateCalls.length - calls, 0);
+});
