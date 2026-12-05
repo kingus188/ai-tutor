@@ -366,6 +366,39 @@ test("a row the target refuses is a conflict, a read-only WAL backup is readable
   assert.ok(await f.db.one("SELECT 1 FROM agent_question_jobs WHERE id='j-live'"));
 });
 
+test("a read-only backup that an earlier reader left a -shm beside is copied, not retried forever", async (t) => {
+  const f = await fixture(t);
+  const { chmodSync, copyFileSync, existsSync, mkdirSync } = await import("node:fs");
+  const ro = join(f.directory, "ro");
+  mkdirSync(ro);
+  // A backup of many pages, its WAL already folded into the file: a small one is copied
+  // in a single step, and a WAL with content is read from the WAL.
+  const insert = f.current.prepare("INSERT INTO llm_calls(at,operation,model_id,model,mode,status,error,attempt,duration_ms) VALUES(?,'chat','m','m','stream','error',?,1,10)");
+  for (let i = 0; i < 2000; i++) insert.run(10 + i, "x".repeat(1000));
+  for (const db of [f.current, f.old]) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  const names = ["agent.sqlite", "learning.sqlite"];
+  for (const name of names) {
+    copyFileSync(join(f.directory, name), join(ro, name));
+    if (existsSync(join(f.directory, `${name}-wal`))) copyFileSync(join(f.directory, `${name}-wal`), join(ro, `${name}-wal`));
+    // An integrity check of the backup opened it read-only and left its -shm behind.
+    const reader = new DatabaseSync(join(ro, name), { readOnly: true });
+    assert.equal((reader.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check, "ok");
+    reader.close();
+    assert.ok(existsSync(join(ro, `${name}-shm`)));
+  }
+  // Mounted read-only: the files cannot be written either, the -shm included.
+  const { readdirSync } = await import("node:fs");
+  for (const file of readdirSync(ro)) chmodSync(join(ro, file), 0o444);
+  chmodSync(ro, 0o555);
+  const report = await importSqlite({ db: f.db, store: f.store, sources: names.map((name) => ({ label: name.split(".")[0], path: join(ro, name) })) }).finally(() => chmodSync(ro, 0o755));
+  assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
+  assert.deepEqual(report.reconciliation, { missingConversations: 0, mismatchedConversations: 0 });
+  // The copies saw what the WAL held: the same sources read in place change nothing.
+  const again = await f.run();
+  assert.equal(again.ok, true, JSON.stringify(again.discrepancies));
+  for (const source of again.sources) for (const table of source.tables) assert.equal(table.inserted ?? 0, 0, `${source.label} ${table.table}`);
+});
+
 test("values PostgreSQL refuses are conflicts of their rows, and log batches still report each orphan", async (t) => {
   const f = await fixture(t);
   // SQLite kept text in an integer column, and an integer beyond int4.
