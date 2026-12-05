@@ -183,6 +183,32 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
       "CREATE INDEX agent_import_ledger_row ON agent_import_ledger(table_name, row_key)",
     ],
   },
+  {
+    // Written only by the title backfill: one result per migrated conversation.
+    version: 3,
+    statements: [
+      `CREATE TABLE agent_title_backfill (
+        conversation_id text PRIMARY KEY REFERENCES agent_conversations(id) ON DELETE CASCADE,
+        status text NOT NULL CHECK (status IN ('pending', 'generated', 'fallback', 'failed')),
+        -- The title when the backfill first saw it; only that title is replaced.
+        base_title text NOT NULL,
+        rule_version text NOT NULL,
+        attempts int4 NOT NULL,
+        -- Unusable model answers in a row under this rule version.
+        invalid_outputs int4 NOT NULL DEFAULT 0,
+        -- Whether the model answered the latest attempt (titled or not).
+        answered boolean NOT NULL DEFAULT false,
+        error_code text,
+        updated_at int8 NOT NULL
+      )`,
+      // One backfill run at a time: a lease renewed while the run works.
+      `CREATE TABLE agent_title_backfill_lease (
+        id int4 PRIMARY KEY CHECK (id = 1),
+        holder text NOT NULL,
+        expires_at int8 NOT NULL
+      )`,
+    ],
+  },
 ];
 
 /** Apply pending migrations once, holding an advisory lock against concurrent starts. */

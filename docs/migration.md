@@ -77,3 +77,54 @@ PostgreSQL 中的 `agent_import_ledger` 记录每一行导入时的内容哈希�
 - 只在上线后约 1–2 天内允许回退：停止新版本，用旧版本和**原 SQLite 文件**启动。
 - 回退期间，切换后产生的会话、执行和图片完整保留在 PostgreSQL/对象存储中，不删除、不覆盖；学生在旧版上暂时看不到这些内容。不提供从 PostgreSQL/对象存储导回 SQLite 的工具。
 - 问题修复后再次切换：按“正式切换”重做，第 4 步对**同一个已有数据的** PostgreSQL 和桶运行，`--source` 名称与第一次相同。回退期间 SQLite 中新增的数据会合并进来；切换后两边都有新回合的会话会作为冲突列出，需要人工决定保留哪一边。
+
+## AI 标题回填
+
+导入后，迁入的会话仍是旧版本的临时标题（首轮配文或“图片提问”）。`server/backfill-titles.js` 为**导入清单中的每个会话**（`agent_import_ledger` 记录的全部会话，包括已清空、未完成、纯图片和已有具体标题的会话）用 AI 重新生成标题：
+
+**回滚窗口结束后再运行。** 回填会改动会话标题，改动后的会话在重新切换时会被视为目标端已修改；如果回滚期间学生在 SQLite 中又续写了这些会话，重新切换会把它们报告为冲突。
+
+```sh
+node server/backfill-titles.js --max-calls 200 --report /secure/titles-report.json
+```
+
+- 读取与服务相同的 `.env`（模型、`DATABASE_URL`、`S3_*`），只使用当前优先级最高的已启用模型（不切换备用模型），调用记录和每日额度与服务共用。`--max-calls` 限制本次实际调用模型的次数（默认 200，没有可命名内容的会话不调用模型），应明显低于 `LLM_DAILY_CALL_LIMIT`，在低峰时段分批运行，避免占用学生当天的额度。
+- 每个会话读取首轮全部文字、已识别题干、老师的首个回答，以及对象存储中的首轮图片（Ruoyu 持有的共享原图离线无法读取，按无图处理），按 #52 的标题规则生成。结果逐会话写入 `agent_title_backfill`，同时记录规则版本（`rule_version`）：
+  - `generated`：已写入新标题；
+  - `fallback`：证据不足，保留原标题；模型判断无法命名时 `error_code` 为空，首轮没有任何可用内容（没有配文、回答、识别题干和可读图片，不调用模型）时为 `NO_EVIDENCE`；
+  - `failed`：对象存储、模型或本机图片处理暂时不可用（`IMAGE_STORE_UNAVAILABLE`、`MODEL_UNAVAILABLE`、`IMAGE_PROCESSING_UNAVAILABLE`）、输出无效，保留原标题，`error_code` 记录原因，下次运行重试。模型服务商明确拒绝某个会话的请求内容（HTTP 400/413/415/422，如不支持其中的图片，`error_code` 为 `MODEL_REJECTED`）不算服务不可用；密钥错误、无权限、模型不存在等配置问题（401/403/404 等）按不可用处理，会让运行提前结束。带图片的请求被拒绝时，如果首轮有文字（配文、回答或识别题干），同一次处理中再只用文字请求一次（计入调用次数）。在当前规则版本下模型还没有正常回答过任何会话时，拒绝和无效输出都按不可用处理（例如模型总是用代码块包裹 JSON），避免配置问题让所有会话放弃。同一会话在当前规则版本下累计 3 次输出无效或被拒绝（中间的不可用不计入，成功即清零）时改记为 `fallback`（`error_code` 保留为 `INVALID_OUTPUT` 或 `MODEL_REJECTED`），保留原标题。
+  - 导入时首轮尚未完成、之后由学生在新服务上完成的会话（首轮回答不在导入台账中），服务已写入现场生成的标题，以现场标题为准，不调用模型，记为 `fallback`，`error_code` 为 `TITLE_CHANGED`。如果现场命名失败，标题仍是临时标题（首轮配文、“图片提问”或“新对话”），照常生成。
+  - 首次运行时记录每个会话当时的标题作为基准，之后只替换这个基准标题（回填自己写入的标题会成为新的基准），基准之后被其他途径改写的标题同样保留，记为 `TITLE_CHANGED`，以后的运行（包括新规则版本）不再为它调用模型。
+- 首轮中无法解码、超出尺寸上限、对象存储中缺失或内容与引用不符的图片不发给模型（规则不根据看不清的图片猜测），按其余文字和图片命名；首轮的题目识别元数据无法解析时视为没有识别题干。
+- 规则版本变化后重跑，旧版本的结果视为未处理，会重新生成。
+- 只修改 `title`，不改变创建/更新时间、修订号、排序、删除状态或归属。已清空的会话照常写入新标题，学生侧仍不可见。
+- 同一时间只允许一个回填运行（数据库中的租约），重复启动会直接报错退出。
+- 中断后直接重跑：先处理从未处理过的会话，再重试失败的会话。连续 3 次模型或存储不可用时本次运行提前结束，稍后再跑。导入后在目标中被删除的会话列在报告的 `missing` 中，不需要标题。退出码 `0` 表示清单内仍存在的会话都有最终结果，`2` 表示还有失败或未处理的会话（报告的 `retry` 列出其 ID 和原因）。
+
+### 运维核对（只输出聚合结果和会话 ID）
+
+```sql
+-- 清单中仍存在的每个会话都有当前规则版本（title-52+photos-1）的结果，且只有 generated/fallback
+SELECT b.rule_version, b.status, count(*) FROM (
+    SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations'
+  ) l
+  JOIN agent_conversations c ON c.id = l.row_key
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
+  GROUP BY b.rule_version, b.status;
+-- 仍需重试或尚未处理的会话 ID 与原因
+SELECT l.row_key AS conversation_id, b.rule_version, b.status, b.error_code, b.attempts
+  FROM (SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations') l
+  JOIN agent_conversations c ON c.id = l.row_key
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
+  WHERE b.conversation_id IS NULL OR b.rule_version <> 'title-52+photos-1'
+    OR b.status IN ('failed', 'pending');
+-- 已清空会话：仍存在、仍为已清空，并已有回填结果
+SELECT count(*) AS cleared, count(b.conversation_id) AS with_result
+  FROM (SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations') l
+  JOIN agent_conversations c ON c.id = l.row_key
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = c.id
+    AND b.rule_version = 'title-52+photos-1' AND b.status IN ('generated', 'fallback')
+  WHERE c.deleted_at IS NOT NULL;
+```
+
+排序和删除状态未变，可在回填前后各导出一次 `SELECT id, created_at, updated_at, revision, deleted_at FROM agent_conversations ORDER BY id` 的哈希进行比较（如 `psql -Atc '...' | sha256sum`）。
