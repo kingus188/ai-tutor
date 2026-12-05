@@ -112,8 +112,12 @@ SELECT b.rule_version, b.status, count(*) FROM (
   LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
   GROUP BY b.rule_version, b.status;
 -- 仍需重试或尚未处理的会话 ID 与原因
-SELECT conversation_id, error_code, attempts FROM agent_title_backfill
-  WHERE rule_version = 'title-52+photos-1' AND status IN ('failed', 'pending');
+SELECT l.row_key AS conversation_id, b.rule_version, b.status, b.error_code, b.attempts
+  FROM (SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations') l
+  JOIN agent_conversations c ON c.id = l.row_key
+  LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
+  WHERE b.conversation_id IS NULL OR b.rule_version <> 'title-52+photos-1'
+    OR b.status IN ('failed', 'pending');
 -- 已清空会话：仍存在、仍为已清空，并已有回填结果
 SELECT count(*) AS cleared, count(b.conversation_id) AS with_result
   FROM (SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations') l

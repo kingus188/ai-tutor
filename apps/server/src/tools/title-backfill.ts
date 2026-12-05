@@ -120,8 +120,7 @@ async function photos(
     readable.push({ data, mime });
   }
   // A title needs the gist, not full detail: the readable photos share one
-  // photo's pixel and byte budget, keeping each request small.
-  // The readable photos share one photo's budget. A photo that cannot be read
+  // photo's pixel and byte budget, keeping each request small. A photo that cannot be read
   // or fit its share is dropped (retrying will not help, and the rule never
   // guesses from unreadable photos), and the rest share again without it.
   let usable = readable;
@@ -389,7 +388,7 @@ async function backfill(
       // Nothing to name: no caption, no reply and no readable photo.
       else if (
         !question.captions.length &&
-        question.reply === undefined &&
+        !question.reply?.trim() &&
         !statements.length &&
         !parts.length
       ) {
@@ -408,6 +407,8 @@ async function backfill(
             statements,
             options.modelId,
             photos,
+            // Offline: a slower model is no outage.
+            60_000,
           );
         };
         try {
@@ -420,7 +421,7 @@ async function backfill(
             !refused(error) ||
             !(
               question.captions.length ||
-              question.reply !== undefined ||
+              !!question.reply?.trim() ||
               statements.length
             )
           )

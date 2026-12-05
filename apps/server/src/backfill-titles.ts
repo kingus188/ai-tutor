@@ -39,8 +39,8 @@ if (values.report) {
     // earlier report stays until this run's replaces it.
     if (existsSync(values.report)) {
       if (!statSync(values.report).isFile()) throw new Error("不是普通文件");
+      // Narrowed to 0600 when written; an aborted run leaves it as it was.
       accessSync(values.report, constants.W_OK);
-      chmodSync(values.report, 0o600);
     } else accessSync(dirname(resolve(values.report)), constants.W_OK);
   } catch (error) {
     console.error(`无法写入报告 ${values.report}：${(error as Error).message}`);
