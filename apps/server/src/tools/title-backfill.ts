@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "@ai-tutor/shared";
-import type { FilePart, LanguageModel } from "ai";
+import { APICallError, type FilePart, type LanguageModel } from "ai";
 import type { Database } from "../infra/db/database";
 import { chatPhotoBytes, chatPhotoPixels } from "../infra/llm/chat-images";
 import { modelImage } from "../infra/llm/model-image";
@@ -75,11 +75,7 @@ async function photos(
   owner: string,
   images: string[],
 ): Promise<FilePart[]> {
-  const parts: FilePart[] = [];
-  // A title needs the gist, not full detail: the whole turn shares one photo's
-  // pixel and byte budget, keeping each request small.
-  const limit = Math.floor(chatPhotoPixels / Math.max(1, images.length));
-  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, images.length));
+  const readable: { data: Buffer; mime: string }[] = [];
   for (const image of images) {
     let data: Buffer;
     let mime: string;
@@ -119,6 +115,14 @@ async function photos(
       mime = match[1].toLowerCase();
       data = Buffer.from(match[2], "base64");
     }
+    readable.push({ data, mime });
+  }
+  // A title needs the gist, not full detail: the readable photos share one
+  // photo's pixel and byte budget, keeping each request small.
+  const parts: FilePart[] = [];
+  const limit = Math.floor(chatPhotoPixels / Math.max(1, readable.length));
+  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, readable.length));
+  for (const { data, mime } of readable) {
     let prepared;
     try {
       prepared = await modelImage(data, mime, limit, undefined, bytesLimit);
@@ -182,10 +186,19 @@ async function backfill(
       "SELECT DISTINCT row_key AS id FROM agent_import_ledger WHERE table_name='agent_conversations' ORDER BY row_key",
     )
   ).map((row) => row.id);
+  // The first run records every conversation's current title as its baseline:
+  // a title the service writes later (a live first turn) is never replaced.
+  await db.run(
+    `INSERT INTO agent_title_backfill(conversation_id,status,rule_version,attempts,base_title,updated_at)
+    SELECT c.id,'pending',$1,0,c.title,$2 FROM agent_conversations c
+    WHERE c.id IN (SELECT row_key FROM agent_import_ledger WHERE table_name='agent_conversations')
+    ON CONFLICT(conversation_id) DO NOTHING`,
+    [TITLE_RULE_VERSION, Date.now()],
+  );
   const done = new Map(
     (
       await db.query<{ conversation_id: string }>(
-        "SELECT conversation_id FROM agent_title_backfill WHERE status<>'failed' AND rule_version=$1",
+        "SELECT conversation_id FROM agent_title_backfill WHERE status IN ('generated','fallback') AND rule_version=$1",
         [TITLE_RULE_VERSION],
       )
     ).map((row) => [row.conversation_id, true]),
@@ -227,7 +240,7 @@ async function backfill(
     // Three outages in a row mean the model or store is down: stop, retry later.
     if (consecutiveOutages >= 3) break;
     const conversation = await db.one<{ owner_id: string; title: string }>(
-      "SELECT owner_id,title FROM agent_conversations WHERE id=$1",
+      "SELECT c.owner_id,b.base_title AS title FROM agent_conversations c JOIN agent_title_backfill b ON b.conversation_id=c.id WHERE c.id=$1",
       [id],
     );
     if (!conversation) {
@@ -276,7 +289,7 @@ async function backfill(
     });
     let status: "generated" | "fallback" | "failed";
     let errorCode: string | null = null;
-    let invalidOutputs = 0;
+    let invalidOutputs = failedBefore.get(id) ?? 0;
     let title: string | null = null;
     attempted++;
     try {
@@ -289,6 +302,7 @@ async function backfill(
       if (
         !question.captions.length &&
         question.reply === undefined &&
+        !statements.length &&
         !parts.length
       )
         status = "fallback";
@@ -306,6 +320,7 @@ async function backfill(
         );
         status = title === null ? "fallback" : "generated";
       }
+      invalidOutputs = 0;
       consecutiveOutages = 0;
     } catch (error) {
       status = "failed";
@@ -316,18 +331,22 @@ async function backfill(
               error instanceof SyntaxError ||
               (error as Error)?.name === "ZodError"
             ? "INVALID_OUTPUT"
-            : "MODEL_UNAVAILABLE";
-      if (errorCode === "INVALID_OUTPUT") {
+            : // The provider refused this request for good (e.g. a photo it
+              // cannot take): a fault of this turn, not an outage.
+              APICallError.isInstance(error) && !error.isRetryable
+              ? "MODEL_REJECTED"
+              : "MODEL_UNAVAILABLE";
+      if (errorCode === "INVALID_OUTPUT" || errorCode === "MODEL_REJECTED") {
         consecutiveOutages = 0;
-        // A model that answers unusably three times in a row for this turn has no
-        // title to give: the title stays, as for missing evidence.
-        invalidOutputs = (failedBefore.get(id) ?? 0) + 1;
+        // Three unusable answers or refusals for this turn (outages between them
+        // not counted): there is no title to give, and the title stays.
+        invalidOutputs++;
         if (invalidOutputs >= 3) status = "fallback";
       } else consecutiveOutages++;
     }
     await db.transaction(async (tx) => {
-      // Only over the title that was read: a live first-turn title written
-      // meanwhile (an imported unfinished turn the student completed) is kept.
+      // Only over the baseline title: a live first-turn title written since (an
+      // imported unfinished turn the student completed) is kept.
       if (
         title !== null &&
         !(await tx.one(
@@ -339,11 +358,19 @@ async function backfill(
         errorCode = "TITLE_CHANGED";
       }
       await tx.run(
-        `INSERT INTO agent_title_backfill(conversation_id,status,rule_version,attempts,invalid_outputs,error_code,updated_at)
-        VALUES($1,$2,$3,1,$4,$5,$6) ON CONFLICT(conversation_id) DO UPDATE SET status=excluded.status,
-        rule_version=excluded.rule_version,attempts=agent_title_backfill.attempts+1,
-        invalid_outputs=excluded.invalid_outputs,error_code=excluded.error_code,updated_at=excluded.updated_at`,
-        [id, status, TITLE_RULE_VERSION, invalidOutputs, errorCode, Date.now()],
+        // A title this backfill wrote becomes the baseline a later rule replaces.
+        `UPDATE agent_title_backfill SET status=$2,rule_version=$3,attempts=attempts+1,
+        invalid_outputs=$4,error_code=$5,updated_at=$6,base_title=COALESCE($7,base_title)
+        WHERE conversation_id=$1`,
+        [
+          id,
+          status,
+          TITLE_RULE_VERSION,
+          invalidOutputs,
+          errorCode,
+          Date.now(),
+          status === "generated" ? title : null,
+        ],
       );
     });
     log(`${id} ${status}${errorCode ? ` ${errorCode}` : ""}`);
@@ -365,7 +392,11 @@ async function backfill(
   for (const id of manifest) {
     if (gone.has(id)) continue;
     const result = results.get(id);
-    if (!result || result.rule_version !== TITLE_RULE_VERSION) {
+    if (
+      !result ||
+      result.status === "pending" ||
+      result.rule_version !== TITLE_RULE_VERSION
+    ) {
       counts.pending++;
       retry.push({ conversationId: id, status: "pending" });
     } else if (result.status === "failed") {

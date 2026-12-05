@@ -189,7 +189,9 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
     statements: [
       `CREATE TABLE agent_title_backfill (
         conversation_id text PRIMARY KEY REFERENCES agent_conversations(id) ON DELETE CASCADE,
-        status text NOT NULL CHECK (status IN ('generated', 'fallback', 'failed')),
+        status text NOT NULL CHECK (status IN ('pending', 'generated', 'fallback', 'failed')),
+        -- The title when the backfill first saw it; only that title is replaced.
+        base_title text NOT NULL,
         rule_version text NOT NULL,
         attempts int4 NOT NULL,
         -- Unusable model answers in a row under this rule version.

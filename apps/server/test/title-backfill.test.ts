@@ -205,3 +205,38 @@ test("the model gets a live turn's evidence, outages do not count as unusable an
   await f.db.run("INSERT INTO agent_title_backfill_lease(id,holder,expires_at) VALUES(1,'other',$1) ON CONFLICT(id) DO UPDATE SET holder='other',expires_at=$1", [Date.now() + 60_000]);
   await assert.rejects(f.run(), /another title backfill is running/);
 });
+
+test("a live title written between runs is kept, provider refusals settle without stopping the run, and statements alone can name a turn", async (t) => {
+  const f = await fixture(t);
+  // First run cannot reach the model: every conversation's baseline is recorded.
+  f.setModelFailing(true);
+  await f.run();
+  // Between runs the student finishes the unfinished turn and the service writes its title.
+  await f.db.run("UPDATE agent_conversations SET title='现场标题' WHERE id=$1", [id(4)]);
+  f.setModelFailing(false);
+  await f.run();
+  assert.equal((await f.db.one<{ title: string }>("SELECT title FROM agent_conversations WHERE id=$1", [id(4)]))!.title, "现场标题");
+  assert.deepEqual(await f.db.one("SELECT status,error_code FROM agent_title_backfill WHERE conversation_id=$1", [id(4)]), { status: "fallback", error_code: "TITLE_CHANGED" });
+
+  // A conversation the provider always refuses (and every other one, too).
+  await f.db.run("UPDATE agent_title_backfill SET status='failed',rule_version='old'");
+  const { APICallError } = await import("ai");
+  (f.model as { doGenerate: unknown }).doGenerate = async () => {
+    throw new APICallError({ message: "unsupported image", url: "http://x", requestBodyValues: {}, statusCode: 400, isRetryable: false });
+  };
+  const refused = await f.run();
+  // Refusals are not outages: the run goes through every conversation.
+  assert.ok(refused.retry.every((r) => r.errorCode === "MODEL_REJECTED"), JSON.stringify(refused.retry));
+  assert.ok(refused.retry.length > 3, "more than three refusals in one run");
+  await f.run();
+  assert.equal((await f.run()).complete, true);
+});
+
+test("recognized statements alone are enough to ask the model", async (t) => {
+  const f = await fixture(t);
+  // An unfinished photo turn whose photo is held by Ruoyu, but whose statement was recognized.
+  await f.db.run("UPDATE agent_messages SET image='original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33', content='', meta=$1 WHERE conversation_id=$2 AND role='user'", [JSON.stringify({ problems: [{ statement: "求二次函数顶点坐标" }] }), id(4)]);
+  const calls = f.model.doGenerateCalls.length;
+  await f.run();
+  assert.ok(f.model.doGenerateCalls.slice(calls).some((call) => JSON.stringify(call.prompt).includes("求二次函数顶点坐标")));
+});

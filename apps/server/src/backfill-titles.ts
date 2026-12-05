@@ -48,7 +48,9 @@ try {
   });
   // One model, no fallback: each attempt is exactly one provider call, so
   // --max-calls bounds what the run takes from the daily quota.
-  const modelId = models.admin.settings.candidates()[0];
+  // Enabled ones only (candidates() falls back to every model when none is).
+  const settings = models.admin.settings.get();
+  const modelId = settings.order.find((id) => !settings.disabled.includes(id));
   const model = modelId && models.admin.routed.get(modelId);
   if (!model) throw new Error("没有已启用的模型");
   let report;
