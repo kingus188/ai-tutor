@@ -11,6 +11,8 @@ export interface ConversationSummary {
   title: string;
   createdAt: string;
   updatedAt: string;
+  needsAttention: boolean;
+  revision: number;
 }
 
 export interface ConversationDetail extends ConversationSummary {

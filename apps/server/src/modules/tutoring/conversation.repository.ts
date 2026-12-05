@@ -38,6 +38,7 @@ interface ConversationRow {
   created_at: number;
   updated_at: number;
   revision: number;
+  needs_attention: boolean;
 }
 
 export interface ConversationTurn {
@@ -63,6 +64,8 @@ function summary(row: ConversationRow): ConversationSummary {
     title: row.title,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    needsAttention: row.needs_attention,
+    revision: row.revision,
   };
 }
 
@@ -111,10 +114,14 @@ export class ConversationRepository {
   async list(
     owner: string,
     includeIncomplete = false,
+    needsAttention?: boolean,
   ): Promise<ConversationSummary[]> {
     const rows = await this.db.query<ConversationRow>(
-      "SELECT * FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL AND (revision>0 OR ($2::boolean AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id))) ORDER BY updated_at DESC,id DESC",
-      [owner, includeIncomplete],
+      `SELECT * FROM agent_conversations WHERE owner_id=$1 AND deleted_at IS NULL
+       AND ($3::boolean IS NULL OR needs_attention=$3)
+       AND (revision>0 OR ($2::boolean AND EXISTS(SELECT 1 FROM agent_executions e WHERE e.conversation_id=agent_conversations.id)))
+       ORDER BY updated_at DESC,id DESC`,
+      [owner, includeIncomplete, needsAttention ?? null],
     );
     return rows.map(summary);
   }
@@ -198,29 +205,38 @@ export class ConversationRepository {
   }
 
   async detail(owner: string, id: string): Promise<ConversationDetail> {
-    const row = await this.row(owner, id);
-    const messages = (
-      await this.db.query<{
-        role: ChatMessage["role"];
+    // Read revision and messages in one snapshot, including an empty first-turn shell.
+    const rows = await this.db.query<
+      ConversationRow & {
+        role: ChatMessage["role"] | null;
         content: string;
         image: string | null;
         position: number;
         meta: string | null;
-      }>(
-        `SELECT m.role,m.content,m.image,m.position,m.meta FROM agent_messages m JOIN agent_conversations c ON c.id=m.conversation_id WHERE c.id=$1 AND c.owner_id=$2 ORDER BY m.position`,
-        [id, owner],
-      )
-    ).map((message) => ({
-      role: message.role,
-      content: message.content,
-      ...(message.image === null ? {} : { image: message.image }),
-      ...(message.meta === null
-        ? {}
-        : {
-            position: message.position,
-            meta: questionMetaSchema.parse(JSON.parse(message.meta)),
-          }),
-    }));
+      }
+    >(
+      `SELECT c.*,m.role,m.content,m.image,m.position,m.meta
+       FROM agent_conversations c LEFT JOIN agent_messages m ON m.conversation_id=c.id
+       WHERE c.id=$1 AND c.owner_id=$2 AND c.deleted_at IS NULL ORDER BY m.position`,
+      [id, owner],
+    );
+    const row = rows[0];
+    if (!row) throw new AppError(404, "CONVERSATION_NOT_FOUND", "对话不存在");
+    const messages: StoredChatMessage[] = [];
+    for (const message of rows) {
+      if (message.role === null) continue;
+      messages.push({
+        role: message.role,
+        content: message.content,
+        ...(message.image === null ? {} : { image: message.image }),
+        ...(message.meta === null
+          ? {}
+          : {
+              position: message.position,
+              meta: questionMetaSchema.parse(JSON.parse(message.meta)),
+            }),
+      });
+    }
     return { ...summary(row), messages };
   }
 

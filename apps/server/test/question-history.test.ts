@@ -28,7 +28,7 @@ test("history retains metadata and separate owned images across repository reope
     assert.deepEqual(await reopened.questions.asset("student", turn.id, asset.id), asset);
     await assert.rejects(async () => await reopened.questions.asset("other", turn.id, asset.id), /不存在/);
     const legacy = await reopened.begin("student", { messages: [{ role: "user", content: "Old-style question" }] });
-    legacy.complete("Answer"); legacy.release();
+    await legacy.complete("Answer"); legacy.release();
     assert.deepEqual((await reopened.detail("student", legacy.id)).messages, [{ role: "user", content: "Old-style question" }, { role: "assistant", content: "Answer" }]);
     assert.equal((await db.one<any>("SELECT count(*) AS n FROM agent_question_jobs"))!.n, 1);
     await reopened.clear("student");

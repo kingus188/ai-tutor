@@ -83,14 +83,23 @@ export function tutoringRoutes(
   });
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
-  router.get("/conversations", async (c) =>
-    c.json(
+  router.get("/conversations", async (c) => {
+    const scope = owner(c, true);
+    const filter = c.req.query("needsAttention");
+    if (filter !== undefined && filter !== "true" && filter !== "false")
+      throw new AppError(
+        400,
+        "INVALID_REQUEST",
+        "needsAttention 必须为 true 或 false",
+      );
+    return c.json(
       await repository().list(
-        owner(c, true),
+        scope,
         c.req.query("includeIncomplete") === "true",
+        filter === undefined ? undefined : filter === "true",
       ),
-    ),
-  );
+    );
+  });
   // Images AI Tutor stores live in the requesting owner's own object space.
   const originalsFor = (c: Context, id: string) => {
     const scope = owner(c);

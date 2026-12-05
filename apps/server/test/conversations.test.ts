@@ -184,6 +184,39 @@ async function fixture(t: TestContext, shared?: TestDatabase, answer = "答案=2
   };
 }
 
+test("attention polling picks up the first saved image and later text-only turns", async t => {
+  const f = await fixture(t);
+  const headers = { "X-Agent-Owner": "owner-a" };
+  const list = (filter: string) => f.app.request(`${PATH}/conversations?needsAttention=${filter}`, { headers });
+  const question = { role: "user", content: "继续" };
+  const first = await f.chat([question]);
+  const id = first.headers.get("X-Conversation-Id")!;
+  await first.text();
+  assert.deepEqual(await (await list("true")).json(), []);
+  const [text] = await (await list("false")).json();
+  assert.deepEqual([text.id, text.revision, text.needsAttention], [id, 1, false]);
+
+  const foreign = await f.chat([USER], undefined, "owner-b");
+  await foreign.text();
+  const photo = await f.chat([USER], id);
+  await photo.text();
+  const [item] = await (await list("true")).json();
+  assert.deepEqual([item.id, item.revision, item.needsAttention], [id, 2, true]);
+  f.mode("fail");
+  await (await f.chat([question], id)).text();
+  assert.equal((await (await f.detail(id)).json()).revision, 2);
+  f.mode("ok");
+  await (await f.chat([question], id)).text();
+  const detail = await (await f.detail(id)).json();
+  assert.deepEqual([detail.needsAttention, detail.revision, detail.messages.length], [true, 3, 6]);
+  assert.equal(detail.messages[2].image, IMAGE);
+  assert.equal(detail.messages[5].content, "答案=2");
+  assert.deepEqual((await (await list("true")).json()).map((c: { id: string; revision: number }) => [c.id, c.revision]), [[id, 3]]);
+  assert.equal((await list("typo")).status, 400);
+  await f.repository.remove("owner-a", id);
+  assert.deepEqual(await (await list("true")).json(), []);
+});
+
 test("a multi-photo title uses the whole first turn, without delaying or renaming a follow-up", { timeout: 5000 }, async t => {
   const answer = "两张图都是一元二次方程，可以用求根公式。";
   const f = await fixture(t, undefined, answer);
@@ -514,14 +547,15 @@ test("an assistant insert failure rolls back the whole turn and retries its dura
   const response = await f.chat([USER], undefined, "owner-a", true);
   const id = response.headers.get("X-Conversation-Id")!;
   assert.match(await response.text(), /CONVERSATION_SAVE_FAILED/);
-  assert.deepEqual((await (await f.detail(id)).json()).messages, []);
-  assert.equal((await f.db.one<any>("SELECT revision FROM agent_conversations WHERE id=$1", [id]))!.revision, 0);
+  const failed = await (await f.detail(id)).json();
+  assert.deepEqual([failed.needsAttention, failed.revision, failed.messages], [false, 0, []]);
   await allowAnswers();
   const calls = f.model.doStreamCalls.length;
   const retry = await f.chat([USER], id);
   assert.equal(await retry.text(), "答案=2");
   assert.equal(f.model.doStreamCalls.length, calls, "projection recovery must not invoke the model twice");
-  assert.equal((await (await f.detail(id)).json()).messages.length, 2);
+  const saved = await (await f.detail(id)).json();
+  assert.deepEqual([saved.needsAttention, saved.revision, saved.messages.length], [true, 1, 2]);
 });
 
 test("concurrent turns and stale writers cannot overwrite saved history", async (t) => {

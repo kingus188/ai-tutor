@@ -4,6 +4,8 @@ import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { MIGRATIONS, migrate } from "../src/infra/db/migrations";
+import { PGlite } from "@electric-sql/pglite";
+import { pgliteDatabase } from "../src/infra/db/database";
 import { testDatabase, TEST_DATABASE_URL, TEST_STORAGE_ENV } from "./support/database";
 import { createCallLog } from "../src/infra/llm/call-log";
 import { createModels } from "../src/infra/llm/models";
@@ -43,6 +45,32 @@ test("the schema holds only agent and model tables, no account or learning table
   assert.ok(names.includes("llm_daily_usage"));
   assert.ok(names.includes("llm_calls"));
   assert.ok(names.every((name) => /^(llm_|agent_|schema_migrations$)/.test(name)), names.join(","));
+});
+
+test("upgrading v3 marks historical user photos without changing revisions or timestamps", async t => {
+  const db = pgliteDatabase(await PGlite.create());
+  t.after(() => db.close());
+  await db.run("CREATE TABLE schema_migrations(version int4 PRIMARY KEY, applied_at int8 NOT NULL)");
+  for (const migration of MIGRATIONS.filter(m => m.version <= 3)) {
+    for (const sql of migration.statements) await db.run(sql);
+    await db.run("INSERT INTO schema_migrations VALUES($1, 1)", [migration.version]);
+  }
+  const cases = [
+    ["inline", "user", "data:image/png;base64,AA==", true],
+    ["store", "user", "blob:image/png:hash", true],
+    ["shared", "user", "original:reference", true],
+    ["text", "user", null, false],
+    ["assistant", "assistant", "data:image/png;base64,AA==", false],
+  ] as const;
+  for (const [id, role, image] of cases) {
+    await db.run("INSERT INTO agent_conversations(id,owner_id,title,created_at,updated_at,revision) VALUES($1,'owner','t',1,2,3)", [id]);
+    await db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,0,$2,'q',$3)", [id, role, image]);
+  }
+  await migrate(db);
+  assert.equal(await migrate(db), 0);
+  for (const [id, , , attention] of cases)
+    assert.deepEqual(await db.one("SELECT needs_attention,revision,updated_at FROM agent_conversations WHERE id=$1", [id]),
+      { needs_attention: attention, revision: 3, updated_at: 2 });
 });
 
 test("re-running migrations preserves data and a newer schema refuses to start", async (t) => {

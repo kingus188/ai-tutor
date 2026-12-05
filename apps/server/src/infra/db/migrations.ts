@@ -209,6 +209,29 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
       )`,
     ],
   },
+  {
+    version: 4,
+    statements: [
+      "ALTER TABLE agent_conversations ADD COLUMN needs_attention boolean NOT NULL DEFAULT false",
+      // Message writes from both the chat service and the legacy importer pass here.
+      `CREATE FUNCTION agent_mark_photo_conversation() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN
+         UPDATE agent_conversations SET needs_attention=true
+           WHERE id=NEW.conversation_id AND NOT needs_attention;
+         RETURN NULL;
+       END $$`,
+      `CREATE TRIGGER agent_mark_photo_conversation
+       AFTER INSERT OR UPDATE OF image,role,conversation_id ON agent_messages FOR EACH ROW
+       WHEN (NEW.role='user' AND octet_length(NEW.image)>0)
+       EXECUTE FUNCTION agent_mark_photo_conversation()`,
+      `UPDATE agent_conversations c SET needs_attention=true
+       WHERE EXISTS (SELECT 1 FROM agent_messages m WHERE m.conversation_id=c.id
+         AND m.role='user' AND octet_length(m.image)>0)`,
+      `CREATE INDEX agent_conversations_owner_attention
+       ON agent_conversations(owner_id, updated_at DESC, id DESC)
+       WHERE needs_attention AND deleted_at IS NULL`,
+    ],
+  },
 ];
 
 /** Apply pending migrations once, holding an advisory lock against concurrent starts. */
