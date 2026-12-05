@@ -1,4 +1,5 @@
 import type {
+  FeatureRoutes,
   LlmModelSettings,
   LlmModelSettingsAudit,
   SaveLlmModelSettings,
@@ -14,7 +15,7 @@ export const MAX_FALLBACK_AFTER_SECONDS = 90;
 export interface ModelSettingsStore {
   get(): LlmModelSettings;
   // 按优先级排列的已启用模型；第一个是默认模型，其余依次兜底
-  candidates(): string[];
+  candidates(feature?: keyof FeatureRoutes): string[];
   save(
     input: SaveLlmModelSettings,
     actor: { id: string; name: string },
@@ -22,17 +23,14 @@ export interface ModelSettingsStore {
   audit(limit?: number): Promise<LlmModelSettingsAudit[]>;
 }
 
-interface Stored {
-  order: string[];
-  disabled: string[];
-  fallbackAfterSeconds: number;
-}
+type Stored = SaveLlmModelSettings;
 
 // 路由设置存在学习库里，管理员保存后立即生效，不需要重启。
 // 模型本身（地址、模型名、Key）只来自环境变量，这里只保存 id。
 export async function createModelSettings(options: {
   db: Database;
   ids: string[];
+  worksheetModelId?: string;
   now?: () => number;
 }): Promise<ModelSettingsStore> {
   const { db, ids } = options;
@@ -54,24 +52,36 @@ export async function createModelSettings(options: {
 
   return {
     get: view,
-    candidates() {
+    candidates(feature) {
       const enabled = current.order.filter(
         (id) => !current.disabled.includes(id),
       );
       // 环境变量改动后可能所有已启用的模型都不在了，宁可全部可用也不能停服
-      return enabled.length ? enabled : current.order;
+      const available = enabled.length ? enabled : current.order;
+      if (!feature) return available;
+      const override = current.routes?.[feature];
+      if (override) return override.filter((id) => enabled.includes(id));
+      if (feature === "worksheet") {
+        const id = options.worksheetModelId;
+        return id && available.includes(id) ? [id] : [];
+      }
+      return available;
     },
     async save(input, actor) {
-      const next = validate(input, ids);
       const time = now();
-      const after = JSON.stringify(next);
-      await db.transaction(async (tx) => {
+      const next = await db.transaction(async (tx) => {
         // Read inside the (serialized) transaction: a concurrent save may have just
         // committed, and the audit entry must name what this save replaced.
         const stored = await tx.one<{ value: string }>(
           "SELECT value FROM llm_model_settings WHERE id=1",
         );
-        const before = JSON.stringify(normalize(parse(stored?.value), ids));
+        const prior = normalize(parse(stored?.value), ids);
+        const next = validate(input, ids);
+        // Older clients update only the global settings.
+        if (input.routes === undefined && prior.routes)
+          next.routes = prior.routes;
+        const before = JSON.stringify(prior);
+        const after = JSON.stringify(next);
         await tx.run(
           `INSERT INTO llm_model_settings(id,value,updated_at,updated_by) VALUES (1,$1,$2,$3)
            ON CONFLICT(id) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
@@ -81,6 +91,7 @@ export async function createModelSettings(options: {
           "INSERT INTO llm_model_settings_audit(at,actor_id,actor_name,before,after) VALUES ($1,$2,$3,$4,$5)",
           [time, actor.id, actor.name, before, after],
         );
+        return next;
       });
       current = next;
       updatedAt = new Date(time).toISOString();
@@ -126,10 +137,16 @@ function normalize(stored: Partial<Stored>, ids: string[]): Stored {
   const disabled = (
     Array.isArray(stored.disabled) ? stored.disabled : []
   ).filter((id) => ids.includes(id));
+  const routes: FeatureRoutes = {};
+  for (const feature of ["chat", "worksheet"] as const) {
+    const route = stored.routes?.[feature];
+    if (Array.isArray(route)) routes[feature] = idsInOrder(route, ids);
+  }
   const seconds = stored.fallbackAfterSeconds;
   return {
     order,
     disabled,
+    ...(Object.keys(routes).length ? { routes } : {}),
     fallbackAfterSeconds:
       Number.isInteger(seconds) &&
       seconds! >= 0 &&
@@ -139,8 +156,20 @@ function normalize(stored: Partial<Stored>, ids: string[]): Stored {
   };
 }
 
+function idsInOrder(route: string[], ids: string[]) {
+  return [...new Set(route)].filter((id) => ids.includes(id));
+}
+
 function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
   const order = input.order;
+  for (const route of Object.values(input.routes ?? {})) {
+    if (!route.length || idsInOrder(route, ids).length !== route.length)
+      throw new AppError(
+        400,
+        "INVALID_REQUEST",
+        "功能路由必须包含已配置的模型且不能重复",
+      );
+  }
   if (
     order.length !== ids.length ||
     new Set(order).size !== order.length ||
@@ -156,6 +185,7 @@ function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
   if (order.every((id) => input.disabled.includes(id)))
     throw new AppError(400, "INVALID_REQUEST", "至少要启用一个模型");
   return {
+    ...(input.routes ? { routes: input.routes } : {}),
     order: [...order],
     disabled: order.filter((id) => input.disabled.includes(id)),
     fallbackAfterSeconds: input.fallbackAfterSeconds,

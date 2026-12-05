@@ -33,7 +33,7 @@ import {
 export interface AppDeps {
   model: LanguageModel;
   titleModel?: LanguageModel;
-  imageAnalysis?: Omit<ImageAnalysisDeps, "model">;
+  imageAnalysis?: ImageAnalysisDeps;
   conversations?: ConversationRepository;
   /** Share one instance across listeners so both count against the same limits. */
   tutoringAdmission?: TutoringAdmission;
@@ -111,7 +111,7 @@ export function createApp(deps: AppDeps): Hono {
   );
   app.route(
     `${API_PREFIX}/problems`,
-    imageAnalysisRoutes({ model: deps.model, ...deps.imageAnalysis }),
+    imageAnalysisRoutes(deps.imageAnalysis ?? {}),
   );
   app.route(
     `${API_PREFIX}/tutoring`,

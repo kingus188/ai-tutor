@@ -34,7 +34,11 @@ function canFallback(error: unknown, signal: AbortSignal | undefined) {
 // 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不调用任何模型
 function plan(params: CallOptions, settings: ModelSettingsStore): string[] {
   const requested = params.providerOptions?.aiTutor?.model;
-  const enabled = settings.candidates();
+  const enabled = settings.candidates(
+    params.providerOptions?.aiTutor?.operation === "chat" ? "chat" : undefined,
+  );
+  if (!enabled.length)
+    throw new AppError(503, "MODEL_UNAVAILABLE", "答疑模型暂不可用");
   if (typeof requested !== "string") return enabled;
   if (!enabled.includes(requested))
     throw new AppError(

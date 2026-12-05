@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import { serve } from "@hono/node-server";
 import { REQUEST_MAX_BYTES, WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import { APICallError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
@@ -64,8 +66,7 @@ function setup(
     model,
     imageAnalysis: {
       key,
-      modelId: "vision",
-      enabledModels: () => [{ id: "vision" }],
+      candidates: () => [{ id: "vision", model }],
     },
   });
   return { model, app };
@@ -615,7 +616,7 @@ test("chunked worksheet upload receives JSON 413 before the client finishes send
 for (const mode of ["count", "bytes"] as const)
 test(`worksheet admissions by ${mode} are shared by listeners and released after a failed upload`, async () => {
   const { model } = setup();
-  const imageAnalysis = { key, modelId: "vision", enabledModels: () => [{ id: "vision" }], admission: worksheetAdmission(mode === "count" ? 1 : 2) };
+  const imageAnalysis = { key, candidates: () => [{ id: "vision", model }], admission: worksheetAdmission(mode === "count" ? 1 : 2) };
   const first = createApp({ model, imageAnalysis });
   const second = createApp({ model, imageAnalysis });
   const headers = { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key };
@@ -696,7 +697,7 @@ test("returns validated contract and rejects malformed provider response", async
     assert.equal(response.status, status);
     assert.equal(model.doGenerateCalls.length, 1);
     assert.deepEqual(model.doGenerateCalls[0].providerOptions?.aiTutor, {
-      operation: "solve",
+      operation: "worksheet",
       attempt: 1,
       model: "vision",
     });
@@ -731,7 +732,7 @@ test("analysis stays unavailable without dedicated configuration or enabled prof
   const model = new MockLanguageModelV4();
   for (const imageAnalysis of [
     undefined,
-    { key, modelId: "vision", enabledModels: () => [] },
+    { key, candidates: () => [] },
   ]) {
     const app = createApp({ model, imageAnalysis });
     const response = await app.request("/api/v1/problems/analyze-images", {
@@ -754,8 +755,7 @@ test("analysis respects per-minute limit before a second model call", async () =
     rateLimit: { requestsPerMinute: 1, trustProxy: false },
     imageAnalysis: {
       key,
-      modelId: "vision",
-      enabledModels: () => [{ id: "vision" }],
+      candidates: () => [{ id: "vision", model }],
     },
   });
   const first = await app.request("/api/v1/problems/analyze-images", {
@@ -806,8 +806,7 @@ test(
       model,
       imageAnalysis: {
         key,
-        modelId: "vision",
-        enabledModels: () => [{ id: "vision" }],
+        candidates: () => [{ id: "vision", model }],
       },
     });
     const controller = new AbortController();
@@ -843,8 +842,7 @@ test("does not retry failed analysis or expose provider diagnostics", async () =
     model,
     imageAnalysis: {
       key,
-      modelId: "vision",
-      enabledModels: () => [{ id: "vision" }],
+      candidates: () => [{ id: "vision", model }],
     },
   });
   const response = await app.request("/api/v1/problems/analyze-images", {
@@ -880,4 +878,39 @@ test("configuration validates the independent key and configured model profile",
   );
   for (const invalid of ["", "short", "k".repeat(257)])
     assert.throws(() => loadConfig({ ...base, EMENDA_ANALYSIS_KEY: invalid }));
+});
+
+test("worksheet fallback preserves pages and correlation; validation, cancellation and permanent errors stop", async (t) => {
+  const logs = t.mock.method(console, "warn", () => {});
+  for (const mode of ["quota", "invalid", "cancel", "deadline", "bad-input"] as const) {
+    const controller = new AbortController();
+    const { model: backup } = setup();
+    const { model: malformed } = setup("invalid");
+    const primary = mode === "invalid" ? malformed : new MockLanguageModelV4({ doGenerate: async ({ abortSignal }) => {
+      if (mode === "cancel") controller.abort();
+      // Simulate pending provider I/O, which keeps Node alive while the deadline runs.
+      if (mode === "deadline") await delay(2000, undefined, { signal: abortSignal });
+      throw new APICallError({ message: "test", url: "https://example.invalid", requestBodyValues: {}, statusCode: mode === "bad-input" ? 400 : 429 });
+    } });
+    const app = createApp({ model: primary, imageAnalysis: {
+      key, timeoutMs: mode === "deadline" ? 80 : 10000,
+      candidates: () => [{ id: "primary", model: primary }, { id: "backup", model: backup }],
+    } });
+    const res = await app.request(new Request("http://localhost/api/v1/problems/analyze-images", {
+      method: "POST", signal: controller.signal,
+      headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key, "X-Emenda-Job-Id": other },
+      body: JSON.stringify(request),
+    }));
+    if (mode === "quota") {
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).model, "backup");
+      assert.equal(backup.doGenerateCalls[0].providerOptions?.aiTutor.attempt, 2);
+      assert.deepEqual(backup.doGenerateCalls[0].prompt, primary.doGenerateCalls[0].prompt);
+      const event = JSON.parse(logs.mock.calls.at(-1)!.arguments[0]);
+      assert.deepEqual([event.event, event.requestId, event.jobId, event.reason], ["worksheet_model_fallback", res.headers.get("X-Request-Id"), other, "http_429"]);
+    } else {
+      assert.equal(res.status, mode === "cancel" ? 400 : 502);
+      assert.equal(backup.doGenerateCalls.length, 0);
+    }
+  }
 });

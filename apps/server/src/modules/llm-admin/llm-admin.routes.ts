@@ -25,8 +25,16 @@ export interface LlmAdminModels {
   actor: { id: string; name: string };
 }
 
+const featureRoute = z.array(z.string().max(32)).min(1).max(20);
 const saveSettings = z
   .object({
+    routes: z
+      .object({
+        chat: featureRoute.optional(),
+        worksheet: featureRoute.optional(),
+      })
+      .strict()
+      .optional(),
     order: z.array(z.string().max(32)).max(20),
     disabled: z.array(z.string().max(32)).max(20),
     fallbackAfterSeconds: z

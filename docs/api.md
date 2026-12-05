@@ -27,6 +27,26 @@
 
 JSON requests are bounded to 8 MiB, except chat (128 MiB) and worksheet JSON (64 MiB). The worksheet route also accepts streamed originals as described below. 未知路径返回 404。模型设置更新体为 `{order:string[],disabled:string[],fallbackAfterSeconds:number}`，必须包含全部已配置模型，至少启用一个；等待范围 0–90 秒。配置变更以 `operator` 记入运行审计，不关联用户账号。
 
+### 答疑与整卷的独立路由
+
+私有接口 `PUT /api/v1/llm/models/settings` 支持可选的 `routes`。例如有三个已登记的端点，可以保存以下设置。
+
+```json
+{
+  "order": ["sol61", "m4", "sol"],
+  "disabled": [],
+  "fallbackAfterSeconds": 60,
+  "routes": {
+    "chat": ["sol61", "m4"],
+    "worksheet": ["sol", "m4"]
+  }
+}
+```
+
+每个列表只填写本功能需要的端点 ID，按顺序尝试；全局停用的端点会被跳过。列表不可为空、重复或引用未登记的 ID。已配置的路由没有可用端点时，该功能返回 503。答疑公开模型列表使用答疑顺序；请求显式指定其中一个模型时只尝试它。单题识别、单题解题和后台模型调用仍使用原有策略。
+
+旧客户端 PUT 时省略 `routes` 会保留已保存的功能路由。传入 `routes` 会整体替换这组覆盖，传 `{}` 清除全部覆盖。未覆盖的答疑继承全局顺序，未覆盖的整卷使用 `QUESTION_INTAKE_MODEL` 单端点。端点地址、思考强度、凭据引用仍由部署的 `LLM_MODELS` 定义，管理接口的路由调整即时生效并记录审计。
+
 ## Chat
 
 请求形如 `{"messages":[{"role":"user","content":"解方程 x+1=3"}],"reasoning":true}`。1–80 条消息，role 为 user 或 assistant。用户文字最多 2,000 Unicode 码点，历史助手文字最多 20,000。图片保存在用户消息可选的 `image` 字段，接受 JPEG/PNG/WebP Base64 data URL，原图最多 10 MiB。未提供 X-Agent-Owner 时，追问带上完整历史和原图，保持无状态且不接受 conversationId；历史不截断。
@@ -187,7 +207,7 @@ Base64 uses four characters per three bytes, rounded up to a quartet. Configure 
 
 Optional `revision:{instruction,scope,questions}` supplies a natural-language correction and the current complete groups for the selected scope (`questions`, `regions`, or explicitly `all`). Context groups carry stable Emenda GUIDs in hyphenated hexadecimal form, including hash-derived GUIDs without an RFC UUID version or variant. The model preserves supplied IDs and omits IDs for new groups, which Emenda assigns. Foreign question IDs or source references fail with 502; malformed request context fails with 400. Source IDs remain RFC UUIDs. All original-page images and the current grouping are sent together. This endpoint only proposes groups: Emenda owns candidate persistence, explicit adoption, storage, versions and review. In a revision, a group may carry `includedByRequest: true` when the instruction explicitly asks to collect a question the student answered correctly; the judgment and evidence stay as recognized, and Emenda decides whether the request is valid. Supplied groups may carry it as context. Automatic requests never return it. Existing automatic requests without `revision` retain their original behavior.
 
-`POST /api/v1/problems/analyze-images` is service-only on the existing private and allowlisted compatibility listeners. Browser Origin/Sec-Fetch headers remain rejected. Configure independent `EMENDA_ANALYSIS_KEY` (32–256 characters) and `QUESTION_INTAKE_MODEL` (an existing currently enabled vision profile); otherwise it returns 503. Send the key only through `X-Emenda-Analysis-Key`. Existing rate limits, model router, call metadata and quotas apply; the selected model has no alternate-model fallback and generation has no SDK retries. Request cancellation reaches the model.
+`POST /api/v1/problems/analyze-images` is service-only on the existing private and allowlisted compatibility listeners. Browser Origin/Sec-Fetch headers remain rejected. Configure independent `EMENDA_ANALYSIS_KEY` (32–256 characters) and at least one available vision endpoint via `routes.worksheet` or the legacy `QUESTION_INTAKE_MODEL`. Send the key through `X-Emenda-Analysis-Key`. Each request takes one admission slot and prepares the images once. Upstream retryable failures (including 429, transient server errors and network failures) can advance to the next endpoint; cancellation, local rejection and invalid model output stop the operation. Model attempts share the remaining `WORKSHEET_TIMEOUT_SECONDS` budget (default 600 seconds, range 1–1800) measured from admission. Set the budget within the caller’s timeout. The response `model` identifies the successful endpoint. Each actual call is recorded under `worksheet`; the `worksheet_model_fallback` event contains the request/job IDs and attempted/next endpoint IDs.
 
 Existing UTF-8 JSON clients can send `{images:[{sourceId,dataUrl,width,height,regions}],grade?,revision?}` up to 64 MiB. The original-image sender uses `application/x-ndjson`. The first line contains `{pages:[{width,height}],grade?,revision?}` followed by one complete image object per line in the declared order. Each source is limited to 15 MiB in the stream, 8192 pixels per side and 16 million pixels. The manifest is limited to 8 MiB and each page line to 20 MiB plus 128 KiB. The parser reads one original at a time. The model receives the actual upright prepared dimensions, unchanged source UUIDs and normalized regions. Small pages keep their original resolution; larger pages share the remaining pixel budget.
 
@@ -195,7 +215,7 @@ Over-budget transfers return HTTP 413. Invalid headers, source dimensions, page 
 
 Emenda sends the extraction job UUID in `X-Emenda-Job-Id` and a fresh UUID per analysis call in `X-Request-Id`. The worksheet handler echoes the request ID or generates one for older callers. For a failed task, search the ai-tutor container logs for the job UUID and the JSON event `worksheet_analysis_failed`. Use `requestId` to distinguish retries and revisions. The event records the processing stage, HTTP status, service error code and elapsed time. Output validation failures also report the model finish reason, available token counts and a failure category. Field errors include up to five schema paths and issue codes with zero-based question and region indices. The handler sends the service error code in `X-Analysis-Error-Code` for Emenda's logs.
 
-Both listeners share worksheet admission and its memory reservation. The default is two active operations. Streamed originals reserve space for the largest line and the model-ready pages through inference. Busy callers receive HTTP 429 and Retry-After.
+Both listeners share worksheet admission and its memory reservation. The default is four active operations. Streamed originals reserve space for the largest line and the model-ready pages through inference. Busy callers receive HTTP 429 and Retry-After.
 
 The response is `{model,questions:[{subject,statement,studentAnswer,referenceAnswer,explanation,outcome,evidence,regions}]}`. Group continuations across any supplied pages using content/layout continuity; uncertain content or continuity remains unknown. Regions are authoritative reading order, not sorted by source UUID; downstream crops/Images must preserve that order (UI parts are 1-based, API indices zero-based). Subject is 1–9; outcome is `correct|incorrect|unknown`. Return all recognizable whole-question groups in worksheet reading order, including correct, incorrect and unknown groups, with no fixed worksheet count ceiling. Each group has 1–32 valid source-bound nonzero boxes. Statements/student answers are bounded to 8000 characters, other text to 16000. Confident judgments require a real student answer, independent reference and evidence; absent or unclear attempts remain unknown, never synthesized. Malformed/foreign-source model output fails with 502 rather than repaired data. No question identity is assigned here; Emenda assigns stable UUIDs after accepting the complete result. Responses are bounded to 2 MiB. A generation that does not finish normally (including an output-token cutoff) fails with 502 instead of accepting a partial worksheet. Validate the configured output token budget with a dense real worksheet before release. Model content and credentials must not be logged.
 

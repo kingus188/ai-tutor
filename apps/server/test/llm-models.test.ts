@@ -273,3 +273,42 @@ test("the public model list is empty when the app has no catalog", async (t) => 
   const app = createApp({ model: new MockLanguageModelV4() });
   assert.deepEqual(await (await app.request("/api/v1/models")).json(), { models: [] });
 });
+
+test("chat and worksheet routes are independently persistent and legacy writes preserve them", async (t) => {
+  const db = await testDatabase(t);
+  const ids = ["sol61", "sol", "m4"];
+  const actor = { id: "operator", name: "operator" };
+  const open = () => createModelSettings({ db, ids, worksheetModelId: "sol" });
+  const settings = await open();
+  assert.deepEqual(settings.candidates("chat"), ids);
+  assert.deepEqual(settings.candidates("worksheet"), ["sol"]);
+  const legacy = { order: ids, disabled: [], fallbackAfterSeconds: 30 };
+  const routes = { chat: ["sol61", "m4"], worksheet: ["sol", "m4"] };
+  await settings.save({ ...legacy, routes }, actor);
+  await settings.save({ ...legacy, disabled: ["sol"] }, actor);
+  const reopened = await open();
+  assert.deepEqual(reopened.candidates("chat"), routes.chat);
+  assert.deepEqual(reopened.candidates("worksheet"), ["m4"]);
+  for (const route of [["unknown"], ["sol", "sol"], []]) {
+    await assert.rejects(reopened.save({ ...legacy, routes: { worksheet: route } }, actor));
+  }
+  await reopened.save({ ...legacy, routes: {} }, actor);
+  assert.deepEqual(reopened.candidates("worksheet"), ["sol"]);
+  assert.deepEqual(reopened.candidates("chat"), ids);
+});
+
+test("chat uses only its candidates and honors an explicit model; other operations keep global priority", async (t) => {
+  const f = await fixture(t, ["sheet", "chat", "backup"], {
+    sheet: () => ({ kind: "ok" }), chat: () => ({ kind: "throw", status: 429 }), backup: () => ({ kind: "ok" }),
+  });
+  await f.models.admin.settings.save({
+    order: ["sheet", "chat", "backup"], disabled: [], fallbackAfterSeconds: 0, routes: { chat: ["chat", "backup"] },
+  }, { id: "test", name: "test" });
+  assert.deepEqual(f.models.catalog().map(x => x.id), ["chat", "backup"]);
+  const ask = async (model?: string) => streamText({ model: f.models.model, prompt: "x", maxRetries: 0, providerOptions: callLabel("chat", model), onError: () => {} }).text;
+  assert.equal(await ask(), "backup answer");
+  await assert.rejects(ask("chat"));
+  const result = await generateText({ model: f.models.model, prompt: "x", providerOptions: callLabel("recognize") });
+  assert.equal(result.text, "sheet answer");
+  assert.deepEqual(await f.calls(), ["chat#1:error:http_429", "backup#2:ok", "chat#1:error:http_429", "sheet#1:ok"]);
+});

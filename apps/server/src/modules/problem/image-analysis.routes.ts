@@ -1,5 +1,10 @@
 import { timingSafeEqual, createHash, randomUUID } from "node:crypto";
-import { generateText, type LanguageModel, type UserContent } from "ai";
+import {
+  APICallError,
+  generateText,
+  type LanguageModel,
+  type UserContent,
+} from "ai";
 import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
@@ -183,6 +188,7 @@ const GRADE_PROMPT =
   "For each question, infer its content grade independently from curriculum, wording and required knowledge. Include a grade integer 1–12 in each question; use null when no single grade is reasonably supported. Mixed grades are valid. Optional studentGrade is background only, never a default or constraint. Correct and unknown outcomes may omit explanation. Keep evidence concise, but include specific comparison evidence for both correct and incorrect outcomes; unknown may omit evidence.";
 type AnalysisDiagnostics = {
   stage: "admission" | "prepare" | "generate" | "validate";
+  modelId?: string;
   pageCount?: number;
   revision?: boolean;
   finishReason?: string;
@@ -195,13 +201,15 @@ type WorksheetEnv = {
   Variables: {
     reserveBytes: (bytes: number) => void;
     diagnostics: AnalysisDiagnostics;
+    candidates: WorksheetCandidate[];
+    deadline: AbortSignal;
   };
 };
+type WorksheetCandidate = { id: string; model: LanguageModel };
 export interface ImageAnalysisDeps {
-  model: LanguageModel;
   key?: string;
-  modelId?: string;
-  enabledModels?: () => { id: string }[];
+  candidates?: () => WorksheetCandidate[];
+  timeoutMs?: number;
   admission?: MiddlewareHandler<WorksheetEnv>;
 }
 
@@ -430,7 +438,6 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         event: "worksheet_analysis_failed",
         requestId,
         jobId,
-        modelId: deps.modelId,
         status: c.res.status,
         code,
         durationMs: Math.round(performance.now() - started),
@@ -439,14 +446,10 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
     );
   });
   routes.post("/analyze-images", async (c, next) => {
-    const { key, modelId } = deps;
-    if (
-      !key ||
-      key.length < 32 ||
-      key.length > 256 ||
-      !modelId ||
-      !deps.enabledModels?.().some((m) => m.id === modelId)
-    )
+    const { key } = deps;
+    const candidates = deps.candidates?.() ?? [];
+    c.var.diagnostics.modelId = candidates[0]?.id;
+    if (!key || key.length < 32 || key.length > 256 || !candidates.length)
       throw new AppError(503, "ANALYSIS_UNAVAILABLE", "题目分析未启用");
     const supplied = c.req.header("X-Emenda-Analysis-Key") ?? "";
     if (
@@ -456,6 +459,8 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       )
     )
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
+    c.set("candidates", candidates);
+    c.set("deadline", AbortSignal.timeout(deps.timeoutMs ?? 600_000));
     return next();
   });
   routes.post(
@@ -463,7 +468,6 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
     deps.admission ?? worksheetAdmission(DEFAULT_WORKSHEET_MAX_CONCURRENT),
   );
   routes.post("/analyze-images", async (c) => {
-    const { modelId } = deps;
     const diagnostics = c.var.diagnostics;
     diagnostics.stage = "prepare";
     const request = await prepareWorksheet(c.req.raw, c.var.reserveBytes);
@@ -504,18 +508,46 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         { type: "text", text: `sourceId=${item.sourceId}` },
         imagePart(item.dataUrl),
       );
-    let generation: Awaited<ReturnType<typeof generateText>>;
     diagnostics.stage = "generate";
-    if (c.req.raw.signal.aborted)
-      throw new AppError(400, "REQUEST_CANCELLED", "已取消");
+    const signal = AbortSignal.any([c.req.raw.signal, c.var.deadline]);
+    const generate = async () => {
+      for (const [index, candidate] of c.var.candidates.entries()) {
+        diagnostics.modelId = candidate.id;
+        signal.throwIfAborted();
+        try {
+          return await generateText({
+            model: candidate.model,
+            messages: [{ role: "user", content }],
+            abortSignal: signal,
+            maxRetries: 0,
+            providerOptions: callLabel("worksheet", candidate.id, index + 1),
+          });
+        } catch (error) {
+          if (
+            signal.aborted ||
+            !APICallError.isInstance(error) ||
+            !error.isRetryable ||
+            index + 1 === c.var.candidates.length
+          )
+            throw error;
+          console.warn(
+            JSON.stringify({
+              event: "worksheet_model_fallback",
+              requestId: c.res.headers.get("X-Request-Id"),
+              jobId: z.guid().safeParse(c.req.header("X-Emenda-Job-Id")).data,
+              modelId: candidate.id,
+              nextModelId: c.var.candidates[index + 1]!.id,
+              attempt: index + 1,
+              reason: errorCategory(error),
+            }),
+          );
+        }
+      }
+      throw new AppError(503, "ANALYSIS_UNAVAILABLE", "题目分析未启用");
+    };
+    let generation: Awaited<ReturnType<typeof generate>>;
     try {
-      generation = await generateText({
-        model: deps.model,
-        messages: [{ role: "user", content }],
-        abortSignal: c.req.raw.signal,
-        maxRetries: 0,
-        providerOptions: callLabel("solve", modelId),
-      });
+      generation = await generate();
     } catch (error) {
       diagnostics.reason = errorCategory(error);
       if (c.req.raw.signal.aborted)
@@ -535,7 +567,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
       if (generation.finishReason !== "stop")
         throw new OutputFailure("incomplete_generation");
       const result = {
-        model: modelId,
+        model: diagnostics.modelId,
         questions: parseAnalysisOutput(
           generation.text,
           new Set(request.images.map((i) => i.sourceId)),

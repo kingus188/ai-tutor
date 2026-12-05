@@ -152,6 +152,12 @@ const configSchema = z
     QUESTION_ORGANIZER_MODEL: z.string().min(1).optional(),
     EMENDA_ANALYSIS_KEY: z.string().min(32).max(256).optional(),
     QUESTION_INTAKE_MODEL: z.string().min(1).optional(),
+    WORKSHEET_TIMEOUT_SECONDS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(1800)
+      .default(600),
     WORKSHEET_MAX_CONCURRENT: z.coerce
       .number()
       .int()
