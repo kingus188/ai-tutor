@@ -139,3 +139,41 @@ test("a title changed meanwhile is kept, unreadable photos are skipped, and an o
   assert.equal(stale.attempted, 1);
   assert.equal(stale.complete, true);
 });
+
+test("permanent problems never block completion: missing photos, bad meta, deleted conversations, unusable output", async (t) => {
+  const f = await fixture(t);
+  // The photo-only cleared conversation's object is gone, and its reply is the only evidence left.
+  f.store.objects.clear();
+  // Malformed recognized-statement meta on the captioned conversation.
+  await f.db.run("UPDATE agent_messages SET meta='{\"problems\":{}}' WHERE conversation_id=$1 AND position=0", [id(1)]);
+  await f.db.run("UPDATE agent_messages SET meta='not json' WHERE conversation_id=$1 AND position=1", [id(1)]);
+  // A conversation removed from the target after the import.
+  await f.db.run("INSERT INTO agent_import_ledger(source,table_name,row_key,row_hash,imported_at) VALUES('agent','agent_conversations','00000000-0000-4000-8000-0000000000ff','h',1)");
+  // The model answers unusably for conversation 3 every time.
+  const generate = f.model.doGenerate.bind(f.model);
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) =>
+    JSON.stringify(options.prompt).includes("请说说你的问题")
+      ? { content: [{ type: "text", text: "not json" }], finishReason: { unified: "stop", raw: undefined }, usage: { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] }
+      : generate(options);
+  const first = await f.run();
+  assert.deepEqual(first.missing, ["00000000-0000-4000-8000-0000000000ff"]);
+  assert.deepEqual(first.retry.map((r) => [r.conversationId, r.errorCode]), [[id(3), "INVALID_OUTPUT"]]);
+  // Titled from the reply and caption without the missing photo.
+  assert.deepEqual((await rows(f.db)).map((row) => row.title), ["一元一次方程求解", "勾股定理", "新对话", "看图解题"]);
+  await f.run();
+  const third = await f.run();
+  // After three unusable answers the title stays, and the backfill is complete.
+  assert.equal(third.complete, true, JSON.stringify(third.retry));
+  assert.deepEqual(await f.db.one("SELECT status,error_code,attempts FROM agent_title_backfill WHERE conversation_id=$1", [id(3)]), { status: "fallback", error_code: "INVALID_OUTPUT", attempts: 3 });
+});
+
+test("earlier failures are retried after new work, and only outages stop a run", async (t) => {
+  const f = await fixture(t);
+  f.setModelFailing(true);
+  assert.equal((await f.run()).modelCalls, 3);
+  f.setModelFailing(false);
+  // Budget of one call: the one never attempted goes first, before the failures.
+  const next = await f.run(1);
+  assert.equal(next.modelCalls, 1);
+  assert.equal((await f.db.one<{ status: string }>("SELECT status FROM agent_title_backfill WHERE conversation_id=$1", [id(4)]))!.status, "generated");
+});

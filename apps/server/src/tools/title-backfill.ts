@@ -43,6 +43,8 @@ export interface BackfillReport {
   manifest: number;
   /** Attempted in this run. */
   attempted: number;
+  /** Model calls this run made (bounded by maxCalls). */
+  modelCalls: number;
   counts: {
     generated: number;
     fallback: number;
@@ -55,9 +57,9 @@ export interface BackfillReport {
     status: "failed" | "pending";
     errorCode?: string;
   }[];
-  /** Manifest IDs whose conversation no longer exists in the target. */
+  /** Manifest IDs deleted from the target since the import: nothing to title. */
   missing: string[];
-  /** True when every manifest ID has a generated or fallback result. */
+  /** True when every manifest ID still in the target has a final result. */
   complete: boolean;
 }
 
@@ -100,17 +102,23 @@ async function photos(
       } catch {
         throw new TitleError("IMAGE_STORE_UNAVAILABLE");
       }
+      // Missing or corrupt: no retry brings it back; name the turn from the rest.
       if (
         !bytes ||
         createHash("sha256").update(bytes).digest("hex") !== ref.sha256
       )
-        throw new TitleError("IMAGE_MISSING");
+        continue;
       data = Buffer.from(bytes);
       mime = ref.mimeType;
-    } else if (image.startsWith("data:")) {
-      mime = image.slice(5, image.indexOf(";"));
-      data = Buffer.from(image.slice(image.indexOf(",") + 1), "base64");
-    } else continue;
+    } else {
+      const match =
+        /^data:(image\/[A-Za-z0-9.+-]{1,40});base64,([A-Za-z0-9+/]+={0,2})$/.exec(
+          image,
+        );
+      if (!match) continue;
+      mime = match[1].toLowerCase();
+      data = Buffer.from(match[2], "base64");
+    }
     let prepared;
     try {
       prepared = await modelImage(
@@ -156,22 +164,43 @@ export async function backfillTitles(
   );
   // Only conversations without a final result under this rule: never attempted,
   // failed, or titled by an earlier rule version.
-  const todo = manifest.filter((id) => !done.has(id));
-  const missing: string[] = [];
+  // Never-attempted conversations first; earlier failures go last, so a few
+  // stubborn ones cannot hold back the rest.
+  const failedBefore = new Map(
+    (
+      await db.query<{ conversation_id: string; attempts: number }>(
+        "SELECT conversation_id,attempts FROM agent_title_backfill WHERE status='failed' AND rule_version=$1",
+        [TITLE_RULE_VERSION],
+      )
+    ).map((row) => [row.conversation_id, row.attempts]),
+  );
+  // Deleted from the target since the import: nothing to title.
+  const missing = (
+    await db.query<{ id: string }>(
+      `SELECT DISTINCT l.row_key AS id FROM agent_import_ledger l
+      LEFT JOIN agent_conversations c ON c.id = l.row_key
+      WHERE l.table_name = 'agent_conversations' AND c.id IS NULL ORDER BY l.row_key`,
+    )
+  ).map((row) => row.id);
+  const gone = new Set(missing);
+  const todo = [
+    ...manifest.filter(
+      (id) => !done.has(id) && !failedBefore.has(id) && !gone.has(id),
+    ),
+    ...manifest.filter((id) => failedBefore.has(id) && !gone.has(id)),
+  ];
   let attempted = 0;
-  let consecutiveFailures = 0;
+  let modelCalls = 0;
+  let consecutiveOutages = 0;
   for (const id of todo) {
-    if (attempted >= maxCalls) break;
-    // A run of failures means the model or store is down: stop, retry later.
-    if (consecutiveFailures >= 3) break;
+    if (modelCalls >= maxCalls) break;
+    // Three outages in a row mean the model or store is down: stop, retry later.
+    if (consecutiveOutages >= 3) break;
     const conversation = await db.one<{ owner_id: string; title: string }>(
       "SELECT owner_id,title FROM agent_conversations WHERE id=$1",
       [id],
     );
-    if (!conversation) {
-      missing.push(id);
-      continue;
-    }
+    if (!conversation) continue;
     const messages = await db.query<{
       role: ChatMessage["role"];
       content: string;
@@ -194,13 +223,21 @@ export async function backfillTitles(
     const first =
       start === -1 ? [] : messages.slice(start, end === -1 ? undefined : end);
     const statements = first.flatMap((message) => {
-      if (!message.meta) return [];
-      const meta = JSON.parse(message.meta) as {
-        problems?: { statement?: string }[];
-      };
-      return (meta.problems ?? []).flatMap((problem) =>
-        problem.statement ? [problem.statement] : [],
-      );
+      // Recognized statements are optional evidence: unreadable meta adds none.
+      try {
+        const problems = (
+          JSON.parse(message.meta ?? "null") as {
+            problems?: unknown;
+          } | null
+        )?.problems;
+        return Array.isArray(problems)
+          ? problems.flatMap((problem) =>
+              typeof problem?.statement === "string" ? [problem.statement] : [],
+            )
+          : [];
+      } catch {
+        return [];
+      }
     });
     let status: "generated" | "fallback" | "failed";
     let errorCode: string | null = null;
@@ -220,6 +257,7 @@ export async function backfillTitles(
       )
         status = "fallback";
       else {
+        modelCalls++;
         title = await titleCandidate(
           model,
           question,
@@ -230,7 +268,7 @@ export async function backfillTitles(
         );
         status = title === null ? "fallback" : "generated";
       }
-      consecutiveFailures = 0;
+      consecutiveOutages = 0;
     } catch (error) {
       status = "failed";
       errorCode =
@@ -241,7 +279,12 @@ export async function backfillTitles(
               (error as Error)?.name === "ZodError"
             ? "INVALID_OUTPUT"
             : "MODEL_UNAVAILABLE";
-      consecutiveFailures++;
+      if (errorCode === "INVALID_OUTPUT") {
+        consecutiveOutages = 0;
+        // A model that keeps answering unusably for this turn has no title to
+        // give: after three tries the title stays, as for missing evidence.
+        if ((failedBefore.get(id) ?? 0) >= 2) status = "fallback";
+      } else consecutiveOutages++;
     }
     await db.transaction(async (tx) => {
       // Only over the title that was read: a live first-turn title written
@@ -281,7 +324,7 @@ export async function backfillTitles(
   const counts = { generated: 0, fallback: 0, failed: 0, pending: 0 };
   const retry: BackfillReport["retry"] = [];
   for (const id of manifest) {
-    if (missing.includes(id)) continue;
+    if (gone.has(id)) continue;
     const result = results.get(id);
     if (!result || result.rule_version !== TITLE_RULE_VERSION) {
       counts.pending++;
@@ -302,9 +345,10 @@ export async function backfillTitles(
     finishedAt: new Date().toISOString(),
     manifest: manifest.length,
     attempted,
+    modelCalls,
     counts,
     retry,
     missing,
-    complete: retry.length === 0 && missing.length === 0,
+    complete: retry.length === 0,
   };
 }

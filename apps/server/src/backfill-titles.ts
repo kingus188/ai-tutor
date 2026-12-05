@@ -46,14 +46,25 @@ try {
     maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
     worksheetModelId: config.QUESTION_INTAKE_MODEL,
   });
-  const report = await backfillTitles({
-    db,
-    store,
-    model: models.model,
-    maxCalls,
-    log: (line) => console.log(line),
-  });
-  await log.flush();
+  // One model, no fallback: each attempt is exactly one provider call, so
+  // --max-calls bounds what the run takes from the daily quota.
+  const modelId = models.admin.settings.candidates()[0];
+  const model = modelId && models.admin.routed.get(modelId);
+  if (!model) throw new Error("没有已启用的模型");
+  let report;
+  try {
+    report = await backfillTitles({
+      db,
+      store,
+      model,
+      modelId,
+      maxCalls,
+      log: (line) => console.log(line),
+    });
+  } finally {
+    // Calls already made are logged even if the run stops on an error.
+    await log.flush();
+  }
   const text = JSON.stringify(report, null, 2);
   if (values.report) writeFileSync(values.report, text + "\n", { mode: 0o600 });
   else console.log(text);
