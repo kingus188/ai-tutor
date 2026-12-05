@@ -871,10 +871,10 @@ async function snapshot(path: string, directory: string, index: number) {
   // A backup reads a consistent state, including transactions committed to the WAL.
   const copy = join(directory, `${index}.sqlite`);
   // A WAL-mode file needs a writable -shm beside it. In a read-only directory (a
-  // backup mounted :ro) SQLite either cannot open it or, when an earlier reader left
-  // a -shm there, opens it and then retries its WAL lock forever during the backup.
-  // The service is stopped, so the file and its WAL are copied together and opened
-  // from the private copy.
+  // backup mounted :ro), or beside a read-only -shm an earlier reader left, SQLite
+  // either cannot open it or opens it and then restarts the backup forever. The
+  // service is stopped, so the file and its WAL are copied together and opened from
+  // the private copy.
   const local = () => {
     const file = join(directory, `${index}.source.sqlite`);
     copyFileSync(path, file);
@@ -882,7 +882,12 @@ async function snapshot(path: string, directory: string, index: number) {
     return new DatabaseSync(file, { readOnly: true });
   };
   let source: DatabaseSync;
-  if (!writable(dirname(path))) source = local();
+  const inPlace =
+    writable(dirname(path)) &&
+    [`${path}-shm`, `${path}-wal`].every(
+      (file) => !existsSync(file) || writable(file),
+    );
+  if (!inPlace) source = local();
   else
     try {
       source = new DatabaseSync(path, { readOnly: true });
@@ -904,9 +909,9 @@ async function snapshot(path: string, directory: string, index: number) {
   }
 }
 
-function writable(directory: string) {
+function writable(path: string) {
   try {
-    accessSync(directory, constants.W_OK);
+    accessSync(path, constants.W_OK);
     return true;
   } catch {
     return false;

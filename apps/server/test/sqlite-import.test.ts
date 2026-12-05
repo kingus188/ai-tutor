@@ -393,6 +393,10 @@ test("a read-only backup that an earlier reader left a -shm beside is copied, no
   const report = await importSqlite({ db: f.db, store: f.store, sources: names.map((name) => ({ label: name.split(".")[0], path: join(ro, name) })) }).finally(() => chmodSync(ro, 0o755));
   assert.equal(report.ok, true, JSON.stringify(report.discrepancies));
   assert.deepEqual(report.reconciliation, { missingConversations: 0, mismatchedConversations: 0 });
+  // The directory writable, the files (the -shm among them) still read-only.
+  chmodSync(ro, 0o755);
+  const beside = await importSqlite({ db: f.db, store: f.store, sources: names.map((name) => ({ label: name.split(".")[0], path: join(ro, name) })) });
+  assert.equal(beside.ok, true, JSON.stringify(beside.discrepancies));
   // The copies saw what the WAL held: the same sources read in place change nothing.
   const again = await f.run();
   assert.equal(again.ok, true, JSON.stringify(again.discrepancies));
