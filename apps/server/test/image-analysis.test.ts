@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { request as httpRequest } from "node:http";
 import { serve } from "@hono/node-server";
 import { REQUEST_MAX_BYTES, WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
@@ -887,10 +888,8 @@ test("worksheet fallback preserves pages and correlation; validation, cancellati
     const { model: malformed } = setup("invalid");
     const primary = mode === "invalid" ? malformed : new MockLanguageModelV4({ doGenerate: async ({ abortSignal }) => {
       if (mode === "cancel") controller.abort();
-      if (mode === "deadline") await new Promise<void>((resolve) => {
-        if (abortSignal?.aborted) resolve();
-        else abortSignal?.addEventListener("abort", () => resolve(), { once: true });
-      });
+      // Simulate pending provider I/O, which keeps Node alive while the deadline runs.
+      if (mode === "deadline") await delay(2000, undefined, { signal: abortSignal });
       throw new APICallError({ message: "test", url: "https://example.invalid", requestBodyValues: {}, statusCode: mode === "bad-input" ? 400 : 429 });
     } });
     const app = createApp({ model: primary, imageAnalysis: {
