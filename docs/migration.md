@@ -90,20 +90,24 @@ node server/backfill-titles.js --max-calls 200 --report /secure/titles-report.js
 - 每个会话读取首轮全部文字、已识别题干、老师的首个回答，以及对象存储中的首轮图片（Ruoyu 持有的共享原图离线无法读取，按无图处理），按 #52 的标题规则生成。结果逐会话写入 `agent_title_backfill`，同时记录规则版本（`rule_version`）：
   - `generated`：已写入新标题；
   - `fallback`：证据不足，保留原标题；
-  - `failed`：对象存储或模型暂时不可用、输出无效，保留原标题，`error_code` 记录原因，下次运行重试。同一会话的模型输出连续 3 次无效时改记为 `fallback`（`error_code` 仍为 `INVALID_OUTPUT`），保留原标题。
+  - `failed`：对象存储或模型暂时不可用、输出无效，保留原标题，`error_code` 记录原因，下次运行重试。同一会话在当前规则版本下模型输出连续 3 次无效（不计不可用的情况）时改记为 `fallback`（`error_code` 仍为 `INVALID_OUTPUT`），保留原标题。
   - 回填期间学生恰好完成了一个导入时未完成的首轮，服务已写入现场生成的标题时，以现场标题为准，记为 `fallback`，`error_code` 为 `TITLE_CHANGED`。
 - 首轮中无法解码、超出尺寸上限、对象存储中缺失或内容与引用不符的图片不发给模型（规则不根据看不清的图片猜测），按其余文字和图片命名；首轮的题目识别元数据无法解析时视为没有识别题干。
 - 规则版本变化后重跑，旧版本的结果视为未处理，会重新生成。
 - 只修改 `title`，不改变创建/更新时间、修订号、排序、删除状态或归属。已清空的会话照常写入新标题，学生侧仍不可见。
+- 同一时间只允许一个回填运行（数据库中的租约），重复启动会直接报错退出。
 - 中断后直接重跑：先处理从未处理过的会话，再重试失败的会话。连续 3 次模型或存储不可用时本次运行提前结束，稍后再跑。导入后在目标中被删除的会话列在报告的 `missing` 中，不需要标题。退出码 `0` 表示清单内仍存在的会话都有最终结果，`2` 表示还有失败或未处理的会话（报告的 `retry` 列出其 ID 和原因）。
 
 ### 运维核对（只输出聚合结果和会话 ID）
 
 ```sql
--- 清单中每个会话都有结果，且最终结果只有 generated/fallback
-SELECT b.status, count(*) FROM agent_import_ledger l
+-- 清单中仍存在的每个会话都有结果，且最终结果只有 generated/fallback
+SELECT b.status, count(*) FROM (
+    SELECT DISTINCT row_key FROM agent_import_ledger WHERE table_name = 'agent_conversations'
+  ) l
+  JOIN agent_conversations c ON c.id = l.row_key
   LEFT JOIN agent_title_backfill b ON b.conversation_id = l.row_key
-  WHERE l.table_name = 'agent_conversations' GROUP BY b.status;
+  GROUP BY b.status;
 -- 仍需重试的会话 ID 与原因
 SELECT conversation_id, error_code, attempts FROM agent_title_backfill WHERE status = 'failed';
 -- 已清空会话：仍存在、仍为已清空，并已有回填结果

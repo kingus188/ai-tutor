@@ -1,7 +1,7 @@
 // AI titles for conversations imported from SQLite (docs/migration.md). Run after the
 // import with the service's .env; re-run until the report is complete.
 // Usage: node server/backfill-titles.js [--max-calls 200] [--report titles.json]
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig, loadEnvFile } from "./config";
 import { openDatabase } from "./infra/db/database";
@@ -66,8 +66,11 @@ try {
     await log.flush();
   }
   const text = JSON.stringify(report, null, 2);
-  if (values.report) writeFileSync(values.report, text + "\n", { mode: 0o600 });
-  else console.log(text);
+  if (values.report) {
+    writeFileSync(values.report, text + "\n", { mode: 0o600 });
+    // Also when the file already existed with wider permissions.
+    chmodSync(values.report, 0o600);
+  } else console.log(text);
   const { generated, fallback, failed, pending } = report.counts;
   console.log(
     `生成 ${generated}，证据不足保留原标题 ${fallback}，失败待重试 ${failed}，未处理 ${pending}${report.complete ? "：全部完成" : "：请稍后重跑"}`,

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "@ai-tutor/shared";
 import type { FilePart, LanguageModel } from "ai";
 import type { Database } from "../infra/db/database";
@@ -76,10 +76,10 @@ async function photos(
   images: string[],
 ): Promise<FilePart[]> {
   const parts: FilePart[] = [];
-  const limit = Math.floor((9 * chatPhotoPixels) / Math.max(1, images.length));
-  const bytesLimit = Math.floor(
-    (9 * chatPhotoBytes) / Math.max(1, images.length),
-  );
+  // A title needs the gist, not full detail: the whole turn shares one photo's
+  // pixel and byte budget, keeping each request small.
+  const limit = Math.floor(chatPhotoPixels / Math.max(1, images.length));
+  const bytesLimit = Math.floor(chatPhotoBytes / Math.max(1, images.length));
   for (const image of images) {
     let data: Buffer;
     let mime: string;
@@ -121,13 +121,7 @@ async function photos(
     }
     let prepared;
     try {
-      prepared = await modelImage(
-        data,
-        mime,
-        Math.min(chatPhotoPixels, limit),
-        undefined,
-        Math.min(chatPhotoBytes, bytesLimit),
-      );
+      prepared = await modelImage(data, mime, limit, undefined, bytesLimit);
     } catch {
       // Undecodable or oversized: retrying will not help, and the rule never
       // guesses from unreadable photos. Name the turn from the rest.
@@ -142,8 +136,42 @@ async function photos(
   return parts;
 }
 
+const LEASE_MS = 10 * 60_000;
+
+/** Take or renew the single run lease; false when another run holds it. */
+async function lease(db: Database, holder: string) {
+  const now = Date.now();
+  return !!(await db.one(
+    `INSERT INTO agent_title_backfill_lease(id,holder,expires_at) VALUES(1,$1,$2)
+    ON CONFLICT(id) DO UPDATE SET holder=excluded.holder,expires_at=excluded.expires_at
+    WHERE agent_title_backfill_lease.holder=$1 OR agent_title_backfill_lease.expires_at<$3
+    RETURNING id`,
+    [holder, now + LEASE_MS, now],
+  ));
+}
+
+export class BackfillRunning extends Error {}
+
 export async function backfillTitles(
   options: BackfillOptions,
+): Promise<BackfillReport> {
+  // Two runs would title the same conversations twice and double the calls.
+  const holder = randomUUID();
+  if (!(await lease(options.db, holder)))
+    throw new BackfillRunning("another title backfill is running");
+  try {
+    return await backfill(options, () => lease(options.db, holder));
+  } finally {
+    await options.db.run(
+      "UPDATE agent_title_backfill_lease SET expires_at=0 WHERE holder=$1",
+      [holder],
+    );
+  }
+}
+
+async function backfill(
+  options: BackfillOptions,
+  renew: () => Promise<boolean>,
 ): Promise<BackfillReport> {
   const { db, store, model } = options;
   const maxCalls = options.maxCalls ?? 200;
@@ -168,11 +196,11 @@ export async function backfillTitles(
   // stubborn ones cannot hold back the rest.
   const failedBefore = new Map(
     (
-      await db.query<{ conversation_id: string; attempts: number }>(
-        "SELECT conversation_id,attempts FROM agent_title_backfill WHERE status='failed' AND rule_version=$1",
+      await db.query<{ conversation_id: string; invalid_outputs: number }>(
+        "SELECT conversation_id,invalid_outputs FROM agent_title_backfill WHERE status='failed' AND rule_version=$1",
         [TITLE_RULE_VERSION],
       )
-    ).map((row) => [row.conversation_id, row.attempts]),
+    ).map((row) => [row.conversation_id, row.invalid_outputs]),
   );
   // Deleted from the target since the import: nothing to title.
   const missing = (
@@ -194,13 +222,20 @@ export async function backfillTitles(
   let consecutiveOutages = 0;
   for (const id of todo) {
     if (modelCalls >= maxCalls) break;
+    if (!(await renew()))
+      throw new BackfillRunning("title backfill lease lost");
     // Three outages in a row mean the model or store is down: stop, retry later.
     if (consecutiveOutages >= 3) break;
     const conversation = await db.one<{ owner_id: string; title: string }>(
       "SELECT owner_id,title FROM agent_conversations WHERE id=$1",
       [id],
     );
-    if (!conversation) continue;
+    if (!conversation) {
+      // Deleted while this run was working.
+      gone.add(id);
+      missing.push(id);
+      continue;
+    }
     const messages = await db.query<{
       role: ChatMessage["role"];
       content: string;
@@ -241,6 +276,7 @@ export async function backfillTitles(
     });
     let status: "generated" | "fallback" | "failed";
     let errorCode: string | null = null;
+    let invalidOutputs = 0;
     let title: string | null = null;
     attempted++;
     try {
@@ -258,10 +294,12 @@ export async function backfillTitles(
         status = "fallback";
       else {
         modelCalls++;
+        // As in a live turn: the question with its recognized statements and the
+        // photos the model actually receives, then the tutor's first reply.
         title = await titleCandidate(
           model,
-          question,
-          "",
+          { ...question, images: parts.length, reply: undefined },
+          question.reply ?? "",
           statements,
           options.modelId,
           parts,
@@ -281,9 +319,10 @@ export async function backfillTitles(
             : "MODEL_UNAVAILABLE";
       if (errorCode === "INVALID_OUTPUT") {
         consecutiveOutages = 0;
-        // A model that keeps answering unusably for this turn has no title to
-        // give: after three tries the title stays, as for missing evidence.
-        if ((failedBefore.get(id) ?? 0) >= 2) status = "fallback";
+        // A model that answers unusably three times in a row for this turn has no
+        // title to give: the title stays, as for missing evidence.
+        invalidOutputs = (failedBefore.get(id) ?? 0) + 1;
+        if (invalidOutputs >= 3) status = "fallback";
       } else consecutiveOutages++;
     }
     await db.transaction(async (tx) => {
@@ -300,11 +339,11 @@ export async function backfillTitles(
         errorCode = "TITLE_CHANGED";
       }
       await tx.run(
-        `INSERT INTO agent_title_backfill(conversation_id,status,rule_version,attempts,error_code,updated_at)
-        VALUES($1,$2,$3,1,$4,$5) ON CONFLICT(conversation_id) DO UPDATE SET status=excluded.status,
+        `INSERT INTO agent_title_backfill(conversation_id,status,rule_version,attempts,invalid_outputs,error_code,updated_at)
+        VALUES($1,$2,$3,1,$4,$5,$6) ON CONFLICT(conversation_id) DO UPDATE SET status=excluded.status,
         rule_version=excluded.rule_version,attempts=agent_title_backfill.attempts+1,
-        error_code=excluded.error_code,updated_at=excluded.updated_at`,
-        [id, status, TITLE_RULE_VERSION, errorCode, Date.now()],
+        invalid_outputs=excluded.invalid_outputs,error_code=excluded.error_code,updated_at=excluded.updated_at`,
+        [id, status, TITLE_RULE_VERSION, invalidOutputs, errorCode, Date.now()],
       );
     });
     log(`${id} ${status}${errorCode ? ` ${errorCode}` : ""}`);

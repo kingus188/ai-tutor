@@ -192,8 +192,16 @@ export const MIGRATIONS: { version: number; statements: string[] }[] = [
         status text NOT NULL CHECK (status IN ('generated', 'fallback', 'failed')),
         rule_version text NOT NULL,
         attempts int4 NOT NULL,
+        -- Unusable model answers in a row under this rule version.
+        invalid_outputs int4 NOT NULL DEFAULT 0,
         error_code text,
         updated_at int8 NOT NULL
+      )`,
+      // One backfill run at a time: a lease renewed while the run works.
+      `CREATE TABLE agent_title_backfill_lease (
+        id int4 PRIMARY KEY CHECK (id = 1),
+        holder text NOT NULL,
+        expires_at int8 NOT NULL
       )`,
     ],
   },

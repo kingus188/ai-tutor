@@ -177,3 +177,31 @@ test("earlier failures are retried after new work, and only outages stop a run",
   assert.equal(next.modelCalls, 1);
   assert.equal((await f.db.one<{ status: string }>("SELECT status FROM agent_title_backfill WHERE conversation_id=$1", [id(4)]))!.status, "generated");
 });
+
+test("the model gets a live turn's evidence, outages do not count as unusable answers, and runs do not overlap", async (t) => {
+  const f = await fixture(t);
+  // A recognized statement on the photo-only cleared conversation, and a second, unreadable photo.
+  await f.db.run("UPDATE agent_messages SET meta=$1 WHERE conversation_id=$2 AND position=0", [JSON.stringify({ problems: [{ statement: "直角三角形斜边长度" }] }), id(2)]);
+  await f.db.run("INSERT INTO agent_messages(conversation_id,position,role,content,image) VALUES($1,2,'user','',$2)", [id(2), "original:4f2b8f6c-7d1e-4a51-9d4e-2b6f0c1a9e33"]);
+  // Two outages, then an unusable answer: still failed, not given up.
+  f.setModelFailing(true);
+  await f.run();
+  await f.run();
+  f.setModelFailing(false);
+  const generate = f.model.doGenerate.bind(f.model);
+  let unusable = true;
+  (f.model as { doGenerate: typeof generate }).doGenerate = async (options) =>
+    unusable ? { content: [{ type: "text", text: "not json" }], finishReason: { unified: "stop", raw: undefined }, usage: { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] } : generate(options);
+  await f.run();
+  assert.deepEqual((await f.db.query<{ status: string; invalid_outputs: number }>("SELECT status,invalid_outputs FROM agent_title_backfill WHERE conversation_id IN ($1,$2) ORDER BY conversation_id", [id(1), id(2)])).map((r) => [r.status, r.invalid_outputs]), [["failed", 1], ["failed", 1]]);
+  unusable = false;
+  const calls = f.model.doGenerateCalls.length;
+  await f.run();
+  // The photo conversation's prompt holds its statement, its reply and the one photo actually attached.
+  const prompt = JSON.stringify(f.model.doGenerateCalls.slice(calls).find((call) => JSON.stringify(call.prompt).includes("勾股定理"))!.prompt);
+  assert.ok(prompt.includes("直角三角形斜边长度"), "statement sent");
+  assert.ok(prompt.includes('\\"imageCount\\":1'), "count of attached photos");
+  // A second run while one holds the lease is refused.
+  await f.db.run("INSERT INTO agent_title_backfill_lease(id,holder,expires_at) VALUES(1,'other',$1) ON CONFLICT(id) DO UPDATE SET holder='other',expires_at=$1", [Date.now() + 60_000]);
+  await assert.rejects(f.run(), /another title backfill is running/);
+});
