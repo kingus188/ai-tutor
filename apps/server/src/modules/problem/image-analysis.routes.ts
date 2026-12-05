@@ -1,10 +1,10 @@
-import { timingSafeEqual, createHash } from "node:crypto";
+import { timingSafeEqual, createHash, randomUUID } from "node:crypto";
 import { generateText, type LanguageModel, type UserContent } from "ai";
 import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
-import { AppError, errorBody } from "../../http/errors";
+import { AppError } from "../../http/errors";
 import { DEFAULT_WORKSHEET_MAX_CONCURRENT } from "../../concurrency";
 import {
   worksheetLines,
@@ -14,7 +14,7 @@ import {
 } from "./worksheet-originals";
 import { modelImage, pagePixelLimit } from "../../infra/llm/model-image";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
-import { callLabel } from "../../infra/llm/call-log";
+import { callLabel, errorCategory } from "../../infra/llm/call-log";
 import {
   MAX_IMAGE_EDGE,
   MAX_IMAGE_PIXELS,
@@ -76,16 +76,19 @@ const draft = z
     includedByRequest: z.boolean().optional(),
   })
   .strict()
-  .refine((q) => q.outcome !== "incorrect" || q.explanation !== undefined)
-  .refine(
-    (q) =>
-      q.outcome === "unknown" ||
-      Boolean(
-        q.studentAnswer?.trim() &&
-        q.referenceAnswer.trim() &&
-        q.evidence?.trim(),
-      ),
-  );
+  .refine((q) => q.outcome !== "incorrect" || q.explanation !== undefined, {
+    path: ["explanation"],
+  })
+  .superRefine((q, ctx) => {
+    if (q.outcome === "unknown") return;
+    for (const field of [
+      "studentAnswer",
+      "referenceAnswer",
+      "evidence",
+    ] as const) {
+      if (!q[field]?.trim()) ctx.addIssue({ code: "custom", path: [field] });
+    }
+  });
 // Older Emenda revisions can carry a retired field. Drop it before sending context to the model.
 const revisionQuestion = draft
   .safeExtend({ questionNumber: z.unknown().optional() })
@@ -122,26 +125,39 @@ export const analysisRequestSchema = z
         ),
       ),
   );
+class OutputFailure extends Error {
+  constructor(
+    readonly reason: string,
+    readonly path?: (number | string)[],
+  ) {
+    super(reason);
+  }
+}
+
 export function parseAnalysisOutput(
   text: string,
   sources: Set<string>,
   allowedIds?: Set<string>,
 ) {
   if (Buffer.byteLength(text) > 2 * 1024 * 1024)
-    throw new Error("invalid analysis");
+    throw new OutputFailure("model_output_too_large");
   const result = z
     .object({ questions: z.array(draft) })
     .strict()
     .parse(JSON.parse(text));
-  if (
-    result.questions.some((q) =>
-      q.regions.some((r) => !sources.has(r.sourceId)),
-    )
-  )
-    throw new Error("foreign source");
-  // Stable question identity belongs to Emenda, never to the model.
-  if (allowedIds && result.questions.some((q) => q.id && !allowedIds.has(q.id)))
-    throw new Error("foreign question");
+  for (const [index, question] of result.questions.entries()) {
+    const region = question.regions.findIndex((r) => !sources.has(r.sourceId));
+    if (region >= 0)
+      throw new OutputFailure("foreign_source", [
+        "questions",
+        index,
+        "regions",
+        region,
+        "sourceId",
+      ]);
+    if (allowedIds && question.id && !allowedIds.has(question.id))
+      throw new OutputFailure("foreign_question", ["questions", index, "id"]);
+  }
   return result.questions.map(
     ({
       id,
@@ -165,7 +181,22 @@ Put each question's regions in actual reading order across the supplied photos; 
 Solve each question independently before comparing the student's actual visible attempt. Do not mistake printed examples, answer keys, teacher marks or your own solution for a student attempt. No actual attempt, missing reliable reference, illegible or ambiguous content => outcome unknown. correct/incorrect require a genuine visible student attempt, independently verified referenceAnswer and specific visual comparison evidence. Never invent an attempt, reference or evidence to satisfy the schema. Uncertain continuity or content must remain unknown; do not manufacture a confident grouping or judgment. Return ONLY JSON {"questions":[{"subject":1,"statement":"...","studentAnswer":null,"referenceAnswer":"","explanation":"","outcome":"unknown","evidence":"","regions":[{"sourceId":"provided UUID","x0":0,"y0":0,"x1":1,"y1":1}]}]}. Subject codes: ${SUBJECT_CODES_DESCRIPTION}. Return every recognizable whole-question group in worksheet reading order, including correct, incorrect and unknown outcomes. Use at most 32 nonzero normalized [0,1] regions per group, only supplied sourceIds. Statement and studentAnswer <=8000 characters, referenceAnswer/explanation/evidence <=16000. Empty questions allowed if no question can be identified. Group regions in display-upright coordinates. Do not emit IDs.`;
 const GRADE_PROMPT =
   "For each question, infer its content grade independently from curriculum, wording and required knowledge. Include a grade integer 1–12 in each question; use null when no single grade is reasonably supported. Mixed grades are valid. Optional studentGrade is background only, never a default or constraint. Correct and unknown outcomes may omit explanation. Keep evidence concise, but include specific comparison evidence for both correct and incorrect outcomes; unknown may omit evidence.";
-type WorksheetEnv = { Variables: { reserveBytes: (bytes: number) => void } };
+type AnalysisDiagnostics = {
+  stage: "admission" | "prepare" | "generate" | "validate";
+  pageCount?: number;
+  revision?: boolean;
+  finishReason?: string;
+  outputTokens?: number;
+  inputTokens?: number;
+  reason?: string;
+  issues?: { path: PropertyKey[]; code: string }[];
+};
+type WorksheetEnv = {
+  Variables: {
+    reserveBytes: (bytes: number) => void;
+    diagnostics: AnalysisDiagnostics;
+  };
+};
 export interface ImageAnalysisDeps {
   model: LanguageModel;
   key?: string;
@@ -188,10 +219,7 @@ export function worksheetAdmission(maxConcurrent: number) {
       throw new AppError(413, "PAYLOAD_TOO_LARGE", "请求过大");
     if (active >= maxConcurrent) {
       c.header("Retry-After", "5");
-      return c.json(
-        errorBody("ANALYSIS_BUSY", "整卷分析繁忙，请稍后重试"),
-        429,
-      );
+      throw new AppError(429, "ANALYSIS_BUSY", "整卷分析繁忙，请稍后重试");
     }
     active++;
     let reserved = 0;
@@ -386,6 +414,31 @@ async function prepareWorksheet(
 export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
   const routes = new Hono<WorksheetEnv>();
   routes.post("/analyze-images", async (c, next) => {
+    const started = performance.now();
+    const requestId =
+      z.uuid().safeParse(c.req.header("X-Request-Id")).data ?? randomUUID();
+    const jobId = z.guid().safeParse(c.req.header("X-Emenda-Job-Id")).data;
+    const diagnostics: AnalysisDiagnostics = { stage: "admission" };
+    c.set("diagnostics", diagnostics);
+    c.header("X-Request-Id", requestId);
+    await next();
+    if (c.res.status < 400) return;
+    const code = c.error instanceof AppError ? c.error.code : "INTERNAL_ERROR";
+    c.header("X-Analysis-Error-Code", code);
+    console.warn(
+      JSON.stringify({
+        event: "worksheet_analysis_failed",
+        requestId,
+        jobId,
+        modelId: deps.modelId,
+        status: c.res.status,
+        code,
+        durationMs: Math.round(performance.now() - started),
+        ...diagnostics,
+      }),
+    );
+  });
+  routes.post("/analyze-images", async (c, next) => {
     const { key, modelId } = deps;
     if (
       !key ||
@@ -411,7 +464,11 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
   );
   routes.post("/analyze-images", async (c) => {
     const { modelId } = deps;
+    const diagnostics = c.var.diagnostics;
+    diagnostics.stage = "prepare";
     const request = await prepareWorksheet(c.req.raw, c.var.reserveBytes);
+    diagnostics.pageCount = request.images.length;
+    diagnostics.revision = Boolean(request.revision);
     const images = request.images.map(
       ({ sourceId, width, height, regions }) => ({
         sourceId,
@@ -448,6 +505,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         imagePart(item.dataUrl),
       );
     let generation: Awaited<ReturnType<typeof generateText>>;
+    diagnostics.stage = "generate";
     if (c.req.raw.signal.aborted)
       throw new AppError(400, "REQUEST_CANCELLED", "已取消");
     try {
@@ -459,6 +517,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         providerOptions: callLabel("solve", modelId),
       });
     } catch (error) {
+      diagnostics.reason = errorCategory(error);
       if (c.req.raw.signal.aborted)
         throw new AppError(400, "REQUEST_CANCELLED", "已取消");
       rethrowModelAppError(error);
@@ -468,9 +527,13 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         "题目分析暂不可用",
       );
     }
+    diagnostics.stage = "validate";
+    diagnostics.finishReason = generation.finishReason;
+    diagnostics.inputTokens = generation.usage.inputTokens;
+    diagnostics.outputTokens = generation.usage.outputTokens;
     try {
       if (generation.finishReason !== "stop")
-        throw new Error("incomplete analysis");
+        throw new OutputFailure("incomplete_generation");
       const result = {
         model: modelId,
         questions: parseAnalysisOutput(
@@ -482,9 +545,23 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
         ),
       };
       if (Buffer.byteLength(JSON.stringify(result)) > 2 * 1024 * 1024)
-        throw new Error("oversized analysis");
+        throw new OutputFailure("response_too_large");
       return c.json(result);
-    } catch {
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        diagnostics.reason = "invalid_fields";
+        // Only schema paths and issue codes; Zod messages can contain model text.
+        diagnostics.issues = error.issues
+          .slice(0, 5)
+          .map(({ path, code }) => ({ path, code }));
+      } else if (error instanceof OutputFailure) {
+        diagnostics.reason = error.reason;
+        if (error.path)
+          diagnostics.issues = [{ path: error.path, code: error.reason }];
+      } else {
+        diagnostics.reason =
+          error instanceof SyntaxError ? "invalid_json" : "invalid_output";
+      }
       throw new AppError(502, "INVALID_ANALYSIS_RESPONSE", "题目分析响应无效");
     }
   });
