@@ -25,6 +25,7 @@ const models = await createModels({
   log,
   maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS,
   worksheetModelId: config.QUESTION_INTAKE_MODEL,
+  worksheetTimeoutMs: config.WORKSHEET_TIMEOUT_SECONDS * 1000,
 });
 const images = s3ObjectStore({
   endpoint: config.S3_ENDPOINT,
@@ -57,8 +58,8 @@ const dependencies = {
   questionsEnabled: config.RUOYU_QUESTIONS_ENABLED,
   imageAnalysis: {
     key: config.EMENDA_ANALYSIS_KEY,
-    modelId: config.QUESTION_INTAKE_MODEL,
-    enabledModels: models.catalog,
+    candidates: models.worksheetCandidates,
+    timeoutMs: config.WORKSHEET_TIMEOUT_SECONDS * 1000,
     admission: worksheetAdmission(config.WORKSHEET_MAX_CONCURRENT),
   },
 };

@@ -116,7 +116,7 @@ test("chat and whole-worksheet routes share the global cap even with a legacy wo
   const mock = mockModel('{"questions":[]}');
   const model = wrapLanguageModel({ model: mock, middleware: llmOutputLimit({ maxOutputTokens: config.LLM_MAX_OUTPUT_TOKENS }) });
   const key = "k".repeat(32);
-  const app = createApp({ model, imageAnalysis: { key, modelId: "vision", enabledModels: () => [{ id: "vision" }] } });
+  const app = createApp({ model, imageAnalysis: { key, candidates: () => [{ id: "vision", model }] } });
   const chat = await app.request("/api/v1/tutoring/chat", {
     method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ messages: [{ role: "user", content: "1+1" }] }),
   });

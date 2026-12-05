@@ -17,6 +17,7 @@ export async function createModels(options: {
   log: CallLog;
   maxOutputTokens: number;
   worksheetModelId?: string;
+  worksheetTimeoutMs?: number;
   now?: () => number;
   // 测试用：替换真正的服务商模型
   provider?: (profile: ModelProfile) => ProviderModel;
@@ -24,11 +25,10 @@ export async function createModels(options: {
   const { profiles, db, log, now } = options;
   const provider =
     options.provider ??
-    ((profile: ModelProfile) =>
+    ((profile: ModelProfile, responseTimeoutMs?: number) =>
       createChatModel({
         apiKey: profile.apiKey,
-        responseTimeoutMs:
-          profile.id === options.worksheetModelId ? 600_000 : undefined,
+        responseTimeoutMs,
         baseURL: profile.baseURL,
         model: profile.model,
         ...(profile.requestOverrides
@@ -39,25 +39,35 @@ export async function createModels(options: {
   const outputLimit = llmOutputLimit({
     maxOutputTokens: options.maxOutputTokens,
   });
-  const routed: RoutedModels = new Map(
-    profiles.map((profile) => [
-      profile.id,
-      wrapLanguageModel({
-        model: wrapLanguageModel({
-          model: provider(profile),
-          middleware: callLogMiddleware({
-            log,
-            modelId: profile.id,
-            now,
-            activity: providerCalls,
-          }),
+  function instrument(profile: ModelProfile, responseTimeoutMs?: number) {
+    return wrapLanguageModel({
+      model: wrapLanguageModel({
+        model: provider(profile, responseTimeoutMs),
+        middleware: callLogMiddleware({
+          log,
+          modelId: profile.id,
+          now,
+          activity: providerCalls,
         }),
-        middleware: outputLimit,
       }),
+      middleware: outputLimit,
+    });
+  }
+  const routed: RoutedModels = new Map(
+    profiles.map((p) => [
+      p.id,
+      instrument(p, p.id === options.worksheetModelId ? 600_000 : undefined),
+    ]),
+  );
+  const worksheetModels = new Map(
+    profiles.map((p) => [
+      p.id,
+      instrument(p, options.worksheetTimeoutMs ?? 600_000),
     ]),
   );
   const settings = await createModelSettings({
     db,
+    worksheetModelId: options.worksheetModelId,
     ids: profiles.map((profile) => profile.id),
     now,
   });
@@ -70,8 +80,12 @@ export async function createModels(options: {
     },
     model: createModelRouter({ models: routed, settings }),
     // 公开的可选模型列表：只有 id 和名称，按当前优先级排列
+    worksheetCandidates: () =>
+      settings
+        .candidates("worksheet")
+        .map((id) => ({ id, model: worksheetModels.get(id)! })),
     catalog: () =>
-      settings.candidates().map((id) => ({ id, label: labels.get(id)! })),
+      settings.candidates("chat").map((id) => ({ id, label: labels.get(id)! })),
     admin: { profiles, routed, settings },
   };
 }

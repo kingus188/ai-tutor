@@ -5,6 +5,7 @@ export type LlmOperation =
   | "chat"
   | "memory"
   | "recognize"
+  | "worksheet"
   | "solve"
   | "admin-test";
 
@@ -60,7 +61,10 @@ export interface LlmUsageStats {
 }
 
 // 模型路由设置：order 为优先级，第一个已启用的是默认模型，其余依次兜底
+export type FeatureRoutes = Partial<Record<"chat" | "worksheet", string[]>>;
+
 export interface SaveLlmModelSettings {
+  routes?: FeatureRoutes;
   order: string[];
   disabled: string[];
   // 流式对话等待首字超过这么多秒就切换下一个模型；0 表示只在出错时切换
