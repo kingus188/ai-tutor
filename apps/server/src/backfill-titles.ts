@@ -71,15 +71,16 @@ try {
   // --max-calls bounds what the run spends.
   // Enabled ones only (candidates() falls back to every model when none is).
   const settings = models.admin.settings.get();
-  const modelId = settings.order.find((id) => !settings.disabled.includes(id));
-  const model = modelId && models.admin.routed.get(modelId);
-  if (!model) throw new Error("没有已启用的模型");
+  const modelId = models.admin.settings
+    .candidates("title")
+    .find(({ id }) => !settings.disabled.includes(id))?.id;
+  if (!modelId) throw new Error("没有已启用的标题模型");
   let report;
   try {
     report = await backfillTitles({
       db,
       store,
-      model,
+      model: models.model,
       modelId,
       maxCalls,
       log: (line) => console.log(line),

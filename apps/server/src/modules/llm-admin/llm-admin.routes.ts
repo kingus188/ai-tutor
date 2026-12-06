@@ -1,4 +1,6 @@
 import type { LlmModelsView, LlmModelTestResult } from "@ai-tutor/shared";
+import { reasoningEfforts, taskOperations } from "@ai-tutor/shared";
+import { supportedEfforts } from "../../infra/llm/reasoning";
 import { streamText } from "ai";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -28,6 +30,20 @@ export interface LlmAdminModels {
 const featureRoute = z.array(z.string().max(32)).min(1).max(20);
 const saveSettings = z
   .object({
+    taskRoutes: z
+      .partialRecord(
+        z.enum(taskOperations),
+        z
+          .array(
+            z.strictObject({
+              id: z.string().max(32),
+              reasoningEffort: z.enum(reasoningEfforts),
+            }),
+          )
+          .min(1)
+          .max(20),
+      )
+      .optional(),
     routes: z
       .object({
         chat: featureRoute.optional(),
@@ -68,6 +84,7 @@ export function llmAdminRoutes(options: {
       model: profile.model,
       baseURL: profile.baseURL,
       apiKeyEnv: profile.apiKeyEnv,
+      supportedReasoningEfforts: supportedEfforts(profile),
     })),
     settings: models.settings.get(),
     audit: await models.settings.audit(),

@@ -894,7 +894,7 @@ test("worksheet fallback preserves pages and correlation; validation, cancellati
     } });
     const app = createApp({ model: primary, imageAnalysis: {
       key, timeoutMs: mode === "deadline" ? 80 : 10000,
-      candidates: () => [{ id: "primary", model: primary }, { id: "backup", model: backup }],
+      candidates: () => [{ id: "primary", model: primary, reasoningEffort: "high" }, { id: "backup", model: backup, reasoningEffort: "low" }],
     } });
     const res = await app.request(new Request("http://localhost/api/v1/problems/analyze-images", {
       method: "POST", signal: controller.signal,
@@ -905,6 +905,8 @@ test("worksheet fallback preserves pages and correlation; validation, cancellati
       assert.equal(res.status, 200);
       assert.equal((await res.json()).model, "backup");
       assert.equal(backup.doGenerateCalls[0].providerOptions?.aiTutor.attempt, 2);
+      assert.equal(primary.doGenerateCalls[0].providerOptions?.llm.reasoningEffort, "high");
+      assert.equal(backup.doGenerateCalls[0].providerOptions?.llm.reasoningEffort, "low");
       assert.deepEqual(backup.doGenerateCalls[0].prompt, primary.doGenerateCalls[0].prompt);
       const event = JSON.parse(logs.mock.calls.at(-1)!.arguments[0]);
       assert.deepEqual([event.event, event.requestId, event.jobId, event.reason], ["worksheet_model_fallback", res.headers.get("X-Request-Id"), other, "http_429"]);

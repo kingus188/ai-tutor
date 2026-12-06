@@ -3,6 +3,7 @@ import { getGlobalDispatcher } from "undici";
 import { RetryError } from "ai";
 import type { FilePart } from "ai";
 import { AppError } from "../../http/errors";
+import { isMiniMaxM4 } from "./reasoning";
 
 export function rethrowModelAppError(error: unknown): void {
   const lastError = RetryError.isInstance(error) ? error.lastError : error;
@@ -61,6 +62,8 @@ export function createChatModel({
         ...body,
         ...requestOverrides,
       };
+      if (body.reasoning_effort !== undefined)
+        request.reasoning_effort = body.reasoning_effort;
       // The SDK's max_tokens already includes the global and per-call limits.
       // A profile can tighten it, regardless of the spelling used by the gateway.
       const limits = [
@@ -72,9 +75,11 @@ export function createChatModel({
         (value): value is number =>
           typeof value === "number" && Number.isSafeInteger(value) && value > 0,
       );
-      const field = /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model)
-        ? "max_completion_tokens"
-        : "max_tokens";
+      const field =
+        isMiniMaxM4(model) ||
+        /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model)
+          ? "max_completion_tokens"
+          : "max_tokens";
       return limits.length
         ? { ...request, [field]: Math.min(...limits) }
         : request;

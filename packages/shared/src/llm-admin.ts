@@ -63,8 +63,34 @@ export interface LlmUsageStats {
 // 模型路由设置：order 为优先级，第一个已启用的是默认模型，其余依次兜底
 export type FeatureRoutes = Partial<Record<"chat" | "worksheet", string[]>>;
 
+export const taskOperations = [
+  "chat",
+  "memory",
+  "title",
+  "recognize",
+  "solve",
+  "worksheet",
+] as const;
+export type TaskOperation = (typeof taskOperations)[number];
+export const reasoningEfforts = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
+export interface TaskCandidate {
+  id: string;
+  reasoningEffort: ReasoningEffort;
+}
+export type TaskRoutes = Partial<Record<TaskOperation, TaskCandidate[]>>;
+
 export interface SaveLlmModelSettings {
   routes?: FeatureRoutes;
+  taskRoutes?: TaskRoutes;
   order: string[];
   disabled: string[];
   // 流式对话等待首字超过这么多秒就切换下一个模型；0 表示只在出错时切换
@@ -90,6 +116,7 @@ export interface LlmModelProfile {
   model: string;
   baseURL: string;
   apiKeyEnv: string;
+  supportedReasoningEfforts?: ReasoningEffort[];
 }
 
 export interface LlmModelsView {

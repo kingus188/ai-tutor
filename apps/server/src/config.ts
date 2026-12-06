@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { reasoningEfforts, type ReasoningEffort } from "@ai-tutor/shared";
 import { isIP } from "node:net";
 import {
   DEFAULT_TUTORING_MAX_CONCURRENT,
@@ -217,6 +218,7 @@ export interface ModelProfile {
   apiKey: string;
   apiKeyEnv: string;
   requestOverrides?: Record<string, unknown>;
+  supportedReasoningEfforts?: ReasoningEffort[];
 }
 
 export type Config = z.infer<typeof configSchema> & {
@@ -237,6 +239,7 @@ const profileSchema = z
       .regex(ENV_NAME, "apiKeyEnv 必须是环境变量名")
       .optional(),
     requestOverrides: z.record(z.string(), z.unknown()).optional(),
+    supportedReasoningEfforts: z.array(z.enum(reasoningEfforts)).optional(),
   })
   .strict();
 
@@ -301,6 +304,9 @@ function modelProfiles(
       baseURL: profile.baseURL ?? config.LLM_BASE_URL,
       apiKey,
       apiKeyEnv,
+      ...(profile.supportedReasoningEfforts && {
+        supportedReasoningEfforts: profile.supportedReasoningEfforts,
+      }),
       ...(profile.requestOverrides
         ? { requestOverrides: profile.requestOverrides }
         : {}),

@@ -1,6 +1,7 @@
 import type { wrapLanguageModel } from "ai";
 import { AppError } from "../../http/errors";
-import type { ModelSettingsStore } from "./model-settings";
+import { taskOperations, type ReasoningEffort } from "@ai-tutor/shared";
+import type { ModelCandidate, ModelSettingsStore } from "./model-settings";
 
 type Model = ReturnType<typeof wrapLanguageModel>;
 type CallOptions = Parameters<Model["doStream"]>[0];
@@ -15,11 +16,18 @@ const timeoutError = () =>
   new DOMException("首字等待超时，切换备用模型", "TimeoutError");
 
 // 调用方传入的标注里带上这是第几个尝试，调用记录据此统计兜底次数
-function attemptOptions(params: CallOptions, attempt: number): CallOptions {
+function attemptOptions(
+  params: CallOptions,
+  attempt: number,
+  effort?: ReasoningEffort,
+): CallOptions {
   return {
     ...params,
     providerOptions: {
       ...params.providerOptions,
+      ...(effort && {
+        llm: { ...params.providerOptions?.llm, reasoningEffort: effort },
+      }),
       aiTutor: { ...params.providerOptions?.aiTutor, attempt },
     },
   };
@@ -32,21 +40,31 @@ function canFallback(error: unknown, signal: AbortSignal | undefined) {
 }
 
 // 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不调用任何模型
-function plan(params: CallOptions, settings: ModelSettingsStore): string[] {
-  const requested = params.providerOptions?.aiTutor?.model;
-  const enabled = settings.candidates(
-    params.providerOptions?.aiTutor?.operation === "chat" ? "chat" : undefined,
+function plan(
+  params: CallOptions,
+  settings: ModelSettingsStore,
+): ModelCandidate[] {
+  const label = params.providerOptions?.aiTutor;
+  const task = taskOperations.find(
+    (operation) => operation === label?.operation,
   );
+  const requested =
+    label?.model ??
+    (task === "title" && !settings.get().taskRoutes?.title
+      ? label?.chatModel
+      : undefined);
+  const enabled = settings.candidates(task);
   if (!enabled.length)
     throw new AppError(503, "MODEL_UNAVAILABLE", "答疑模型暂不可用");
   if (typeof requested !== "string") return enabled;
-  if (!enabled.includes(requested))
+  const candidate = enabled.find((entry) => entry.id === requested);
+  if (!candidate)
     throw new AppError(
       400,
       "MODEL_UNAVAILABLE",
       "所选模型不可用，请换一个模型或不指定模型",
     );
-  return [requested];
+  return [candidate];
 }
 
 // 按管理员设置的优先级依次尝试已启用的模型。只在出第一个字之前切换：
@@ -71,12 +89,14 @@ export function createModelRouter(options: {
     supportedUrls: {},
 
     async doGenerate(params) {
-      const ids = plan(params, settings);
+      const candidates = plan(params, settings);
       let lastError: unknown;
-      for (const [index, id] of ids.entries()) {
+      for (const [index, { id, reasoningEffort }] of candidates.entries()) {
         params.abortSignal?.throwIfAborted();
         try {
-          return await model(id).doGenerate(attemptOptions(params, index + 1));
+          return await model(id).doGenerate(
+            attemptOptions(params, index + 1, reasoningEffort),
+          );
         } catch (error) {
           if (!canFallback(error, params.abortSignal)) throw error;
           lastError = error;
@@ -86,15 +106,15 @@ export function createModelRouter(options: {
     },
 
     async doStream(params) {
-      const ids = plan(params, settings);
+      const candidates = plan(params, settings);
       const waitMs = settings.get().fallbackAfterSeconds * 1000;
       let lastError: unknown;
-      for (const [index, id] of ids.entries()) {
+      for (const [index, { id, reasoningEffort }] of candidates.entries()) {
         params.abortSignal?.throwIfAborted();
-        const last = index === ids.length - 1;
+        const last = index === candidates.length - 1;
         const outcome = await attemptStream(
           model(id),
-          attemptOptions(params, index + 1),
+          attemptOptions(params, index + 1, reasoningEffort),
           last || waitMs <= 0 ? 0 : waitMs,
           last,
         );
