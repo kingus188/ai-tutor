@@ -46,6 +46,9 @@ export function createChatModel({
     name: "llm",
     apiKey,
     baseURL,
+    // Some providers (MiniMax) send stream usage only when asked via
+    // stream_options.include_usage; without it streamed calls log no tokens.
+    includeUsage: true,
     ...(dispatcher && {
       fetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const options = { ...init, dispatcher };

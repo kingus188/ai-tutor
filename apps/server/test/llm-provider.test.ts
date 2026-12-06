@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
-import { generateText, streamText } from "ai";
+import { generateText, streamText, wrapLanguageModel } from "ai";
 import { createChatModel } from "../src/infra/llm/ai-sdk";
+import { callLabel, callLogMiddleware, createCallLog } from "../src/infra/llm/call-log";
+import { testDatabase } from "./support/database";
 
 test("output token caps use the model's supported wire field for generation and streaming", async () => {
   const requests: Record<string, unknown>[] = [];
@@ -94,4 +96,46 @@ test("output token caps use the model's supported wire field for generation and 
       server.close((error) => (error ? reject(error) : resolve())),
     );
   }
+});
+
+test("streamed calls ask for usage and record the provider's token counts", async (t) => {
+  const requests: Record<string, unknown>[] = [];
+  // Like MiniMax: the usage chunk is sent only when stream_options.include_usage is set.
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const input = JSON.parse(body);
+    requests.push(input);
+    const chunks: unknown[] = [
+      { id: "test", choices: [{ index: 0, delta: { content: "2" }, finish_reason: null }] },
+      { id: "test", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ];
+    if (input.stream_options?.include_usage)
+      chunks.push({ id: "test", choices: [], usage: { prompt_tokens: 205, completion_tokens: 10, total_tokens: 215 } });
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const db = await testDatabase(t);
+  const log = createCallLog({ db });
+  const model = wrapLanguageModel({
+    model: createChatModel({ apiKey: "test-only", baseURL: `http://127.0.0.1:${address.port}/v1`, model: "MiniMax-M4" }),
+    middleware: callLogMiddleware({ log, modelId: "m4" }),
+  });
+  const result = streamText({ model, prompt: "1+1", providerOptions: callLabel("chat"), maxRetries: 0 });
+  assert.equal(await result.text, "2");
+  assert.deepEqual(requests[0]!.stream_options, { include_usage: true });
+  await log.flush();
+  const [row] = await db.query<Record<string, unknown>>("SELECT * FROM llm_calls");
+  assert.equal(row!.mode, "stream");
+  assert.equal(row!.status, "ok");
+  assert.equal(row!.input_tokens, 205);
+  assert.equal(row!.output_tokens, 10);
 });
