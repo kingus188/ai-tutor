@@ -293,7 +293,7 @@ test("requests a full worksheet transcription and intact diagram in initial and 
   const revision = {
     instruction: "Restore the original wording and diagram",
     scope: "questions",
-    questions: [{ ...draft, id, questionNumber: "13", statement: "按图作弧得 E 及角平分线 BF。" }],
+    questions: [{ ...draft, id, questionNumber: "13", dismissed: true, statement: "按图作弧得 E 及角平分线 BF。" }],
   };
   for (const body of [request, { ...request, revision }]) {
     const { app, model } = setup(
@@ -322,7 +322,30 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     assert.match(prompt, /do not summarize, paraphrase/i);
     assert.match(prompt, /entire diagram[^.]+labels/i);
     assert.doesNotMatch(prompt, /questionNumber|keep text concise/i);
-    if ("revision" in body) assert.match(prompt, /use original images/i);
+    if ("revision" in body) {
+      assert.match(prompt, /use original images/i);
+      assert.doesNotMatch(JSON.stringify(message?.content), /dismissed/);
+    }
+  }
+});
+
+test("fresh worksheet accepts an empty hint and refuses previous questions", async () => {
+  const revision = { scope: "worksheet", questions: [], instruction: "" };
+  assert.equal(analysisRequestSchema.safeParse({ ...request, revision: { ...revision, questions: [{ ...question, id: other }] } }).success, false);
+  const page = { ...request.images[0], width: 3, height: 2 };
+  for (const instruction of ["", "Collect the correct answer too"]) {
+    const correct = { ...question, outcome: "correct", studentAnswer: "2", evidence: "The visible answer is 2", includedByRequest: true };
+    const { app, model } = setup(JSON.stringify({ questions: [correct] }));
+    const response = await app.request("/api/v1/problems/analyze-images", {
+      method: "POST", headers: { "Content-Type": "application/x-ndjson", "X-Emenda-Analysis-Key": key },
+      body: [JSON.stringify({ pages: [{width: 3, height: 2}], revision: { ...revision, instruction } }), JSON.stringify(page)].join("\n"),
+    });
+    assert.equal(response.status, 200);
+    const prompt = JSON.stringify(model.doGenerateCalls[0].prompt);
+    const result = (await response.json()).questions[0];
+    assert.equal(result.includedByRequest, instruction ? true : undefined);
+    assert.match(prompt, /Analyze every page afresh/);
+    if (instruction) assert.ok(prompt.includes(instruction));
   }
 });
 
