@@ -46,8 +46,10 @@ const MAX_TITLE_CHARS = 80;
 const TITLE_TIMEOUT_MS = 60_000;
 
 interface TitleOptions {
-  /** The model the turn used, so the title comes from the same one. */
+  /** Offline backfill pins one model to bound provider calls. */
   modelId?: string;
+  /** A live turn inherits its chat selection only without a title route. */
+  chatModel?: string;
   /** The turn's photos: attached only by the offline backfill. */
   images?: FilePart[];
   /** Called before every model call (a shortening request included), to count or refuse it. */
@@ -83,7 +85,12 @@ export async function titleCandidate(
       model,
       maxRetries: 0,
       abortSignal: AbortSignal.timeout(TITLE_TIMEOUT_MS),
-      providerOptions: callLabel("title", modelId),
+      providerOptions: {
+        aiTutor: {
+          ...callLabel("title", modelId).aiTutor,
+          ...(options.chatModel && { chatModel: options.chatModel }),
+        },
+      },
       system,
       ...input,
     });
@@ -140,12 +147,12 @@ export async function generateConversationTitle(
   question: ReturnType<typeof firstQuestion>,
   answer: string,
   statements: string[],
-  modelId?: string,
+  chatModel?: string,
 ): Promise<string | null> {
   let title: string | null;
   try {
     title = await titleCandidate(model, question, answer, statements, {
-      modelId,
+      chatModel,
     });
   } catch (error) {
     // Still too long after shortening, or unprintable: the provisional title stays.

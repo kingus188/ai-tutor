@@ -99,15 +99,15 @@ test("settings normalise removed and new models, validate saves and keep an audi
   ]) await assert.rejects(first.save(input, { id: "u", name: "管理员" }), { code: "INVALID_REQUEST" });
   time += 1000;
   await first.save({ order: ["c", "a", "b"], disabled: ["a"], fallbackAfterSeconds: 20 }, { id: "u", name: "管理员" });
-  assert.deepEqual(first.candidates(), ["c", "b"]);
+  assert.deepEqual(first.candidates().map(entry => entry.id), ["c", "b"]);
   assert.deepEqual((await first.audit()).map((entry) => [entry.actor, entry.before.order, entry.after.order, entry.after.disabled]), [["管理员", ["a", "b", "c"], ["c", "a", "b"], ["a"]]]);
   // 重启后读取已保存设置；环境变量删掉 c、新增 d
   const reopened = await createModelSettings({ db, ids: ["a", "b", "d"] });
   assert.deepEqual(reopened.get(), { order: ["a", "b", "d"], disabled: ["a"], fallbackAfterSeconds: 20, updatedAt: new Date(time).toISOString(), updatedBy: "管理员" });
-  assert.deepEqual(reopened.candidates(), ["b", "d"]);
+  assert.deepEqual(reopened.candidates().map(entry => entry.id), ["b", "d"]);
   // 剩下的全被停用时不停服
   const onlyA = await createModelSettings({ db, ids: ["a"] });
-  assert.deepEqual(onlyA.candidates(), ["a"]);
+  assert.deepEqual(onlyA.candidates().map(entry => entry.id), ["a"]);
 });
 
 test("an audit write failure rolls back the model settings", async (t) => {
@@ -215,8 +215,8 @@ test("private model endpoints show profiles without keys, save settings with aud
     assert.doesNotMatch(text, /SECRET-KEY/);
     const body = JSON.parse(text);
     assert.deepEqual(body.profiles, [
-      { id: "qwen", label: "qwen", model: "qwen-model", baseURL: "https://provider.test/v1", apiKeyEnv: "LLM_API_KEY" },
-      { id: "doubao", label: "doubao", model: "doubao-model", baseURL: "https://provider.test/v1", apiKeyEnv: "DOUBAO_KEY" },
+      { id: "qwen", label: "qwen", model: "qwen-model", baseURL: "https://provider.test/v1", apiKeyEnv: "LLM_API_KEY", supportedReasoningEfforts: [] },
+      { id: "doubao", label: "doubao", model: "doubao-model", baseURL: "https://provider.test/v1", apiKeyEnv: "DOUBAO_KEY", supportedReasoningEfforts: [] },
     ]);
     assert.equal(body.maxFallbackAfterSeconds, 90);
     for (const invalid of [{ order: ["qwen"], disabled: [], fallbackAfterSeconds: 30 }, { order: ["doubao", "qwen"], disabled: [], fallbackAfterSeconds: 91 }, { order: ["doubao", "qwen"], disabled: ["doubao", "qwen"], fallbackAfterSeconds: 30 }, { order: ["doubao", "qwen"], disabled: [], fallbackAfterSeconds: 30, extra: 1 }])
@@ -280,21 +280,21 @@ test("chat and worksheet routes are independently persistent and legacy writes p
   const actor = { id: "operator", name: "operator" };
   const open = () => createModelSettings({ db, ids, worksheetModelId: "sol" });
   const settings = await open();
-  assert.deepEqual(settings.candidates("chat"), ids);
-  assert.deepEqual(settings.candidates("worksheet"), ["sol"]);
+  assert.deepEqual(settings.candidates("chat").map(entry => entry.id), ids);
+  assert.deepEqual(settings.candidates("worksheet").map(entry => entry.id), ["sol"]);
   const legacy = { order: ids, disabled: [], fallbackAfterSeconds: 30 };
   const routes = { chat: ["sol61", "m4"], worksheet: ["sol", "m4"] };
   await settings.save({ ...legacy, routes }, actor);
   await settings.save({ ...legacy, disabled: ["sol"] }, actor);
   const reopened = await open();
-  assert.deepEqual(reopened.candidates("chat"), routes.chat);
-  assert.deepEqual(reopened.candidates("worksheet"), ["m4"]);
+  assert.deepEqual(reopened.candidates("chat").map(entry => entry.id), routes.chat);
+  assert.deepEqual(reopened.candidates("worksheet").map(entry => entry.id), ["m4"]);
   for (const route of [["unknown"], ["sol", "sol"], []]) {
     await assert.rejects(reopened.save({ ...legacy, routes: { worksheet: route } }, actor));
   }
   await reopened.save({ ...legacy, routes: {} }, actor);
-  assert.deepEqual(reopened.candidates("worksheet"), ["sol"]);
-  assert.deepEqual(reopened.candidates("chat"), ids);
+  assert.deepEqual(reopened.candidates("worksheet").map(entry => entry.id), ["sol"]);
+  assert.deepEqual(reopened.candidates("chat").map(entry => entry.id), ids);
 });
 
 test("chat uses only its candidates and honors an explicit model; other operations keep global priority", async (t) => {

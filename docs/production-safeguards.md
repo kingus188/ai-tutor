@@ -1,12 +1,12 @@
 # 模型配置与请求保护
 
-需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv` 和 `requestOverrides`。密钥只从对应环境变量读取，不持久化或返回。
+需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv`、`supportedReasoningEfforts` 和 `requestOverrides`。密钥只从对应环境变量读取，不持久化或返回。
 
 默认每个客户端每分钟 30 次模型操作，单次输出最多 4,096 tokens，分别由 `LLM_REQUESTS_PER_MINUTE`、`LLM_MAX_OUTPUT_TOKENS` 配置。服务没有每日调用额度：花费上限在模型服务商处设置。旧版本的 `LLM_DAILY_CALL_LIMIT` 和模型的 `dailyCalls` 已移除，配置中仍出现时服务拒绝启动，提示删除。
 
 普通问答和整卷错题分析共用 `LLM_MAX_OUTPUT_TOKENS`，取值为 1 到 100000 的整数。若调用方或模型级 `requestOverrides` 指定更小的输出预算，发给供应商的请求采用其中的最小值。
 
-答疑按私有模型设置中的 `routes.chat` 选择端点，整卷按 `routes.worksheet` 选择。未配置这两项时，答疑使用全局已启用模型顺序，整卷使用 `QUESTION_INTAKE_MODEL`。配置示例和旧客户端的更新规则见 [API 文档](api.md#答疑与整卷的独立路由)。
+六类任务可以在私有模型设置的 `taskRoutes` 中分别指定主备端点及每个端点的思考档位。缺省时沿用旧规则，答疑使用 `routes.chat` 或全局已启用顺序，整卷使用 `routes.worksheet` 或 `QUESTION_INTAKE_MODEL`。配置示例和旧客户端的更新规则见 [API 文档](api.md#为每个任务的主备模型指定思考深度)。
 
 未指定 model 的流式答疑按对应顺序执行，首选失败或首字等待超时时切换；出字后不切换，避免拼接两份答案。固定 model 只尝试该模型。默认首字切换等待 60 秒，允许通过私有模型设置接口改为 0–90 秒；0 仅在出错时切换。最后一个模型仍受调用方取消约束，调用方需设置自己的请求预算。
 

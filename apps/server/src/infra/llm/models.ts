@@ -6,6 +6,7 @@ import { callLogMiddleware, type CallLog } from "./call-log";
 import { createModelRouter, type RoutedModels } from "./model-router";
 import { createModelSettings } from "./model-settings";
 import { llmOutputLimit } from "./output-limit";
+import { supportedEfforts } from "./reasoning";
 
 type ProviderModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 
@@ -69,6 +70,7 @@ export async function createModels(options: {
     db,
     worksheetModelId: options.worksheetModelId,
     ids: profiles.map((profile) => profile.id),
+    efforts: new Map(profiles.map((p) => [p.id, supportedEfforts(p)])),
     now,
   });
   const labels = new Map(
@@ -83,9 +85,11 @@ export async function createModels(options: {
     worksheetCandidates: () =>
       settings
         .candidates("worksheet")
-        .map((id) => ({ id, model: worksheetModels.get(id)! })),
+        .map((entry) => ({ ...entry, model: worksheetModels.get(entry.id)! })),
     catalog: () =>
-      settings.candidates("chat").map((id) => ({ id, label: labels.get(id)! })),
+      settings
+        .candidates("chat")
+        .map(({ id }) => ({ id, label: labels.get(id)! })),
     admin: { profiles, routed, settings },
   };
 }

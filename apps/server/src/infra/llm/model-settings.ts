@@ -3,7 +3,11 @@ import type {
   LlmModelSettings,
   LlmModelSettingsAudit,
   SaveLlmModelSettings,
+  TaskRoutes,
+  TaskOperation,
+  ReasoningEffort,
 } from "@ai-tutor/shared";
+import { taskOperations } from "@ai-tutor/shared";
 import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
@@ -12,10 +16,15 @@ export const DEFAULT_FALLBACK_AFTER_SECONDS = 60;
 // Keep the first-output wait below the caller's 110-second default budget.
 export const MAX_FALLBACK_AFTER_SECONDS = 90;
 
+export interface ModelCandidate {
+  id: string;
+  reasoningEffort?: ReasoningEffort;
+}
+
 export interface ModelSettingsStore {
   get(): LlmModelSettings;
   // 按优先级排列的已启用模型；第一个是默认模型，其余依次兜底
-  candidates(feature?: keyof FeatureRoutes): string[];
+  candidates(feature?: TaskOperation): ModelCandidate[];
   save(
     input: SaveLlmModelSettings,
     actor: { id: string; name: string },
@@ -30,6 +39,7 @@ type Stored = SaveLlmModelSettings;
 export async function createModelSettings(options: {
   db: Database;
   ids: string[];
+  efforts?: Map<string, ReasoningEffort[]>;
   worksheetModelId?: string;
   now?: () => number;
 }): Promise<ModelSettingsStore> {
@@ -58,14 +68,25 @@ export async function createModelSettings(options: {
       );
       // 环境变量改动后可能所有已启用的模型都不在了，宁可全部可用也不能停服
       const available = enabled.length ? enabled : current.order;
-      if (!feature) return available;
-      const override = current.routes?.[feature];
-      if (override) return override.filter((id) => enabled.includes(id));
+      const task = feature && current.taskRoutes?.[feature];
+      if (task)
+        return task.filter(
+          ({ id, reasoningEffort }) =>
+            enabled.includes(id) &&
+            options.efforts?.get(id)?.includes(reasoningEffort),
+        );
+      const override =
+        (feature === "chat" || feature === "worksheet") &&
+        current.routes?.[feature];
+      if (override)
+        return override
+          .filter((id) => enabled.includes(id))
+          .map((id) => ({ id }));
       if (feature === "worksheet") {
         const id = options.worksheetModelId;
-        return id && available.includes(id) ? [id] : [];
+        return id && available.includes(id) ? [{ id }] : [];
       }
-      return available;
+      return available.map((id) => ({ id }));
     },
     async save(input, actor) {
       const time = now();
@@ -76,10 +97,12 @@ export async function createModelSettings(options: {
           "SELECT value FROM llm_model_settings WHERE id=1",
         );
         const prior = normalize(parse(stored?.value), ids);
-        const next = validate(input, ids);
+        const next = validate(input, ids, options.efforts);
         // Older clients update only the global settings.
         if (input.routes === undefined && prior.routes)
           next.routes = prior.routes;
+        if (input.taskRoutes === undefined && prior.taskRoutes)
+          next.taskRoutes = prior.taskRoutes;
         const before = JSON.stringify(prior);
         const after = JSON.stringify(next);
         await tx.run(
@@ -143,10 +166,19 @@ function normalize(stored: Partial<Stored>, ids: string[]): Stored {
     if (Array.isArray(route)) routes[feature] = idsInOrder(route, ids);
   }
   const seconds = stored.fallbackAfterSeconds;
+  const taskRoutes: TaskRoutes = {};
+  for (const feature of taskOperations) {
+    const route = stored.taskRoutes?.[feature];
+    if (Array.isArray(route))
+      taskRoutes[feature] = route.filter(
+        (entry) => entry && ids.includes(entry.id),
+      );
+  }
   return {
     order,
     disabled,
     ...(Object.keys(routes).length ? { routes } : {}),
+    ...(Object.keys(taskRoutes).length ? { taskRoutes } : {}),
     fallbackAfterSeconds:
       Number.isInteger(seconds) &&
       seconds! >= 0 &&
@@ -160,8 +192,34 @@ function idsInOrder(route: string[], ids: string[]) {
   return [...new Set(route)].filter((id) => ids.includes(id));
 }
 
-function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
+function validate(
+  input: SaveLlmModelSettings,
+  ids: string[],
+  efforts?: Map<string, ReasoningEffort[]>,
+): Stored {
   const order = input.order;
+  for (const [task, route] of Object.entries(input.taskRoutes ?? {})) {
+    if (
+      !route.length ||
+      idsInOrder(
+        route.map((entry) => entry.id),
+        ids,
+      ).length !== route.length
+    )
+      throw new AppError(
+        400,
+        "INVALID_REQUEST",
+        `${task} 的模型列表须非空，且每个模型必须已登记并只出现一次`,
+      );
+    for (const { id, reasoningEffort } of route) {
+      if (!efforts?.get(id)?.includes(reasoningEffort))
+        throw new AppError(
+          400,
+          "INVALID_REQUEST",
+          `${task} 的模型 ${id} 不支持思考深度 ${reasoningEffort}`,
+        );
+    }
+  }
   for (const route of Object.values(input.routes ?? {})) {
     if (!route.length || idsInOrder(route, ids).length !== route.length)
       throw new AppError(
@@ -186,6 +244,9 @@ function validate(input: SaveLlmModelSettings, ids: string[]): Stored {
     throw new AppError(400, "INVALID_REQUEST", "至少要启用一个模型");
   return {
     ...(input.routes ? { routes: input.routes } : {}),
+    ...(input.taskRoutes && Object.keys(input.taskRoutes).length
+      ? { taskRoutes: input.taskRoutes }
+      : {}),
     order: [...order],
     disabled: order.filter((id) => input.disabled.includes(id)),
     fallbackAfterSeconds: input.fallbackAfterSeconds,

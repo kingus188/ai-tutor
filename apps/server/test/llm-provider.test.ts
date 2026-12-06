@@ -44,6 +44,7 @@ test("output token caps use the model's supported wire field for generation and 
       ["gpt-6", "max_completion_tokens"],
       ["gpt-9.1-mini", "max_completion_tokens"],
       ["o3-mini", "max_completion_tokens"],
+      ["MiniMax-M4", "max_completion_tokens"],
       ["gpt-4o", "max_tokens"],
       // 边界：只匹配 gpt-5 到 gpt-9 后紧跟 . 或 - 或结尾的名字
       ["gpt-10", "max_tokens"],
@@ -60,6 +61,7 @@ test("output token caps use the model's supported wire field for generation and 
         const options = {
           model,
           prompt: "1+1",
+          ...(name === "MiniMax-M4" && { providerOptions: { llm: { reasoningEffort: "xhigh" } } }),
           maxOutputTokens: 128,
           maxRetries: 0,
           abortSignal: AbortSignal.timeout(5000),
@@ -69,7 +71,7 @@ test("output token caps use the model's supported wire field for generation and 
           : (await generateText(options)).text;
         assert.equal(text, "2");
         const sent = requests.at(-1)!;
-        assert.equal(sent.reasoning_effort, "low");
+        assert.equal(sent.reasoning_effort, name === "MiniMax-M4" ? "xhigh" : "low");
         assert.equal(sent[field], 128, `${name}, streaming=${streaming}`);
         assert.equal(
           sent[field === "max_tokens" ? "max_completion_tokens" : "max_tokens"],

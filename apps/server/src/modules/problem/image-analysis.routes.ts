@@ -7,7 +7,10 @@ import {
 } from "ai";
 import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { WORKSHEET_REQUEST_MAX_BYTES } from "@ai-tutor/shared";
+import {
+  WORKSHEET_REQUEST_MAX_BYTES,
+  type ReasoningEffort,
+} from "@ai-tutor/shared";
 import { SUBJECT_CODES_DESCRIPTION } from "@ai-tutor/shared/question-meta";
 import { AppError } from "../../http/errors";
 import { DEFAULT_WORKSHEET_MAX_CONCURRENT } from "../../concurrency";
@@ -205,7 +208,11 @@ type WorksheetEnv = {
     deadline: AbortSignal;
   };
 };
-type WorksheetCandidate = { id: string; model: LanguageModel };
+type WorksheetCandidate = {
+  id: string;
+  model: LanguageModel;
+  reasoningEffort?: ReasoningEffort;
+};
 export interface ImageAnalysisDeps {
   key?: string;
   candidates?: () => WorksheetCandidate[];
@@ -520,7 +527,12 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
             messages: [{ role: "user", content }],
             abortSignal: signal,
             maxRetries: 0,
-            providerOptions: callLabel("worksheet", candidate.id, index + 1),
+            providerOptions: {
+              ...callLabel("worksheet", candidate.id, index + 1),
+              ...(candidate.reasoningEffort && {
+                llm: { reasoningEffort: candidate.reasoningEffort },
+              }),
+            },
           });
         } catch (error) {
           if (

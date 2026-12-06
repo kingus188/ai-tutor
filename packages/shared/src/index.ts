@@ -9,3 +9,4 @@ export type {
   TutoringChatRequest,
 } from "./schemas";
 export type * from "./llm-admin";
+export { reasoningEfforts, taskOperations } from "./llm-admin";

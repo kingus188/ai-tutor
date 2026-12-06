@@ -45,7 +45,29 @@ JSON requests are bounded to 8 MiB, except chat (128 MiB) and worksheet JSON (64
 
 每个列表只填写本功能需要的端点 ID，按顺序尝试；全局停用的端点会被跳过。列表不可为空、重复或引用未登记的 ID。已配置的路由没有可用端点时，该功能返回 503。答疑公开模型列表使用答疑顺序；请求显式指定其中一个模型时只尝试它。单题识别、单题解题和后台模型调用仍使用原有策略。
 
-旧客户端 PUT 时省略 `routes` 会保留已保存的功能路由。传入 `routes` 会整体替换这组覆盖，传 `{}` 清除全部覆盖。未覆盖的答疑继承全局顺序，未覆盖的整卷使用 `QUESTION_INTAKE_MODEL` 单端点。端点地址、思考强度、凭据引用仍由部署的 `LLM_MODELS` 定义，管理接口的路由调整即时生效并记录审计。
+旧客户端 PUT 时省略 `routes` 会保留已保存的功能路由。传入 `routes` 会整体替换这组覆盖，传 `{}` 清除全部覆盖。未覆盖的答疑继承全局顺序，未覆盖的整卷使用 `QUESTION_INTAKE_MODEL` 单端点。
+
+### 为每个任务的主备模型指定思考深度
+
+同一 PUT 请求可增加 `taskRoutes`。每个任务的第一项为主模型，其余依序兜底。每项必填该任务下的模型 ID 和思考档位。例如可保存以下请求。
+
+```json
+{
+  "order": ["sol61", "m4", "sol"],
+  "disabled": [],
+  "fallbackAfterSeconds": 60,
+  "taskRoutes": {
+    "chat": [{"id": "sol61", "reasoningEffort": "high"}, {"id": "m4", "reasoningEffort": "xhigh"}],
+    "title": [{"id": "m4", "reasoningEffort": "low"}]
+  }
+}
+```
+
+可配置 `chat`、`memory`、`title`、`recognize`、`solve` 和 `worksheet`。已配置任务仅尝试列表中启用且支持指定档位的端点。答疑、识题、解题请求点选模型时只调用本任务列表中的该端点。标题使用自己的列表，省略标题路由时才继承学生点选的答疑模型。学生模型列表仅显示答疑端点。
+
+管理接口 `GET /api/v1/llm/models` 的 `profiles[].supportedReasoningEfforts` 给出端点支持的档位。部署可在 `LLM_MODELS` 条目声明同名数组，例如 `["low","medium","high"]`。M4 自带五档，声明数组可进一步缩小可用范围。其他端点（含网关别名）未声明时仅认可旧配置中已有的思考档位。保存会拒绝重复、未知的模型和不支持的档位。新配置保存即生效并记录审计。
+
+省略 `taskRoutes` 会保留它，传入该字段会整体替换，传 `{}` 清除所有任务配置。未配置的任务继续使用原路由和模型级默认参数。已配置的任务优先于同名旧路由；每次调用的 `reasoning_effort` 取自实际选中的任务条目。输出预算沿用原有上限。
 
 ## Chat
 
