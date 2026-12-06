@@ -153,6 +153,7 @@ export function parseAnalysisOutput(
   text: string,
   sources: Set<string>,
   allowedIds?: Set<string>,
+  allowRequestedCollection = allowedIds !== undefined,
 ) {
   if (Buffer.byteLength(text) > 2 * 1024 * 1024)
     throw new OutputFailure("model_output_too_large");
@@ -186,7 +187,9 @@ export function parseAnalysisOutput(
       evidence,
       ...(allowedIds && id ? { id } : {}),
       // Collection on request answers a revision instruction; automatic analysis never sets it.
-      ...(allowedIds && includedByRequest ? { includedByRequest: true } : {}),
+      ...(allowRequestedCollection && includedByRequest
+        ? { includedByRequest: true }
+        : {}),
     }),
   );
 }
@@ -587,6 +590,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
           request.revision
             ? new Set(request.revision.questions.map((q) => q.id!))
             : undefined,
+          Boolean(request.revision?.instruction),
         ),
       };
       if (Buffer.byteLength(JSON.stringify(result)) > 2 * 1024 * 1024)

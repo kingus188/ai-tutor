@@ -333,14 +333,17 @@ test("fresh worksheet accepts an empty hint and refuses previous questions", asy
   const revision = { scope: "worksheet", questions: [], instruction: "" };
   assert.equal(analysisRequestSchema.safeParse({ ...request, revision: { ...revision, questions: [{ ...question, id: other }] } }).success, false);
   const page = { ...request.images[0], width: 3, height: 2 };
-  for (const instruction of ["", "Read the continuation on page two"]) {
-    const { app, model } = setup();
+  for (const instruction of ["", "Collect the correct answer too"]) {
+    const correct = { ...question, outcome: "correct", studentAnswer: "2", evidence: "The visible answer is 2", includedByRequest: true };
+    const { app, model } = setup(JSON.stringify({ questions: [correct] }));
     const response = await app.request("/api/v1/problems/analyze-images", {
       method: "POST", headers: { "Content-Type": "application/x-ndjson", "X-Emenda-Analysis-Key": key },
       body: [JSON.stringify({ pages: [{width: 3, height: 2}], revision: { ...revision, instruction } }), JSON.stringify(page)].join("\n"),
     });
     assert.equal(response.status, 200);
     const prompt = JSON.stringify(model.doGenerateCalls[0].prompt);
+    const result = (await response.json()).questions[0];
+    assert.equal(result.includedByRequest, instruction ? true : undefined);
     assert.match(prompt, /Analyze every page afresh/);
     if (instruction) assert.ok(prompt.includes(instruction));
   }
