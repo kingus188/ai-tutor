@@ -28,6 +28,18 @@ const question = {
   evidence: "",
   regions: [region],
 };
+test("optional composition keeps reading order, rejects invalid indices, and drops merged layouts", () => {
+  const revised = { ...question, regions: [region, { ...region, sourceId: other }] };
+  const sources = new Set([source, other]);
+  const parse = (rows: number[][], q = revised) =>
+    parseAnalysisOutput(JSON.stringify({ questions: [{ ...q, composition: { rows } }] }), sources);
+  assert.deepEqual(parse([[1, 0]])[0].composition, { rows: [[1, 0]] });
+  assert.deepEqual(parse([[1, 0]])[0].regions.map((r) => r.sourceId), [source, other]);
+  for (const rows of [[[0, 0]], [[0]], [[0, 2]], [[0], [], [1]]]) assert.throws(() => parse(rows));
+  const merged = parse([[0, 1]], { ...revised, regions: [region, { ...region, x0: 0.01 }] })[0];
+  assert.equal(merged.regions.length, 1);
+  assert.equal(merged.composition, undefined);
+});
 const key = "k".repeat(32);
 const request = {
   grade: 3,
