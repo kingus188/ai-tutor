@@ -311,7 +311,7 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     const result = (await response.json()).questions[0];
     assert.equal("questionNumber" in result, false);
     assert.equal(result.statement, fullStatement);
-    assert.deepEqual(result.regions, regions);
+    assert.deepEqual(result.regions, [{ ...region, y1: 0.51 }]);
 
     const message = model.doGenerateCalls[0]?.prompt.find(
       (entry) => entry.role === "user",
@@ -321,6 +321,8 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     assert.match(prompt, /transcribe the complete printed question/i);
     assert.match(prompt, /do not summarize, paraphrase/i);
     assert.match(prompt, /entire diagram[^.]+labels/i);
+    assert.match(prompt, /fewest regions that cover the complete question/i);
+    assert.match(prompt, /only for a specific character or passage/i);
     assert.doesNotMatch(prompt, /questionNumber|keep text concise/i);
     if ("revision" in body) {
       assert.match(prompt, /use original images/i);
@@ -436,6 +438,51 @@ test("keeps front/back reading order and unknown without fabricated attempt", ()
   assert.deepEqual(result[0].regions, regions);
   assert.equal(result[0].studentAnswer, null);
   assert.equal(result[0].outcome, "unknown");
+});
+test("joins near same-page fragments transitively and preserves source order", () => {
+  const regions = [
+    { ...region, x0: 0.1, y0: 0.51, x1: 0.4, y1: 0.6 },
+    { ...region, x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
+    { ...region, sourceId: other, x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
+    { ...region, x0: 0.1, y0: 0.31, x1: 0.4, y1: 0.5 },
+  ];
+  const result = parseAnalysisOutput(
+    JSON.stringify({ questions: [{ ...question, regions }] }),
+    new Set([source, other]),
+  );
+  assert.deepEqual(result[0].regions, [
+    { ...region, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.61 },
+    { ...region, sourceId: other, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.31 },
+  ]);
+});
+
+test("joins regions at the exact normalized threshold", () => {
+  const regions = [
+    { ...region, x0: 0.1, y0: 0.2, x1: 0.285, y1: 0.3 },
+    { ...region, x0: 0.3, y0: 0.2, x1: 0.4, y1: 0.3 },
+  ];
+  const result = parseAnalysisOutput(
+    JSON.stringify({ questions: [{ ...question, regions }] }),
+    new Set([source]),
+  );
+  assert.deepEqual(result[0].regions, [
+    { ...region, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.31 },
+  ]);
+});
+
+test("keeps separated regions and clamps padding at page edges", () => {
+  const regions = [
+    { ...region, x0: 0.1, y0: 0.4, x1: 0.4, y1: 1 },
+    { ...region, x0: 0, y0: 0, x1: 0.4, y1: 0.2 },
+  ];
+  const result = parseAnalysisOutput(
+    JSON.stringify({ questions: [{ ...question, regions }] }),
+    new Set([source]),
+  );
+  assert.deepEqual(result[0].regions, [
+    { ...region, x0: 0.09, y0: 0.39, x1: 0.41, y1: 1 },
+    { ...region, x0: 0, y0: 0, x1: 0.41, y1: 0.21 },
+  ]);
 });
 test("rejects malformed outputs, foreign sources and unsupported confident judgments", () => {
   for (const output of [
