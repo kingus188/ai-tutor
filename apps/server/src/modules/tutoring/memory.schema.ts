@@ -1,8 +1,15 @@
 import { z } from "zod";
 
-const content = z.string().trim().min(1).max(400);
+// The learning pass states the same bounds in its prompt.
+export const MAX_CONTENT_CHARS = 400;
+export const MAX_SOURCE_QUOTE_CHARS = 200;
+export const MAX_PLAN_OPERATIONS = 3;
+
+const content = z.string().trim().min(1).max(MAX_CONTENT_CHARS);
 const kind = z.enum(["fact", "inference"]);
-const evidence = { sourceQuote: z.string().min(1).max(200) };
+const evidence = {
+  sourceQuote: z.string().min(1).max(MAX_SOURCE_QUOTE_CHARS),
+};
 const target = { id: z.string().uuid(), version: z.number().int().positive() };
 export const memoryEditSchema = z.object({
   content,
@@ -24,7 +31,7 @@ export const memoryPlanSchema = z
       z.object({ action: z.literal("invalidate"), ...target, ...evidence }),
     ]),
   )
-  .max(3);
+  .max(MAX_PLAN_OPERATIONS);
 export type MemoryPlan = z.infer<typeof memoryPlanSchema>;
 export type MemoryEdit = z.infer<typeof memoryEditSchema>;
 export interface TutorMemory {

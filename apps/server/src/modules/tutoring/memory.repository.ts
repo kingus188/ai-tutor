@@ -3,6 +3,9 @@ import type { Database, Queryable } from "../../infra/db/database";
 import { AppError } from "../../http/errors";
 import type { MemoryEdit, MemoryPlan, TutorMemory } from "./memory.schema";
 
+// Active memories kept per owner; the listing and the write guard share it.
+const MAX_ACTIVE_MEMORIES = 50;
+
 export interface MemorySource {
   conversationId: string;
   position: number;
@@ -91,7 +94,7 @@ export class MemoryRepository {
     const q = tx ?? this.db;
     return (
       await q.query<Record<string, unknown>>(
-        "SELECT * FROM agent_memories WHERE owner_id=$1 AND status='active' ORDER BY updated_at DESC,seq DESC LIMIT 50",
+        `SELECT * FROM agent_memories WHERE owner_id=$1 AND status='active' ORDER BY updated_at DESC,seq DESC LIMIT ${MAX_ACTIVE_MEMORIES}`,
         [owner],
       )
     ).map((row) => ({
@@ -212,7 +215,7 @@ export class MemoryRepository {
             "SELECT count(*) AS n FROM agent_memories WHERE owner_id=$1 AND status='active'",
             [owner],
           );
-          if (Number(count!.n) >= 50)
+          if (Number(count!.n) >= MAX_ACTIVE_MEMORIES)
             throw new AppError(
               409,
               "MEMORY_LIMIT",
