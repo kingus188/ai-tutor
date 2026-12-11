@@ -11,6 +11,7 @@ import {
 } from "@ai-tutor/shared/question-meta";
 import { z } from "zod";
 import { LEARNING_TOKEN_HEADER, learningBaseUrl } from "./learning-tools";
+import { readCallbackJson } from "./learning-response";
 
 // Shared with the background question organizer so both validate the same shape.
 export const questionInputSchema = z
@@ -297,36 +298,8 @@ export function questionTools(
                 ]),
               },
             );
-            if (
-              !response.ok ||
-              !/^application\/json(?:;|$)/i.test(
-                response.headers.get("Content-Type") ?? "",
-              )
-            )
-              throw new Error("Invalid preparation response");
-            const reader = response.body?.getReader();
-            if (!reader) throw new Error("Missing preparation response");
-            const parts: Uint8Array[] = [];
-            let size = 0;
-            try {
-              for (;;) {
-                const chunk = await reader.read();
-                if (chunk.done) break;
-                size += chunk.value.byteLength;
-                if (size > 8 * 1024 * 1024)
-                  throw new Error("Preparation response exceeds budget");
-                parts.push(chunk.value);
-              }
-            } finally {
-              await reader.cancel().catch(() => {});
-              reader.releaseLock();
-            }
             const result = preparedSchema.parse(
-              JSON.parse(
-                new TextDecoder("utf-8", { fatal: true }).decode(
-                  Buffer.concat(parts),
-                ),
-              ),
+              await readCallbackJson(response, 8 * 1024 * 1024),
             );
             abortSignal?.throwIfAborted();
             if (
