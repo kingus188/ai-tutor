@@ -8,6 +8,16 @@ z.config(z.locales.zhCN());
 // 单图传输上限包含 data URL 前缀和 Base64；不代表像素或视觉 token 上限。
 const IMAGE_DATA_URL_MAX_CHARS = 6_000_000;
 const CONVERSATION_MAX_MESSAGES = 80;
+// 老师回复的长度上限。
+const ASSISTANT_MESSAGE_MAX_CHARS = 20_000;
+// 本轮可一次发送的用户消息条数上限。
+const TURN_SIZE_MAX = 9;
+// 学生背景字段的长度上限。
+const GRADE_MAX = 12;
+const GRADE_NAME_MAX_CHARS = 40;
+const DISPLAY_NAME_MAX_CHARS = 100;
+// 单张聊天图片解码后的字节上限。
+const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const imageDataUrlSchema = z
   .string()
@@ -70,7 +80,9 @@ export const chatImageSchema = z
     let end = value.length;
     while (end > start && value[end - 1] === "=") end--;
     const chars = end - start;
-    return chars % 4 !== 1 && Math.floor((chars * 3) / 4) <= 10 * 1024 * 1024;
+    return (
+      chars % 4 !== 1 && Math.floor((chars * 3) / 4) <= CHAT_IMAGE_MAX_BYTES
+    );
   }, "聊天图片超过单张限制或编码无效");
 
 /**
@@ -102,7 +114,7 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
     role: z.literal("assistant"),
     content: z
       .string()
-      .max(20_000, "老师回复太长了，请开启新对话")
+      .max(ASSISTANT_MESSAGE_MAX_CHARS, "老师回复太长了，请开启新对话")
       .transform(withoutNul),
     image: chatImageSchema.optional(),
   }),
@@ -110,9 +122,9 @@ export const chatMessageSchema = z.discriminatedUnion("role", [
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 
 export const studentContextSchema = z.object({
-  grade: z.number().int().min(0).max(12).optional(),
-  gradeName: z.string().max(40).optional(),
-  displayName: z.string().max(100).optional(),
+  grade: z.number().int().min(0).max(GRADE_MAX).optional(),
+  gradeName: z.string().max(GRADE_NAME_MAX_CHARS).optional(),
+  displayName: z.string().max(DISPLAY_NAME_MAX_CHARS).optional(),
 });
 export type StudentContext = z.infer<typeof studentContextSchema>;
 
@@ -125,7 +137,7 @@ export const tutoringChatRequestSchema = z
       .array(chatMessageSchema)
       .min(1, "消息不能为空")
       .max(CONVERSATION_MAX_MESSAGES, "这道题聊得太久了，请换一道题重新开始"),
-    turnSize: z.number().int().min(1).max(9).optional(),
+    turnSize: z.number().int().min(1).max(TURN_SIZE_MAX).optional(),
     // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
     reasoning: z.boolean().optional(),
     model: modelIdSchema,
@@ -137,6 +149,6 @@ export const tutoringChatRequestSchema = z
         request.messages
           .slice(-request.turnSize)
           .every((message) => message.role === "user")),
-    "本轮仅支持 1 至 9 条用户消息",
+    `本轮仅支持 1 至 ${TURN_SIZE_MAX} 条用户消息`,
   );
 export type TutoringChatRequest = z.infer<typeof tutoringChatRequestSchema>;
