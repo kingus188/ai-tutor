@@ -1,10 +1,10 @@
 import { tool, type FilePart, type ModelMessage } from "ai";
 import { z } from "zod";
-import { modelImage } from "./model-image";
+import { CROP_COORDINATE_SCALE, modelImage } from "./model-image";
 
 export const chatPhotoBytes = 4 * 1024 * 1024;
 export const chatPhotoPixels = 2560 * 1920;
-const coordinate = z.number().int().min(0).max(1000);
+const coordinate = z.number().int().min(0).max(CROP_COORDINATE_SCALE);
 
 // Chat Completions serializes tool responses as text. Send the actual crops
 // in a user image message after acknowledging every call in the tool message.
