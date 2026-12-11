@@ -9,8 +9,19 @@ import { callLabel } from "../../infra/llm/call-log";
 import type { ConversationRepository } from "./conversation.repository";
 import { QuestionDraft, questionInputSchema } from "./question-tools";
 
+/** Questions recorded per organization run. */
+const MAX_ORGANIZED_QUESTIONS = 10;
+/** How often the worker looks for a pending organization job. */
+const POLL_INTERVAL_MS = 3000;
+/** Budget for one organization attempt before it is abandoned. */
+const ORGANIZE_TIMEOUT_MS = 25_000;
+/** Payload size the worker may organize without live image preparation. */
+const SOURCE_PAYLOAD_MAX_BYTES = 64 * 1024;
+/** Budget for the prepared export of one job. */
+const EXPORT_MAX_BYTES = 20 * 1024 * 1024;
+
 // Same field meaning as the live recording tool's JSON schema, so the two cannot drift.
-const proposal = z.array(questionInputSchema).max(10);
+const proposal = z.array(questionInputSchema).max(MAX_ORGANIZED_QUESTIONS);
 
 /** Consume durable work independently of the chat stream, using existing configured models. */
 export class QuestionOrganizer {
@@ -27,7 +38,7 @@ export class QuestionOrganizer {
     if (this.timer) return;
     this.timer = setInterval(() => {
       void this.run();
-    }, 3000);
+    }, POLL_INTERVAL_MS);
     this.timer.unref();
     void this.run();
   }
@@ -59,7 +70,7 @@ export class QuestionOrganizer {
     try {
       const signal = AbortSignal.any([
         this.stopSignal.signal,
-        AbortSignal.timeout(25_000),
+        AbortSignal.timeout(ORGANIZE_TIMEOUT_MS),
       ]);
       const revision = await this.repository.questions.revision(
         owner,
@@ -89,7 +100,7 @@ export class QuestionOrganizer {
         // Image preparation requires the live capability; a later worker cannot invent it.
         if (
           messages[position]?.image ||
-          Buffer.byteLength(JSON.stringify(data)) > 64 * 1024
+          Buffer.byteLength(JSON.stringify(data)) > SOURCE_PAYLOAD_MAX_BYTES
         )
           throw new Error("Question sources require live preparation");
         const response = await generateText({
@@ -143,7 +154,7 @@ export class QuestionOrganizer {
         assets,
         sources,
       });
-      if (Buffer.byteLength(result) > 20 * 1024 * 1024)
+      if (Buffer.byteLength(result) > EXPORT_MAX_BYTES)
         throw new Error("Question export exceeds budget");
       await this.repository.questions.finishJob(
         id,
