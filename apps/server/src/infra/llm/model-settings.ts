@@ -12,6 +12,8 @@ import type { Database } from "../db/database";
 import { AppError } from "../../http/errors";
 
 export const DEFAULT_FALLBACK_AFTER_SECONDS = 60;
+// Audit entries returned when the caller asks for none in particular.
+const DEFAULT_AUDIT_LIMIT = 20;
 // 要给备用模型留出出字时间：调用方的首字等待常见为 110 秒（如 Ruoyu.study），
 // Keep the first-output wait below the caller's 110-second default budget.
 export const MAX_FALLBACK_AFTER_SECONDS = 90;
@@ -121,7 +123,7 @@ export async function createModelSettings(options: {
       updatedBy = actor.name;
       return view();
     },
-    async audit(limit = 20) {
+    async audit(limit = DEFAULT_AUDIT_LIMIT) {
       return (
         await db.query<{
           at: number;

@@ -19,6 +19,14 @@ import {
 
 const TEST_PROMPT = "请只回答：1+1 等于几？";
 const TEST_TIMEOUT_MS = 60_000;
+// Model ids are short slugs; a settings list names at most this many models.
+const MODEL_ID_MAX_CHARS = 32;
+const MAX_MODELS = 20;
+// The usage window the admin API reports on.
+const DEFAULT_STATS_HOURS = 24;
+const MAX_STATS_HOURS = 720;
+// Only the beginning of a model test reply is returned.
+const MAX_TEST_REPLY_CHARS = 200;
 
 export interface LlmAdminModels {
   profiles: ModelProfile[];
@@ -27,7 +35,10 @@ export interface LlmAdminModels {
   actor: { id: string; name: string };
 }
 
-const featureRoute = z.array(z.string().max(32)).min(1).max(20);
+const featureRoute = z
+  .array(z.string().max(MODEL_ID_MAX_CHARS))
+  .min(1)
+  .max(MAX_MODELS);
 const saveSettings = z
   .object({
     taskRoutes: z
@@ -36,12 +47,12 @@ const saveSettings = z
         z
           .array(
             z.strictObject({
-              id: z.string().max(32),
+              id: z.string().max(MODEL_ID_MAX_CHARS),
               reasoningEffort: z.enum(reasoningEfforts),
             }),
           )
           .min(1)
-          .max(20),
+          .max(MAX_MODELS),
       )
       .optional(),
     routes: z
@@ -51,8 +62,8 @@ const saveSettings = z
       })
       .strict()
       .optional(),
-    order: z.array(z.string().max(32)).max(20),
-    disabled: z.array(z.string().max(32)).max(20),
+    order: z.array(z.string().max(MODEL_ID_MAX_CHARS)).max(MAX_MODELS),
+    disabled: z.array(z.string().max(MODEL_ID_MAX_CHARS)).max(MAX_MODELS),
     fallbackAfterSeconds: z
       .number()
       .int()
@@ -68,7 +79,14 @@ export function llmAdminRoutes(options: {
 }): Hono {
   const router = new Hono().get("/usage", async (c) => {
     const parsed = z
-      .object({ hours: z.coerce.number().int().min(1).max(720).default(24) })
+      .object({
+        hours: z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_STATS_HOURS)
+          .default(DEFAULT_STATS_HOURS),
+      })
       .safeParse(c.req.query());
     if (!parsed.success)
       throw new AppError(400, "INVALID_REQUEST", "统计时间范围不正确");
@@ -116,7 +134,7 @@ export function llmAdminRoutes(options: {
       error,
       firstOutputMs,
       durationMs: Date.now() - started,
-      reply: reply.slice(0, 200),
+      reply: reply.slice(0, MAX_TEST_REPLY_CHARS),
     });
     try {
       const stream = streamText({

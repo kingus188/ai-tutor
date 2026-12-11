@@ -17,6 +17,11 @@ interface RateLimitOptions {
 
 const WINDOW_MS = 60_000;
 const MAX_CLIENTS = 10_000;
+// Requests allowed per minute when the deployment configures no limit.
+const DEFAULT_REQUESTS_PER_MINUTE = 30;
+// The Retry-After header counts whole seconds and never announces less than one.
+const MS_PER_SECOND = 1000;
+const MIN_RETRY_AFTER_SECONDS = 1;
 const MODEL_PATHS = new Set([
   `${API_PREFIX}/problems/recognize`,
   `${API_PREFIX}/problems/solve`,
@@ -31,7 +36,7 @@ const RESUME_PATH = new RegExp(
 export function llmRateLimit(
   options: RateLimitOptions = {},
 ): MiddlewareHandler {
-  const limit = options.requestsPerMinute ?? 30;
+  const limit = options.requestsPerMinute ?? DEFAULT_REQUESTS_PER_MINUTE;
   const now = options.now ?? Date.now;
   // shortcut: counters are per process; use a shared gateway before running multiple instances.
   const clients = new Map<string, { count: number; expiresAt: number }>();
@@ -73,8 +78,10 @@ export function llmRateLimit(
         "Retry-After",
         String(
           Math.max(
-            1,
-            Math.ceil(((bucket?.expiresAt ?? nextCleanup) - time) / 1000),
+            MIN_RETRY_AFTER_SECONDS,
+            Math.ceil(
+              ((bucket?.expiresAt ?? nextCleanup) - time) / MS_PER_SECOND,
+            ),
           ),
         ),
       );
