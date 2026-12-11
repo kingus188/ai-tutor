@@ -12,16 +12,21 @@ import { AppError } from "../../http/errors";
 
 export const CALL_LOG_RETENTION_DAYS = 30;
 const DAY_MS = 86_400_000;
-const PRUNE_INTERVAL_MS = 3_600_000;
+const HOUR_MS = 3_600_000;
+/** The prune cadence is one hour. */
+const PRUNE_INTERVAL_MS = HOUR_MS;
 const STATS_ROW_LIMIT = 200_000;
 const RECENT_LIMIT = 50;
+const DEFAULT_ATTEMPT = 1;
+const P50 = 0.5;
+const P90 = 0.9;
 
 // 调用方用 providerOptions.aiTutor 标注用途；model 表示只用指定的模型，不自动切换。
 // openai-compatible 只读取自己的命名空间（llm），这个标注不会发给模型服务商。
 export function callLabel(
   operation: LlmOperation,
   model?: string,
-  attempt = 1,
+  attempt = DEFAULT_ATTEMPT,
 ) {
   return { aiTutor: { operation, attempt, ...(model ? { model } : {}) } };
 }
@@ -117,7 +122,7 @@ export function createCallLog(options: {
     },
     async stats(hours) {
       const time = now();
-      const since = time - hours * 3_600_000;
+      const since = time - hours * HOUR_MS;
       const rows = await db.query<Row>(
         `SELECT * FROM llm_calls WHERE at >= $1 ORDER BY at, id LIMIT ${STATS_ROW_LIMIT}`,
         [since],
@@ -169,10 +174,10 @@ function modelStats(rows: Row[]): LlmModelStats[] {
       errors: items.filter((row) => row.status === "error").length,
       cancelled: items.filter((row) => row.status === "cancelled").length,
       fallbacks: items.filter((row) => row.attempt > 1).length,
-      firstOutputP50Ms: percentile(firstOutput, 0.5),
-      firstOutputP90Ms: percentile(firstOutput, 0.9),
-      durationP50Ms: percentile(durations, 0.5),
-      durationP90Ms: percentile(durations, 0.9),
+      firstOutputP50Ms: percentile(firstOutput, P50),
+      firstOutputP90Ms: percentile(firstOutput, P90),
+      durationP50Ms: percentile(durations, P50),
+      durationP90Ms: percentile(durations, P90),
       inputTokens: sum(items.map((row) => row.input_tokens)),
       outputTokens: sum(items.map((row) => row.output_tokens)),
     };
@@ -236,7 +241,7 @@ function label(params: Params) {
   const attempt =
     typeof options?.attempt === "number" && options.attempt > 0
       ? options.attempt
-      : 1;
+      : DEFAULT_ATTEMPT;
   return { operation, attempt };
 }
 

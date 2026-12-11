@@ -3,6 +3,19 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import type { MiddlewareHandler } from "hono";
 import { AppError } from "../../http/errors";
 
+/** isIP() family code of an IPv4 address. */
+const IPV4_FAMILY = 4;
+/** isIP() family code of an IPv6 address. */
+const IPV6_FAMILY = 6;
+/** Highest prefix length of an IPv4 CIDR block. */
+const IPV4_MAX_PREFIX = 32;
+/** Highest prefix length of an IPv6 CIDR block. */
+const IPV6_MAX_PREFIX = 128;
+/** Rejected sources kept in memory before the throttle log is reset. */
+const LOG_SOURCE_LIMIT = 1000;
+/** How long a rejected source stays out of the log. */
+const LOG_THROTTLE_MS = 60_000;
+
 // RUOYU_COMPAT_ALLOWED_IPS 的单项：IP 地址或 CIDR 网段，例如 10.20.0.25、192.168.31.0/24
 export function isAllowedClientEntry(entry: string): boolean {
   const [address, prefix, extra] = entry.split("/");
@@ -10,7 +23,10 @@ export function isAllowedClientEntry(entry: string): boolean {
   if (family === 0 || extra !== undefined) return false;
   if (prefix === undefined) return true;
   if (!/^\d{1,3}$/.test(prefix)) return false;
-  return Number(prefix) <= (family === 4 ? 32 : 128);
+  return (
+    Number(prefix) <=
+    (family === IPV4_FAMILY ? IPV4_MAX_PREFIX : IPV6_MAX_PREFIX)
+  );
 }
 
 export function isLoopbackAddress(address: string): boolean {
@@ -22,7 +38,7 @@ export function createAllowedClients(entries: string[]): BlockList {
   const list = new BlockList();
   for (const entry of entries) {
     const [address, prefix] = entry.split("/");
-    const type = isIP(address) === 6 ? "ipv6" : "ipv4";
+    const type = isIP(address) === IPV6_FAMILY ? "ipv6" : "ipv4";
     if (prefix === undefined) list.addAddress(address, type);
     else list.addSubnet(address, Number(prefix), type);
   }
@@ -35,7 +51,7 @@ export function isAllowedClient(list: BlockList, address: string): boolean {
   if (isLoopbackAddress(normalized)) return true;
   const family = isIP(normalized);
   if (family === 0) return false;
-  return list.check(normalized, family === 6 ? "ipv6" : "ipv4");
+  return list.check(normalized, family === IPV6_FAMILY ? "ipv6" : "ipv4");
 }
 
 // 双栈监听时 IPv4 客户端会显示成 ::ffff:a.b.c.d
@@ -55,8 +71,8 @@ export function allowedClientsOnly(list: BlockList): MiddlewareHandler {
       const source = peer ?? "unknown";
       const now = Date.now();
       if ((logged.get(source) ?? 0) <= now) {
-        if (logged.size >= 1000) logged.clear();
-        logged.set(source, now + 60_000);
+        if (logged.size >= LOG_SOURCE_LIMIT) logged.clear();
+        logged.set(source, now + LOG_THROTTLE_MS);
         console.warn(
           `Ruoyu compatibility rejected client ${source}; check RUOYU_COMPAT_ALLOWED_IPS`,
         );
