@@ -1,9 +1,16 @@
 import { AppError } from "../../http/errors";
 
 export const originalStreamMedia = /^application\/x-ndjson(?:\s*;|$)/i;
+// One worksheet upload is a manifest line plus at most 30 page lines.
+export const MAX_WORKSHEET_PAGES = 30;
+const MAX_LINES = MAX_WORKSHEET_PAGES + 1;
+// A page line carries the page data plus room for its JSON envelope.
+const PAGE_DATA_BYTES = 20 * 1024 * 1024;
+const PAGE_ENVELOPE_BYTES = 128 * 1024;
 const manifestLimit = 8 * 1024 * 1024;
-export const pageLineLimit = 20 * 1024 * 1024 + 128 * 1024;
-export const originalStreamLimit = manifestLimit + 30 * pageLineLimit + 31;
+export const pageLineLimit = PAGE_DATA_BYTES + PAGE_ENVELOPE_BYTES;
+export const originalStreamLimit =
+  manifestLimit + MAX_WORKSHEET_PAGES * pageLineLimit + MAX_LINES;
 
 // Split on wire bytes. Never buffer a whole worksheet or let an unterminated line grow indefinitely.
 export async function* worksheetLines(
@@ -25,7 +32,10 @@ export async function* worksheetLines(
         const end = value.indexOf(10, start);
         const part = value.subarray(start, end === -1 ? value.length : end);
         const size = length + part.length;
-        if (lines >= 31 || size > (lines ? pageLineLimit : manifestLimit))
+        if (
+          lines >= MAX_LINES ||
+          size > (lines ? pageLineLimit : manifestLimit)
+        )
           throw new AppError(413, "PAYLOAD_TOO_LARGE", "试卷上传超过限制");
         reserve(size);
         if (size > buffer.length) {

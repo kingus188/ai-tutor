@@ -19,6 +19,7 @@ import {
   originalStreamMedia,
   originalStreamLimit,
   pageLineLimit,
+  MAX_WORKSHEET_PAGES,
 } from "./worksheet-originals";
 import { modelImage, pagePixelLimit } from "../../infra/llm/model-image";
 import { imagePart, rethrowModelAppError } from "../../infra/llm/ai-sdk";
@@ -29,6 +30,27 @@ import {
   WORKSHEET_MODEL_PIXELS,
   worksheetImageDimensions,
 } from "./worksheet-image-dimensions";
+
+// Limits of the worksheet analysis contract, shared by the request schema,
+// the page upload and the model output checks.
+const MAX_SUBJECT_CODE = 9;
+const MAX_GRADE = 12;
+const MAX_STATEMENT_CHARS = 8000;
+const MAX_ANSWER_CHARS = 16000;
+const MAX_INSTRUCTION_CHARS = 4000;
+const MAX_PAGE_REGIONS = 256;
+// The page payload is compared as base64 characters, as the request schema sees it.
+const MAX_PAGE_PAYLOAD_CHARS = 20 * 1024 * 1024;
+// A question groups at most this many source regions; composition slots index them.
+const MAX_QUESTION_REGIONS = 32;
+const MAX_COMPOSITION_SLOT = MAX_QUESTION_REGIONS - 1;
+const MAX_ANALYSIS_BYTES = 2 * 1024 * 1024;
+const MIN_ANALYSIS_KEY_CHARS = 32;
+const MAX_ANALYSIS_KEY_CHARS = 256;
+const TIMEOUT_MS = 600_000;
+// The service key is compared with the same bounds the configuration validates.
+const analysisKeyAccepted = (key: string) =>
+  key.length >= MIN_ANALYSIS_KEY_CHARS && key.length <= MAX_ANALYSIS_KEY_CHARS;
 
 const uuid = z
   .string()
@@ -58,7 +80,7 @@ const image = z
       ),
     width: z.number().int().min(1).max(MAX_IMAGE_EDGE),
     height: z.number().int().min(1).max(MAX_IMAGE_EDGE),
-    regions: z.array(region).max(256),
+    regions: z.array(region).max(MAX_PAGE_REGIONS),
   })
   .strict()
   .refine(
@@ -68,24 +90,27 @@ const image = z
   );
 // Emenda stores deterministic .NET GUIDs whose hash bytes need not encode an RFC UUID version/variant.
 const worksheetQuestionId = z.guid().transform((value) => value.toLowerCase());
+// A composition row lists the question's regions; slots are zero-based indices.
+const compositionSlot = z.number().int().min(0).max(MAX_COMPOSITION_SLOT);
+const compositionRow = z
+  .array(compositionSlot)
+  .min(1)
+  .max(MAX_QUESTION_REGIONS);
 const draft = z
   .object({
     id: worksheetQuestionId.optional(),
-    subject: z.number().int().min(1).max(9),
-    grade: z.number().int().min(1).max(12).nullish(),
-    statement: z.string().trim().min(1).max(8000),
-    studentAnswer: z.string().max(8000).nullable(),
-    referenceAnswer: z.string().max(16000),
-    explanation: z.string().max(16000).optional(),
+    subject: z.number().int().min(1).max(MAX_SUBJECT_CODE),
+    grade: z.number().int().min(1).max(MAX_GRADE).nullish(),
+    statement: z.string().trim().min(1).max(MAX_STATEMENT_CHARS),
+    studentAnswer: z.string().max(MAX_STATEMENT_CHARS).nullable(),
+    referenceAnswer: z.string().max(MAX_ANSWER_CHARS),
+    explanation: z.string().max(MAX_ANSWER_CHARS).optional(),
     outcome: z.enum(["correct", "incorrect", "unknown"]),
-    evidence: z.string().max(16000).optional(),
-    regions: z.array(region).min(1).max(32),
+    evidence: z.string().max(MAX_ANSWER_CHARS).optional(),
+    regions: z.array(region).min(1).max(MAX_QUESTION_REGIONS),
     composition: z
       .object({
-        rows: z
-          .array(z.array(z.number().int().min(0).max(31)).min(1).max(32))
-          .min(1)
-          .max(32),
+        rows: z.array(compositionRow).min(1).max(MAX_QUESTION_REGIONS),
       })
       .strict()
       .optional(),
@@ -126,11 +151,11 @@ const revisionQuestion = draft
   );
 export const analysisRequestSchema = z
   .object({
-    grade: z.number().int().min(1).max(12).optional(),
-    images: z.array(image).min(1).max(30),
+    grade: z.number().int().min(1).max(MAX_GRADE).optional(),
+    images: z.array(image).min(1).max(MAX_WORKSHEET_PAGES),
     revision: z
       .object({
-        instruction: z.string().trim().max(4000),
+        instruction: z.string().trim().max(MAX_INSTRUCTION_CHARS),
         scope: z.enum(["questions", "regions", "all", "worksheet"]),
         questions: z
           .array(revisionQuestion)
@@ -227,7 +252,7 @@ export function parseAnalysisOutput(
   allowedIds?: Set<string>,
   allowRequestedCollection = allowedIds !== undefined,
 ) {
-  if (Buffer.byteLength(text) > 2 * 1024 * 1024)
+  if (Buffer.byteLength(text) > MAX_ANALYSIS_BYTES)
     throw new OutputFailure("model_output_too_large");
   const result = z
     .object({ questions: z.array(draft) })
@@ -397,7 +422,7 @@ type Worksheet = z.infer<typeof analysisRequestSchema>;
 type Page = Worksheet["images"][number];
 const manifestSchema = z
   .object({
-    grade: z.number().int().min(1).max(12).nullish(),
+    grade: z.number().int().min(1).max(MAX_GRADE).nullish(),
     revision: analysisRequestSchema.shape.revision.nullish(),
     pages: z
       .array(
@@ -407,7 +432,7 @@ const manifestSchema = z
         }),
       )
       .min(1)
-      .max(30),
+      .max(MAX_WORKSHEET_PAGES),
   })
   .strict();
 
@@ -490,7 +515,7 @@ async function prepareWorksheet(
       if (!expected) throw invalid();
       const page = image.parse(JSON.parse(line));
       const payloadLength = page.dataUrl.length - page.dataUrl.indexOf(",") - 1;
-      if (payloadLength > 20 * 1024 * 1024)
+      if (payloadLength > MAX_PAGE_PAYLOAD_CHARS)
         throw new AppError(413, "PAYLOAD_TOO_LARGE", "单页超过 15 MiB");
       const actual = worksheetImageDimensions(page.dataUrl);
       if (
@@ -548,7 +573,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
     const { key } = deps;
     const candidates = deps.candidates?.() ?? [];
     c.var.diagnostics.modelId = candidates[0]?.id;
-    if (!key || key.length < 32 || key.length > 256 || !candidates.length)
+    if (!key || !analysisKeyAccepted(key) || !candidates.length)
       throw new AppError(503, "ANALYSIS_UNAVAILABLE", "题目分析未启用");
     const supplied = c.req.header("X-Emenda-Analysis-Key") ?? "";
     if (
@@ -559,7 +584,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
     )
       throw new AppError(401, "ANALYSIS_UNAUTHORIZED", "服务凭据无效");
     c.set("candidates", candidates);
-    c.set("deadline", AbortSignal.timeout(deps.timeoutMs ?? 600_000));
+    c.set("deadline", AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS));
     return next();
   });
   routes.post(
@@ -684,7 +709,7 @@ export function imageAnalysisRoutes(deps: ImageAnalysisDeps) {
           Boolean(request.revision?.instruction),
         ),
       };
-      if (Buffer.byteLength(JSON.stringify(result)) > 2 * 1024 * 1024)
+      if (Buffer.byteLength(JSON.stringify(result)) > MAX_ANALYSIS_BYTES)
         throw new OutputFailure("response_too_large");
       return c.json(result);
     } catch (error) {
