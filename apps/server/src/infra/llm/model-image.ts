@@ -13,12 +13,20 @@ import {
 import { AppError } from "../../http/errors";
 import { loadMagickWasm } from "./magick-binary";
 
+// The decoded image is bounded by this edge length and total pixel count.
+const MAX_DECODED_EDGE = 8192;
+const MAX_DECODED_PIXELS = 16_000_000;
+// The crop box addresses the image in a normalized 0-1000 space on both axes.
+export const CROP_COORDINATE_SCALE = 1000;
+// JPEG quality used when an image is re-encoded for the model.
+const JPEG_QUALITY = 85;
+
 let ready: Promise<void> | undefined;
 function initialize() {
   return (ready ??= loadMagickWasm().then(async (wasm) => {
     await initializeImageMagick(wasm);
-    ResourceLimits.width = 8192n;
-    ResourceLimits.height = 8192n;
+    ResourceLimits.width = BigInt(MAX_DECODED_EDGE);
+    ResourceLimits.height = BigInt(MAX_DECODED_EDGE);
     ResourceLimits.memory = 256n * 1024n * 1024n;
     ResourceLimits.disk = 0n;
     ResourceLimits.listLength = 2n;
@@ -112,9 +120,9 @@ export async function modelImage(
     if (
       !info.width ||
       !info.height ||
-      info.width > 8192 ||
-      info.height > 8192 ||
-      info.width * info.height > 16_000_000
+      info.width > MAX_DECODED_EDGE ||
+      info.height > MAX_DECODED_EDGE ||
+      info.width * info.height > MAX_DECODED_PIXELS
     )
       throw new AppError(413, "IMAGE_DIMENSIONS_EXCEEDED", "图片尺寸超过上限");
     return ImageMagick.read(data, settings, (image) => {
@@ -158,14 +166,14 @@ export async function modelImage(
       }
       image.autoOrient();
       if (box) {
-        const x = Math.floor((box[0] * image.width) / 1000),
-          y = Math.floor((box[1] * image.height) / 1000);
+        const x = Math.floor((box[0] * image.width) / CROP_COORDINATE_SCALE),
+          y = Math.floor((box[1] * image.height) / CROP_COORDINATE_SCALE);
         image.crop(
           new MagickGeometry(
             x,
             y,
-            Math.ceil((box[2] * image.width) / 1000) - x,
-            Math.ceil((box[3] * image.height) / 1000) - y,
+            Math.ceil((box[2] * image.width) / CROP_COORDINATE_SCALE) - x,
+            Math.ceil((box[3] * image.height) / CROP_COORDINATE_SCALE) - y,
           ),
         );
       }
@@ -179,7 +187,7 @@ export async function modelImage(
           Math.max(1, Math.floor(image.height * scale)),
         );
       image.strip();
-      image.quality = 85;
+      image.quality = JPEG_QUALITY;
       let encoded = image.write(format, (bytes) => Buffer.from(bytes));
       let outputMime = mime;
       const requiredByteReduction = encoded.length > maxBytes;
