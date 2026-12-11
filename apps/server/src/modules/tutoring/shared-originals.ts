@@ -4,7 +4,11 @@ import { z } from "zod";
 import { CHAT_IMAGE_MAX_CHARS } from "@ai-tutor/shared";
 import { chatImageSchema } from "@ai-tutor/shared/schemas";
 import { AppError } from "../../http/errors";
-import { learningBaseUrl, LEARNING_TOKEN_HEADER } from "./learning-tools";
+import {
+  learningBaseUrl,
+  LEARNING_CALLBACK_TIMEOUT_MS,
+  LEARNING_TOKEN_HEADER,
+} from "./learning-tools";
 import { readCallbackJson } from "./learning-response";
 import type { ObjectStore } from "../../infra/storage/object-store";
 
@@ -51,6 +55,13 @@ export function blobKey(owner: string, sha256: string) {
 export function blobReference(mimeType: string, sha256: string) {
   return `${blobPrefix}${mimeType}:${sha256}`;
 }
+
+// The callback answers with the image plus a small JSON envelope.
+const CALLBACK_ENVELOPE_BYTES = 1024;
+// One operation restores at most this many shared originals.
+const MAX_ORIGINAL_READS = 80;
+// AI Tutor's own objects are fetched a few at a time up front.
+const BLOB_READ_BATCH_SIZE = 4;
 
 // Padding is optional in legacy callers. Keep media type in the key and never
 // use permissive base64 decoding to equate invalid inputs with valid photos.
@@ -127,7 +138,10 @@ export class SharedOriginals {
         {
           method: "POST",
           redirect: "error",
-          signal: AbortSignal.any([this.signal, AbortSignal.timeout(15000)]),
+          signal: AbortSignal.any([
+            this.signal,
+            AbortSignal.timeout(LEARNING_CALLBACK_TIMEOUT_MS),
+          ]),
           headers: {
             [LEARNING_TOKEN_HEADER]: this.token,
             Accept: "application/json",
@@ -141,7 +155,9 @@ export class SharedOriginals {
       );
       return await readCallbackJson(
         response,
-        action === "read" ? CHAT_IMAGE_MAX_CHARS + 1024 : 1024,
+        action === "read"
+          ? CHAT_IMAGE_MAX_CHARS + CALLBACK_ENVELOPE_BYTES
+          : CALLBACK_ENVELOPE_BYTES,
       );
     } catch {
       throw unavailable();
@@ -229,7 +245,7 @@ export class SharedOriginals {
     if (ref.startsWith(blobPrefix)) return this.readBlob(ref);
     const id = imageIdOf(ref);
     if (!id) throw unavailable();
-    if (++this.reads > 80)
+    if (++this.reads > MAX_ORIGINAL_READS)
       throw new AppError(
         413,
         "SHARED_ORIGINAL_READ_LIMIT",
@@ -304,9 +320,11 @@ export async function restoreImages<T extends { image?: string }>(
   ];
   if (blobs.length) {
     if (!originals) throw unavailable();
-    for (let start = 0; start < blobs.length; start += 4)
+    for (let start = 0; start < blobs.length; start += BLOB_READ_BATCH_SIZE)
       await Promise.all(
-        blobs.slice(start, start + 4).map((ref) => originals.read(ref)),
+        blobs
+          .slice(start, start + BLOB_READ_BATCH_SIZE)
+          .map((ref) => originals.read(ref)),
       );
   }
   const result: T[] = [];
