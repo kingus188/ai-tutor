@@ -31,6 +31,12 @@ import { callLabel } from "./call-log";
 
 export const MODEL_REF = { provider: "ai-tutor", modelId: "tutor" } as const;
 
+const UPSTREAM_BUSY_STATUS = 503;
+const MILLISECONDS_PER_SECOND = 1000;
+// Busy retries jitter by up to one second and wait for Retry-After in slices.
+const BUSY_RETRY_JITTER_MAX_MS = 1000;
+const MAX_BUSY_WAIT_SLICE_MS = 60_000;
+
 /** Serializable fields let the HTTP boundary recover the original AppError mapping. */
 export type TutoringAssistantMessage = AssistantMessage & {
   code?: string;
@@ -150,9 +156,12 @@ function appError(error: unknown): AppError | undefined {
   const visited = new Set<unknown>();
   while (error && typeof error === "object" && !visited.has(error)) {
     if (error instanceof AppError) return error;
-    if (APICallError.isInstance(error) && error.statusCode === 503)
+    if (
+      APICallError.isInstance(error) &&
+      error.statusCode === UPSTREAM_BUSY_STATUS
+    )
       return new AppError(
-        503,
+        UPSTREAM_BUSY_STATUS,
         "UPSTREAM_BUSY",
         "答疑服务繁忙，请稍后重试这道题",
       );
@@ -222,19 +231,26 @@ function respectBusyDelay(model: LanguageModel): LanguageModel {
       async wrapStream({ doStream, params }) {
         if (jitterOnRetry) {
           jitterOnRetry = false;
-          await delay(Math.random() * 1000, undefined, {
+          await delay(Math.random() * BUSY_RETRY_JITTER_MAX_MS, undefined, {
             signal: params.abortSignal,
           });
         }
         while (notBefore > Date.now()) {
-          await delay(Math.min(notBefore - Date.now(), 60_000), undefined, {
-            signal: params.abortSignal,
-          });
+          await delay(
+            Math.min(notBefore - Date.now(), MAX_BUSY_WAIT_SLICE_MS),
+            undefined,
+            {
+              signal: params.abortSignal,
+            },
+          );
         }
         try {
           return await doStream();
         } catch (error) {
-          if (APICallError.isInstance(error) && error.statusCode === 503) {
+          if (
+            APICallError.isInstance(error) &&
+            error.statusCode === UPSTREAM_BUSY_STATUS
+          ) {
             const headers = error.responseHeaders;
             const milliseconds = headers?.["retry-after-ms"];
             const value = headers?.["retry-after"];
@@ -246,7 +262,7 @@ function respectBusyDelay(model: LanguageModel): LanguageModel {
               milliseconds && Number.isFinite(Number(milliseconds))
                 ? Number(milliseconds)
                 : seconds !== undefined
-                  ? seconds * 1000
+                  ? seconds * MILLISECONDS_PER_SECOND
                   : value
                     ? Date.parse(value) - Date.now()
                     : 0;
