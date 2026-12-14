@@ -66,6 +66,12 @@ export class Serializer {
 
 // int8 holds millisecond timestamps, counters and identities, all within 2^53.
 const INT8 = 20;
+
+// Pool sizing and timeouts, with durations in milliseconds.
+const MAX_POOL_CONNECTIONS = 10;
+const CONNECTION_TIMEOUT_MS = 10_000;
+const STATEMENT_TIMEOUT_MS = 30_000;
+const IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS = 60_000;
 const parseInt8 = (value: string) => {
   const n = Number(value);
   if (!Number.isSafeInteger(n)) throw new Error("int8 value exceeds 2^53");
@@ -77,11 +83,11 @@ export async function openDatabase(url: string): Promise<Database> {
     throw new Error("DATABASE_URL must be a postgres:// connection string");
   const pool = new pg.Pool({
     connectionString: url,
-    max: 10,
+    max: MAX_POOL_CONNECTIONS,
     // A stalled connection or lock wait must fail, not hold the transaction queue.
-    connectionTimeoutMillis: 10_000,
-    statement_timeout: 30_000,
-    idle_in_transaction_session_timeout: 60_000,
+    connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
+    idle_in_transaction_session_timeout: IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS,
     types: {
       getTypeParser: ((oid: number, format?: "text" | "binary") =>
         oid === INT8
