@@ -8,6 +8,13 @@ import { questionMetaSchema } from "@ai-tutor/shared/question-meta";
 import type { SharedOriginals } from "./shared-originals";
 import { AppError } from "../../http/errors";
 
+// Saved with the same history transaction: one metadata document, and the crops it names.
+const QUESTION_META_MAX_BYTES = 128 * 1024;
+const QUESTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+// A job is retried with a growing delay and abandoned once it stops making progress.
+const JOB_STALE_AFTER_MS = 60_000;
+const RETRY_DELAY_BASE_MS = 30_000;
+
 /** Conversation attachments and completion-local metadata share the history transaction. */
 export class QuestionRepository {
   constructor(private readonly db: Database) {}
@@ -24,9 +31,9 @@ export class QuestionRepository {
   ) {
     const parsed = questionMetaSchema.parse(meta);
     if (
-      Buffer.byteLength(JSON.stringify(parsed)) > 128 * 1024 ||
+      Buffer.byteLength(JSON.stringify(parsed)) > QUESTION_META_MAX_BYTES ||
       assets.reduce((sum, asset) => sum + Buffer.byteLength(asset.image), 0) >
-        8 * 1024 * 1024
+        QUESTION_IMAGE_MAX_BYTES
     )
       throw new AppError(
         413,
@@ -166,14 +173,14 @@ export class QuestionRepository {
     return this.db.transaction(async (tx) => {
       await tx.run(
         "UPDATE agent_question_jobs SET status='failed',error_code='ORGANIZATION_INTERRUPTED' WHERE status='running' AND attempts>=3 AND updated_at<$1",
-        [Date.now() - 60_000],
+        [Date.now() - JOB_STALE_AFTER_MS],
       );
       return tx.one<Record<string, unknown>>(
         `UPDATE agent_question_jobs SET status='running',attempts=attempts+1,updated_at=$1
       WHERE id=(SELECT j.id FROM agent_question_jobs j JOIN agent_conversations c ON c.id=j.conversation_id
         WHERE c.deleted_at IS NULL AND j.attempts<3 AND ((j.status IN ('pending','retry') AND j.next_attempt_at<=$2)
         OR (j.status='running' AND j.updated_at<$3)) ORDER BY j.updated_at LIMIT 1) RETURNING *`,
-        [Date.now(), Date.now(), Date.now() - 60_000],
+        [Date.now(), Date.now(), Date.now() - JOB_STALE_AFTER_MS],
       );
     });
   }
@@ -219,7 +226,7 @@ export class QuestionRepository {
       "UPDATE agent_question_jobs SET status=$1,error_code='ORGANIZATION_FAILED',next_attempt_at=$2,updated_at=$3 WHERE id=$4 AND status='running' AND attempts=$5",
       [
         attempt >= 3 ? "failed" : "retry",
-        Date.now() + 30_000 * attempt,
+        Date.now() + RETRY_DELAY_BASE_MS * attempt,
         Date.now(),
         id,
         attempt,
