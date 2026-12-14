@@ -35,6 +35,9 @@ import type { ExecutionRepository } from "./execution.repository";
 import { TutoringAdmission, type AdmissionTicket } from "./admission";
 
 const EXECUTION_DEADLINE_MS = 5 * 60_000;
+// The live execution view re-reads the snapshot; a quiet turn still gets a status event.
+const EXECUTION_EVENT_POLL_MS = 750;
+const EXECUTION_HEARTBEAT_MS = 10_000;
 
 async function restoreExecution(
   execution: Awaited<ReturnType<ExecutionRepository["detail"]>>,
@@ -502,7 +505,10 @@ export function tutoringRoutes(
           });
           return;
         }
-        if (state.retrying !== retrying || Date.now() - heartbeat >= 10000) {
+        if (
+          state.retrying !== retrying ||
+          Date.now() - heartbeat >= EXECUTION_HEARTBEAT_MS
+        ) {
           retrying = state.retrying;
           heartbeat = Date.now();
           await out.writeSSE({
@@ -511,7 +517,7 @@ export function tutoringRoutes(
           });
         }
         try {
-          await delay(750, undefined, { signal });
+          await delay(EXECUTION_EVENT_POLL_MS, undefined, { signal });
         } catch (error) {
           if (signal.aborted) return;
           throw error;
