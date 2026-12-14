@@ -10,6 +10,9 @@ import { supportedEfforts } from "./reasoning";
 
 type ProviderModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 
+// Ten minutes for a full worksheet call unless the deployment config overrides it.
+const DEFAULT_WORKSHEET_TIMEOUT_MS = 600_000;
+
 // 每个模型由外到内：输出上限 → 调用记录 → 服务商。
 // 业务模块拿到的是路由模型，按管理后台的设置选择和兜底。
 export async function createModels(options: {
@@ -57,13 +60,18 @@ export async function createModels(options: {
   const routed: RoutedModels = new Map(
     profiles.map((p) => [
       p.id,
-      instrument(p, p.id === options.worksheetModelId ? 600_000 : undefined),
+      instrument(
+        p,
+        p.id === options.worksheetModelId
+          ? DEFAULT_WORKSHEET_TIMEOUT_MS
+          : undefined,
+      ),
     ]),
   );
   const worksheetModels = new Map(
     profiles.map((p) => [
       p.id,
-      instrument(p, options.worksheetTimeoutMs ?? 600_000),
+      instrument(p, options.worksheetTimeoutMs ?? DEFAULT_WORKSHEET_TIMEOUT_MS),
     ]),
   );
   const settings = await createModelSettings({
