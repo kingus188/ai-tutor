@@ -43,14 +43,16 @@ const storageShape = {
 const storageSchema = z.object(storageShape);
 export type StorageConfig = z.infer<typeof storageSchema>;
 
+/** zod issues as one `path: message` list, for the `配置错误：` prefix. */
+const errorDetails = (error: z.ZodError) =>
+  error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+
 export function loadStorageConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): StorageConfig {
   const result = storageSchema.safeParse(env);
   if (!result.success)
-    throw new Error(
-      `配置错误：${result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-    );
+    throw new Error(`配置错误：${errorDetails(result.error)}`);
   return result.data;
 }
 
@@ -281,9 +283,7 @@ function modelProfiles(
     .max(20)
     .safeParse(raw);
   if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((i) => `${i.path.join(".")}: ${i.message}`)
-      .join("; ");
+    const details = errorDetails(parsed.error);
     throw new Error(`配置错误：LLM_MODELS: ${details}`);
   }
   const seen = new Set<string>();
@@ -329,9 +329,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
   const result = configSchema.safeParse(env);
   if (!result.success) {
-    const details = result.error.issues
-      .map((i) => `${i.path.join(".")}: ${i.message}`)
-      .join("; ");
+    const details = errorDetails(result.error);
     throw new Error(`配置错误：${details}`);
   }
   return {
