@@ -170,14 +170,16 @@ export class ConversationRepository {
   }
 
   async clear(owner: string): Promise<number> {
-    // Refused while any of the owner's turns holds a lock, including a first turn
-    // whose conversation row is still being inserted; new turns wait for the clear.
-    if (this.clearing.has(owner) || [...this.active.values()].includes(owner))
-      throw new AppError(
+    const busy = () =>
+      new AppError(
         409,
         "CONVERSATION_BUSY",
         "仍有回答正在生成，请先停止再清除",
       );
+    // Refused while any of the owner's turns holds a lock, including a first turn
+    // whose conversation row is still being inserted; new turns wait for the clear.
+    if (this.clearing.has(owner) || [...this.active.values()].includes(owner))
+      throw busy();
     this.clearing.add(owner);
     try {
       return await this.db.transaction(async (tx) => {
@@ -187,11 +189,7 @@ export class ConversationRepository {
             [owner],
           )
         )
-          throw new AppError(
-            409,
-            "CONVERSATION_BUSY",
-            "仍有回答正在生成，请先停止再清除",
-          );
+          throw busy();
         const changed = await tx.run(
           "UPDATE agent_conversations SET deleted_at=$1 WHERE owner_id=$2 AND deleted_at IS NULL",
           [Date.now(), owner],
