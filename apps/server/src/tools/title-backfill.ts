@@ -157,6 +157,9 @@ async function photos(
 }
 
 const LEASE_MS = 10 * 60_000;
+const MAX_CONSECUTIVE_OUTAGES = 3;
+const MAX_INVALID_OUTPUTS = 3;
+const DEFAULT_MAX_CALLS = 200;
 // Statuses that refuse a request's content rather than the caller.
 const REFUSED = new Set([400, 413, 415, 422]);
 const refused = (error: unknown) =>
@@ -222,7 +225,7 @@ async function backfill(
   renew: () => Promise<boolean>,
 ): Promise<BackfillReport> {
   const { db, store, model } = options;
-  const maxCalls = options.maxCalls ?? 200;
+  const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
   const log = options.log ?? (() => {});
   const startedAt = new Date().toISOString();
   const manifest = (
@@ -287,7 +290,7 @@ async function backfill(
     if (!(await renew()))
       throw new BackfillRunning("title backfill lease lost");
     // Three outages in a row mean the model or store is down: stop, retry later.
-    if (consecutiveOutages >= 3) break;
+    if (consecutiveOutages >= MAX_CONSECUTIVE_OUTAGES) break;
     // A conversation without a baseline row yet (removed by hand, or imported
     // after this run began) gets one now.
     await db.run(
@@ -452,7 +455,7 @@ async function backfill(
         // Three unusable answers or refusals for this turn (outages between them
         // not counted): there is no title to give, and the title stays.
         invalidOutputs++;
-        if (invalidOutputs >= 3) status = "fallback";
+        if (invalidOutputs >= MAX_INVALID_OUTPUTS) status = "fallback";
       } else consecutiveOutages++;
     }
     if (!(await renew()))
