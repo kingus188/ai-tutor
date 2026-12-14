@@ -32,6 +32,9 @@ export interface S3Config {
 const RETRIES = 3;
 const TIMEOUT_MS = 15_000;
 
+const discardBody = (response: Response) =>
+  response.body?.cancel().catch(() => {});
+
 /**
  * Path-style S3 over fetch with SigV4 (works with AWS S3, MinIO and most compatible
  * stores). Transient failures are retried; content-addressed keys make that safe.
@@ -69,7 +72,7 @@ export function s3ObjectStore(
         });
         // 4xx other than throttling will not change on retry.
         if (response.status < 500 && response.status !== 429) return response;
-        await response.body?.cancel().catch(() => {});
+        await discardBody(response);
         lastError = new Error(`object store responded ${response.status}`);
       } catch (error) {
         signal?.throwIfAborted();
@@ -91,18 +94,18 @@ export function s3ObjectStore(
         },
         signal,
       );
-      await response.body?.cancel().catch(() => {});
+      await discardBody(response);
       if (!response.ok)
         throw new Error(`object store write failed: ${response.status}`);
     },
     async get(key, signal) {
       const response = await send(url(key), { method: "GET" }, signal);
       if (response.status === 404) {
-        await response.body?.cancel().catch(() => {});
+        await discardBody(response);
         return undefined;
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
+        await discardBody(response);
         throw new Error(`object store read failed: ${response.status}`);
       }
       return new Uint8Array(await response.arrayBuffer());
