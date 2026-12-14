@@ -1,3 +1,11 @@
+const MICROSECONDS_PER_MILLISECOND = 1000;
+const MILLISECONDS_PER_SECOND = 1000;
+const BYTES_PER_KIB = 1024;
+const BYTES_PER_MIB = 1024 * 1024;
+// One decimal place is kept for percentages and MiB values.
+const ONE_DECIMAL_SCALE = 10;
+const PERCENT_DECIMAL_SCALE = 1000;
+
 /** Sample in the serving process so both listeners and detached tutoring turns are included. */
 export function startCapacityLog(
   seconds: number,
@@ -19,8 +27,11 @@ export function startCapacityLog(
     let cpuPercent: number | null = null;
     if (previousCpu && elapsedMs > 0) {
       const usedMs =
-        (cpu.user - previousCpu.user + cpu.system - previousCpu.system) / 1000;
-      cpuPercent = Math.round((usedMs / elapsedMs) * 1000) / 10;
+        (cpu.user - previousCpu.user + cpu.system - previousCpu.system) /
+        MICROSECONDS_PER_MILLISECOND;
+      cpuPercent =
+        Math.round((usedMs / elapsedMs) * PERCENT_DECIMAL_SCALE) /
+        ONE_DECIMAL_SCALE;
     }
     previousTimeMs = nowMs;
     previousCpu = cpu;
@@ -32,9 +43,11 @@ export function startCapacityLog(
         pid: process.pid,
         ...snapshot(),
         cpuPercent,
-        rssMiB: Math.round((rss / 1048576) * 10) / 10,
+        rssMiB:
+          Math.round((rss / BYTES_PER_MIB) * ONE_DECIMAL_SCALE) /
+          ONE_DECIMAL_SCALE,
         rssBytes: rss,
-        processPeakRssBytes: process.resourceUsage().maxRSS * 1024,
+        processPeakRssBytes: process.resourceUsage().maxRSS * BYTES_PER_KIB,
         heapUsedBytes: heapUsed,
         externalBytes: external,
         arrayBufferBytes: arrayBuffers,
@@ -42,11 +55,11 @@ export function startCapacityLog(
     );
   };
   sample();
-  const timer = setInterval(sample, 1000).unref();
+  const timer = setInterval(sample, MILLISECONDS_PER_SECOND).unref();
   const stop = () => {
     clearInterval(timer);
     clearTimeout(deadline);
   };
-  const deadline = setTimeout(stop, seconds * 1000).unref();
+  const deadline = setTimeout(stop, seconds * MILLISECONDS_PER_SECOND).unref();
   return stop;
 }
