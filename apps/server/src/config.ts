@@ -221,6 +221,11 @@ export interface ModelProfile {
   apiKeyEnv: string;
   requestOverrides?: Record<string, unknown>;
   supportedReasoningEfforts?: ReasoningEffort[];
+  openAgent?: {
+    username: string;
+    agentId: string;
+    certificateSha256?: string;
+  };
 }
 
 export type Config = z.infer<typeof configSchema> & {
@@ -242,6 +247,18 @@ const profileSchema = z
       .optional(),
     requestOverrides: z.record(z.string(), z.unknown()).optional(),
     supportedReasoningEfforts: z.array(z.enum(reasoningEfforts)).optional(),
+    openAgent: z
+      .object({
+        username: z.string().trim().min(1).max(128),
+        agentId: z.string().trim().min(1).max(128).default("default"),
+        certificateSha256: z
+          .string()
+          .regex(/^[a-fA-F0-9]{64}$/, "必须是 SHA-256 证书指纹")
+          .transform((value) => value.toLowerCase())
+          .optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -291,6 +308,27 @@ function modelProfiles(
     if (seen.has(profile.id))
       throw new Error(`配置错误：LLM_MODELS: id ${profile.id} 重复`);
     seen.add(profile.id);
+    if (profile.openAgent) {
+      if (!profile.baseURL)
+        throw new Error("配置错误：OpenAgent 必须显式配置 baseURL");
+      const url = new URL(profile.baseURL);
+      const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+      if (
+        (url.protocol !== "https:" && !(url.protocol === "http:" && local)) ||
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        url.pathname !== "/"
+      )
+        throw new Error(
+          "配置错误：OpenAgent baseURL 必须是 HTTPS 根地址，本机测试可用 HTTP",
+        );
+      if (profile.openAgent.certificateSha256 && url.protocol !== "https:")
+        throw new Error("配置错误：OpenAgent 证书指纹仅适用于 HTTPS");
+      if (profile.requestOverrides)
+        throw new Error("配置错误：OpenAgent 不支持 requestOverrides");
+    }
     const apiKeyEnv = profile.apiKeyEnv ?? "LLM_API_KEY";
     const apiKey = env[apiKeyEnv];
     if (!apiKey)
@@ -310,6 +348,7 @@ function modelProfiles(
       ...(profile.requestOverrides
         ? { requestOverrides: profile.requestOverrides }
         : {}),
+      ...(profile.openAgent ? { openAgent: profile.openAgent } : {}),
     };
   });
 }

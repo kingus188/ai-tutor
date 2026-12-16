@@ -1,6 +1,6 @@
 # 模型配置与请求保护
 
-需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv`、`supportedReasoningEfforts` 和 `requestOverrides`。密钥只从对应环境变量读取，不持久化或返回。
+需要 Node.js >= 22.19。单模型使用 `LLM_API_KEY`、`LLM_BASE_URL`（兼容服务地址，含 `/v1`）和 `LLM_MODEL`。多模型使用 `LLM_MODELS` JSON 数组；每项包含 `id`、`model`，可选 `label`、`baseURL`、`apiKeyEnv`、`supportedReasoningEfforts`、`requestOverrides` 和 `openAgent`。密钥只从对应环境变量读取，不持久化或返回。
 
 默认每个客户端每分钟 30 次模型操作，单次输出最多 4,096 tokens，分别由 `LLM_REQUESTS_PER_MINUTE`、`LLM_MAX_OUTPUT_TOKENS` 配置。服务没有每日调用额度：花费上限在模型服务商处设置。旧版本的 `LLM_DAILY_CALL_LIMIT` 和模型的 `dailyCalls` 已移除，配置中仍出现时服务拒绝启动，提示删除。
 
@@ -19,6 +19,18 @@
 会话归属由受信任后端通过 X-Agent-Owner 提供，不能接受未经后端验证的浏览器指定值。读取和续聊均按归属过滤；写入有同会话锁、事务与版本检查。保存失败明确报告，不能把收到部分答案当作历史已保存。
 
 移除了用户登录后，主入口只允许回环监听，所有入口拒绝浏览器来源头。可选 Ruoyu 入口允许非回环监听，但必须按实际 TCP 来源配置 IP/CIDR 白名单，不能通过伪造转发头获取访问。该入口不挂载模型设置、统计和测试接口；这些管理能力只在主入口提供。应用内限额不代替网络隔离和供应商侧账单限制。
+
+## OpenAgent 接入
+
+设置模型的 `openAgent: {"username":"test","agentId":"default"}`，`baseURL` 使用平台 HTTPS 根地址，`model` 使用平台模型配置 ID。登录密码只放在 `apiKeyEnv` 指向的运行环境变量，例如 `OPENAGENT_PASSWORD`；完整单模型示例见 `.env.example`。`glm-5.3-flash` 的识图调用还要求平台管理员将该配置的 `modality` 声明为 `Multimodal`，本服务不会自动修改平台配置。
+
+OpenAgent 只提供推理。Ruoyu 继续持有学生归属、PostgreSQL 会话、S3 图片、工具授权和执行；能力令牌不会进入模型输入。模型提出的结构化工具计划通过本地校验后执行，不接受平台远程执行的工具事件。每次推理使用独立平台会话并发送所需历史；平台会保留这些输入，部署前需确认相应数据边界。
+
+平台 `Text` 配置拒绝图片，不会静默忽略；`Multimodal` 每次最多 4 张内联图片、每张 4 MiB，任意外部图片 URL 不受支持。切换答疑主模型时，可以保留既有整卷模型及其任务路由，避免把多页整卷交给图片数量上限更低的接口。
+
+平台 API 不支持本地单请求 token 硬上限、`requestOverrides` 或思考档位控制；本地请求限频和并发保护仍有效，花费限额需在平台设置。取消、超时或流异常会显式取消对应平台会话，取消失败明确报错，不能把 HTTP 断开当作远端执行已停止。
+
+默认验证系统信任链。自签证书仅允许在核实后设置 `openAgent.certificateSha256`，指纹在任何 HTTP 凭据发送前检查。不要关闭全局 TLS 验证。认证失败不自动重试密码；修正凭据后重启本服务。
 
 ## 混合负载与容量估算
 

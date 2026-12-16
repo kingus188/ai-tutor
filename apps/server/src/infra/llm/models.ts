@@ -7,6 +7,8 @@ import { createModelRouter, type RoutedModels } from "./model-router";
 import { createModelSettings } from "./model-settings";
 import { llmOutputLimit } from "./output-limit";
 import { supportedEfforts } from "./reasoning";
+import { OpenAgentClient } from "./openagent-client";
+import { createOpenAgentModel } from "./openagent-model";
 
 type ProviderModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 
@@ -27,10 +29,38 @@ export async function createModels(options: {
   provider?: (profile: ModelProfile) => ProviderModel;
 }) {
   const { profiles, db, log, now } = options;
+  const clients: { profile: ModelProfile; client: OpenAgentClient }[] = [];
   const provider =
     options.provider ??
-    ((profile: ModelProfile, responseTimeoutMs?: number) =>
-      createChatModel({
+    ((profile: ModelProfile, responseTimeoutMs?: number) => {
+      if (profile.openAgent) {
+        let entry = clients.find(
+          ({ profile: existing }) =>
+            existing.baseURL === profile.baseURL &&
+            existing.apiKey === profile.apiKey &&
+            existing.openAgent?.username === profile.openAgent!.username &&
+            existing.openAgent?.certificateSha256 ===
+              profile.openAgent!.certificateSha256,
+        );
+        if (!entry) {
+          entry = {
+            profile,
+            client: new OpenAgentClient({
+              baseURL: profile.baseURL,
+              username: profile.openAgent.username,
+              password: profile.apiKey,
+              certificateSha256: profile.openAgent.certificateSha256,
+            }),
+          };
+          clients.push(entry);
+        }
+        return createOpenAgentModel({
+          client: entry.client,
+          model: profile.model,
+          agentId: profile.openAgent.agentId,
+        });
+      }
+      return createChatModel({
         apiKey: profile.apiKey,
         responseTimeoutMs,
         baseURL: profile.baseURL,
@@ -38,7 +68,8 @@ export async function createModels(options: {
         ...(profile.requestOverrides
           ? { requestOverrides: profile.requestOverrides }
           : {}),
-      }));
+      });
+    });
   const providerCalls = { active: 0 };
   const outputLimit = llmOutputLimit({
     maxOutputTokens: options.maxOutputTokens,
@@ -88,7 +119,13 @@ export async function createModels(options: {
     get activeProviderCalls() {
       return providerCalls.active;
     },
-    model: createModelRouter({ models: routed, settings }),
+    model: createModelRouter({
+      models: routed,
+      settings,
+      ...(profiles.every((profile) => profile.openAgent) && {
+        supportedUrls: routed.values().next().value!.supportedUrls,
+      }),
+    }),
     // 公开的可选模型列表：只有 id 和名称，按当前优先级排列
     worksheetCandidates: () =>
       settings

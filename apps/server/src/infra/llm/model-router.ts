@@ -33,10 +33,19 @@ function attemptOptions(
   };
 }
 
-// 调用方取消或本服务自己拒绝（AppError）时直接停止；服务商的失败都换下一个模型
+// 本地校验、认证、协议/策略拒绝和取消失败都停止；仅已知的上游故障允许兜底。
 function canFallback(error: unknown, signal: AbortSignal | undefined) {
   if (signal?.aborted) return false;
-  return !(error instanceof AppError);
+  if (!(error instanceof AppError)) return true;
+  switch (error.code) {
+    case "OPENAGENT_NETWORK_ERROR":
+    case "OPENAGENT_HTTP_ERROR":
+    case "OPENAGENT_STREAM_ERROR":
+    case "OPENAGENT_INCOMPLETE_STREAM":
+      return true;
+    default:
+      return false;
+  }
 }
 
 // 调用方指定了模型时只用它：不在已启用列表里直接拒绝，不调用任何模型
@@ -73,6 +82,7 @@ function plan(
 export function createModelRouter(options: {
   models: RoutedModels;
   settings: ModelSettingsStore;
+  supportedUrls?: Model["supportedUrls"];
 }): Model {
   const { models, settings } = options;
   const model = (id: string) => {
@@ -85,8 +95,8 @@ export function createModelRouter(options: {
     specificationVersion: "v4",
     provider: "ai-tutor-router",
     modelId: "router",
-    // 图片都以 base64 发送，不需要服务商直接拉取 URL
-    supportedUrls: {},
+    // OpenAgent 校验文件输入；其它服务商仍使用 SDK 的内联图片处理。
+    supportedUrls: options.supportedUrls ?? {},
 
     async doGenerate(params) {
       const candidates = plan(params, settings);
@@ -160,12 +170,18 @@ async function attemptStream(
     expired ? Promise.race([promise, expired]) : promise;
 
   let reader: ReadableStreamDefaultReader<StreamPart> | undefined;
-  const abandon = async (reason: unknown) => {
+  const abandon = async (reason: unknown): Promise<Outcome> => {
     clearTimeout(timer);
-    // 先取消读取（调用记录据此记为超时或失败），再中止服务商请求
-    await reader?.cancel(reason).catch(() => {});
-    attempt.abort(reason);
-    release();
+    // 先确认服务商清理完成，取消失败不能被首字超时或原始错误掩盖。
+    try {
+      await reader?.cancel(reason);
+    } catch (error) {
+      return { error };
+    } finally {
+      attempt.abort(reason);
+      release();
+    }
+    return { error: reason };
   };
 
   try {
@@ -175,10 +191,11 @@ async function attemptStream(
     const first = await race(started);
     if (first === "timeout") {
       const reason = timeoutError();
-      // 迟到的结果也要关掉，避免服务商连接一直挂着
+      // Generic providers may never finish startup, so do not wait for them here.
+      // OpenAgent checks this abort before returning a stream or starting inference;
+      // once its stream exists, abandon awaits confirmed remote cancellation.
       void started.then((late) => late.stream.cancel(reason)).catch(() => {});
-      await abandon(reason);
-      return { error: reason };
+      return abandon(reason);
     }
     reader = first.stream.getReader();
     const buffered: StreamPart[] = [];
@@ -186,8 +203,7 @@ async function attemptStream(
       const next = await race(reader.read());
       if (next === "timeout") {
         const reason = timeoutError();
-        await abandon(reason);
-        return { error: reason };
+        return abandon(reason);
       }
       if (next.done) {
         clearTimeout(timer);
@@ -198,8 +214,7 @@ async function attemptStream(
       const part = next.value;
       // 最后一个模型的错误交给下游按原来的方式处理
       if (part.type === "error" && !last) {
-        await abandon(part.error);
-        return { error: part.error };
+        return abandon(part.error);
       }
       buffered.push(part);
       if (
@@ -215,8 +230,7 @@ async function attemptStream(
       }
     }
   } catch (error) {
-    await abandon(error);
-    return { error };
+    return abandon(error);
   }
 }
 
