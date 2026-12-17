@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type ServerResponse } from "node:http";
 import { test, type TestContext } from "node:test";
 import { APICallError, generateText, streamText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -312,3 +314,116 @@ test("chat uses only its candidates and honors an explicit model; other operatio
   assert.equal(result.text, "sheet answer");
   assert.deepEqual(await f.calls(), ["chat#1:error:http_429", "backup#2:ok", "chat#1:error:http_429", "sheet#1:ok"]);
 });
+
+for (const worksheetTimeoutMs of [undefined, 420_000]) {
+  test(`OpenAgent worksheet models use ${worksheetTimeoutMs ?? 600_000}ms without extending chat`, async (t) => {
+    const responses = new Map<string, { response: ServerResponse; conversationId: string }>();
+    const cancellations: string[] = [];
+    let logins = 0;
+    const send = (response: ServerResponse, type: string, data: unknown) => {
+      response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      if (request.url?.endsWith("/token")) {
+        logins++;
+        response.end(JSON.stringify({ token_type: "Basic", access_token: "timeout-token" }));
+      } else if (request.url?.startsWith("/api/v1/admin/llm/")) {
+        response.end(JSON.stringify({ id: "shared-model", modality: "Text" }));
+      } else if (request.url?.endsWith("/cancel")) {
+        cancellations.push(request.url);
+        response.writeHead(204).end();
+      } else if (request.url === "/api/v1/agent/chat/stream") {
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        const name = body.message.includes("chat-question") ? "chat" : "worksheet";
+        responses.set(name, { response, conversationId: body.context.conversationId });
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        send(response, "content", { content: "RUOYU_ANSWER\npartial" });
+      } else response.writeHead(404).end();
+    });
+    const listening = once(server, "listening");
+    server.listen(0, "127.0.0.1");
+    await listening;
+    t.after(async () => {
+      const closed = once(server, "close");
+      server.closeAllConnections();
+      server.close();
+      await closed;
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const db = await testDatabase(t);
+    const log = createCallLog({ db });
+    db.onClose(() => log.flush());
+    const models = await createModels({
+      profiles: [profile("shared", {
+        model: "shared-model", baseURL: `http://127.0.0.1:${address.port}`,
+        openAgent: { username: "fixture-user", agentId: "default" },
+      })],
+      db, log, maxOutputTokens: 4096, worksheetModelId: "shared", worksheetTimeoutMs,
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(AbortSignal, "timeout", (delay: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), delay);
+      return controller.signal;
+    });
+    const worksheetModel = models.worksheetCandidates()[0]!.model;
+    const start = async (model: typeof worksheetModel, text: string) => {
+      const { stream } = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text }] }],
+      });
+      const reader = stream.getReader();
+      while (true) {
+        const part = await reader.read();
+        assert.equal(part.done, false);
+        if (part.value?.type === "text-delta") return reader;
+      }
+    };
+    const [worksheet, chat] = await Promise.all([
+      start(worksheetModel, "worksheet-question"),
+      start(models.model, "chat-question"),
+    ]);
+    try {
+      t.mock.timers.tick(179_999);
+      send(responses.get("chat")!.response, "content", { content: " still running" });
+      assert.equal((await chat.read()).value?.type, "text-delta");
+      const chatStopped = assert.rejects(chat.read(), { code: "OPENAGENT_ABORTED" });
+      t.mock.timers.tick(1);
+      await chatStopped;
+      t.mock.timers.tick((worksheetTimeoutMs ?? 600_000) - 180_000 - 1);
+      const upstream = responses.get("worksheet")!.response;
+      send(upstream, "content", { content: " completed" });
+      send(upstream, "done", { done: true });
+      upstream.end();
+      let text = "partial";
+      let finish: string | undefined;
+      while (true) {
+        const part = await worksheet.read();
+        if (part.done) break;
+        if (part.value.type === "text-delta") text += part.value.delta;
+        if (part.value.type === "finish") finish = part.value.finishReason.unified;
+      }
+      assert.equal(text, "partial completed");
+      assert.equal(finish, "stop");
+      assert.deepEqual(cancellations, [`/api/v1/agent/conversations/${responses.get("chat")!.conversationId}/cancel`]);
+      const expiring = await start(worksheetModel, "worksheet-deadline");
+      try {
+        const stopped = assert.rejects(expiring.read(), { code: "OPENAGENT_ABORTED" });
+        t.mock.timers.tick(worksheetTimeoutMs ?? 600_000);
+        await stopped;
+        assert.deepEqual(cancellations, [
+          `/api/v1/agent/conversations/${responses.get("chat")!.conversationId}/cancel`,
+          `/api/v1/agent/conversations/${responses.get("worksheet")!.conversationId}/cancel`,
+        ]);
+      } finally {
+        expiring.releaseLock();
+      }
+      assert.equal(logins, 1);
+    } finally {
+      worksheet.releaseLock();
+      chat.releaseLock();
+    }
+  });
+}

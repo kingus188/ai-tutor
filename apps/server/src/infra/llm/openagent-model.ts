@@ -301,6 +301,7 @@ export function createOpenAgentModel(options: {
   client: OpenAgentClient;
   model: string;
   agentId?: string;
+  responseTimeoutMs?: number;
 }): Model {
   const { client, model: modelId, agentId = "default" } = options;
 
@@ -343,7 +344,9 @@ export function createOpenAgentModel(options: {
       let hasAnswer = false;
       let textStarted = false;
       let reasoningStarted = false;
-      const upstream = client.stream(request, signal)[Symbol.asyncIterator]();
+      const upstream = client
+        .stream(request, signal, options.responseTimeoutMs)
+        [Symbol.asyncIterator]();
       let completed = false;
       try {
         while (true) {

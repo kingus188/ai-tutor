@@ -58,6 +58,7 @@ export async function createModels(options: {
           client: entry.client,
           model: profile.model,
           agentId: profile.openAgent.agentId,
+          responseTimeoutMs,
         });
       }
       return createChatModel({
@@ -93,7 +94,7 @@ export async function createModels(options: {
       p.id,
       instrument(
         p,
-        p.id === options.worksheetModelId
+        !p.openAgent && p.id === options.worksheetModelId
           ? DEFAULT_WORKSHEET_TIMEOUT_MS
           : undefined,
       ),

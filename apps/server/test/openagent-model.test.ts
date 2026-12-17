@@ -112,7 +112,7 @@ async function fixture(
     password: "fixture-password",
   });
   const model = createOpenAgentModel({ client, model: "existing-model" });
-  return { model, chats, uploads, cancellations, cancelled };
+  return { client, model, chats, uploads, cancellations, cancelled };
 }
 
 function payload(chat: ChatRequest) {
@@ -160,6 +160,50 @@ test("OpenAgent streams framed answers and reasoning separately without invented
   assert.equal(generated.request.body, undefined);
   assert.equal(generated.response.body, undefined);
 });
+
+for (const stop of ["deadline", "caller"] as const) {
+  test(`OpenAgent model-scoped worksheet timeout honors ${stop} cancellation`, async (t) => {
+    let response!: ServerResponse;
+    const f = await fixture(t, [(stream) => {
+      response = stream;
+      event(stream, "content", { content: answer + "partial" });
+    }]);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(AbortSignal, "timeout", (delay: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), delay);
+      return controller.signal;
+    });
+    const model = createOpenAgentModel({ client: f.client, model: "existing-model", responseTimeoutMs: 240_000 });
+    const caller = new AbortController();
+    const { stream } = await model.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "worksheet" }] }],
+      abortSignal: caller.signal,
+    });
+    const reader = stream.getReader();
+    try {
+      while (true) {
+        const part = await reader.read();
+        assert.equal(part.done, false);
+        if (part.value?.type === "text-delta") break;
+      }
+      t.mock.timers.tick(stop === "deadline" ? 239_999 : 180_001);
+      event(response, "content", { content: " still running" });
+      assert.deepEqual((await reader.read()).value, { type: "text-delta", id: "answer", delta: " still running" });
+      const reason = new Error("caller stopped worksheet");
+      const stopped = assert.rejects(reader.read(), stop === "deadline"
+        ? { code: "OPENAGENT_ABORTED" }
+        : (error: unknown) => error === reason);
+      if (stop === "deadline") t.mock.timers.tick(1);
+      else caller.abort(reason);
+      await stopped;
+      await f.cancelled;
+      assert.deepEqual(f.cancellations, [`/api/v1/agent/conversations/${f.chats[0]!.context.conversationId}/cancel`]);
+    } finally {
+      reader.releaseLock();
+    }
+  });
+}
 
 for (const streaming of [false, true]) {
   test(`OpenAgent ${streaming ? "streamText" : "generateText"} executes tools only locally and replays authoritative history`, async (t) => {

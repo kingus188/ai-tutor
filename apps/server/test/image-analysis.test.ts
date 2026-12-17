@@ -28,7 +28,7 @@ const question = {
   evidence: "",
   regions: [region],
 };
-test("optional composition keeps reading order, rejects invalid indices, and drops merged layouts", () => {
+test("optional composition keeps reading order and overlapping blocks, and rejects invalid indices", () => {
   const revised = { ...question, regions: [region, { ...region, sourceId: other }] };
   const sources = new Set([source, other]);
   const parse = (rows: number[][], q = revised) =>
@@ -36,9 +36,10 @@ test("optional composition keeps reading order, rejects invalid indices, and dro
   assert.deepEqual(parse([[1, 0]])[0].composition, { rows: [[1, 0]] });
   assert.deepEqual(parse([[1, 0]])[0].regions.map((r) => r.sourceId), [source, other]);
   for (const rows of [[[0, 0]], [[0]], [[0, 2]], [[0], [], [1]]]) assert.throws(() => parse(rows));
-  const merged = parse([[0, 1]], { ...revised, regions: [region, { ...region, x0: 0.01 }] })[0];
-  assert.equal(merged.regions.length, 1);
-  assert.equal(merged.composition, undefined);
+  const overlapping = [region, { ...region, x0: 0.01 }];
+  const retained = parse([[1, 0]], { ...revised, regions: overlapping })[0];
+  assert.deepEqual(retained.regions, overlapping);
+  assert.deepEqual(retained.composition, { rows: [[1, 0]] });
 });
 const key = "k".repeat(32);
 const request = {
@@ -323,7 +324,7 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     const result = (await response.json()).questions[0];
     assert.equal("questionNumber" in result, false);
     assert.equal(result.statement, fullStatement);
-    assert.deepEqual(result.regions, [{ ...region, y1: 0.51 }]);
+    assert.deepEqual(result.regions, regions);
 
     const message = model.doGenerateCalls[0]?.prompt.find(
       (entry) => entry.role === "user",
@@ -333,7 +334,6 @@ test("requests a full worksheet transcription and intact diagram in initial and 
     assert.match(prompt, /transcribe the complete printed question/i);
     assert.match(prompt, /do not summarize, paraphrase/i);
     assert.match(prompt, /entire diagram[^.]+labels/i);
-    assert.match(prompt, /fewest regions that cover the complete question/i);
     assert.match(prompt, /only for a specific character or passage/i);
     assert.doesNotMatch(prompt, /questionNumber|keep text concise/i);
     if ("revision" in body) {
@@ -451,10 +451,35 @@ test("keeps front/back reading order and unknown without fabricated attempt", ()
   assert.equal(result[0].studentAnswer, null);
   assert.equal(result[0].outcome, "unknown");
 });
-test("joins near same-page fragments transitively and preserves source order", () => {
+test("preserves L-shaped question blocks without including a neighboring diagram", async () => {
+  const statement = { ...region, x0: 0.05, y0: 0.1, x1: 0.95, y1: 0.3 };
+  const diagram = { ...region, x0: 0.05, y0: 0.3, x1: 0.35, y1: 0.8 };
+  const neighbor = { ...region, x0: 0.5, y0: 0.4, x1: 0.9, y1: 0.8 };
+  const composition = { rows: [[0], [1]] };
+  const questions = [
+    { ...question, regions: [statement, diagram], composition },
+    { ...question, statement: "Neighboring diagram", regions: [neighbor] },
+  ];
+  const { app } = setup(JSON.stringify({ questions }));
+  const response = await app.request("/api/v1/problems/analyze-images", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Emenda-Analysis-Key": key },
+    body: JSON.stringify(request),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.deepEqual(result.questions[0].regions, [statement, diagram]);
+  assert.deepEqual(result.questions[0].composition, composition);
+  assert.deepEqual(result.questions[1].regions, [neighbor]);
+  // The downstream crop must not gain pixels in the gap beside the left diagram.
+  assert.equal(result.questions[0].regions.some((r: typeof region) =>
+    r.x0 <= 0.7 && r.x1 >= 0.7 && r.y0 <= 0.6 && r.y1 >= 0.6), false);
+});
+
+test("preserves overlapping and near-chain blocks in their source reading order", () => {
   const regions = [
     { ...region, x0: 0.1, y0: 0.51, x1: 0.4, y1: 0.6 },
-    { ...region, x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
+    { ...region, x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.32 },
     { ...region, sourceId: other, x0: 0.1, y0: 0.2, x1: 0.4, y1: 0.3 },
     { ...region, x0: 0.1, y0: 0.31, x1: 0.4, y1: 0.5 },
   ];
@@ -462,39 +487,20 @@ test("joins near same-page fragments transitively and preserves source order", (
     JSON.stringify({ questions: [{ ...question, regions }] }),
     new Set([source, other]),
   );
-  assert.deepEqual(result[0].regions, [
-    { ...region, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.61 },
-    { ...region, sourceId: other, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.31 },
-  ]);
+  assert.deepEqual(result[0].regions, regions);
 });
 
-test("joins regions at the exact normalized threshold", () => {
+test("preserves final margins at page edges without expanding into adjacent content", () => {
   const regions = [
-    { ...region, x0: 0.1, y0: 0.2, x1: 0.285, y1: 0.3 },
-    { ...region, x0: 0.3, y0: 0.2, x1: 0.4, y1: 0.3 },
-  ];
-  const result = parseAnalysisOutput(
-    JSON.stringify({ questions: [{ ...question, regions }] }),
-    new Set([source]),
-  );
-  assert.deepEqual(result[0].regions, [
-    { ...region, x0: 0.09, y0: 0.19, x1: 0.41, y1: 0.31 },
-  ]);
-});
-
-test("keeps separated regions and clamps padding at page edges", () => {
-  const regions = [
-    { ...region, x0: 0.1, y0: 0.4, x1: 0.4, y1: 1 },
+    { ...region, x0: 0, y0: 0.4, x1: 0.4, y1: 1 },
     { ...region, x0: 0, y0: 0, x1: 0.4, y1: 0.2 },
   ];
   const result = parseAnalysisOutput(
     JSON.stringify({ questions: [{ ...question, regions }] }),
     new Set([source]),
   );
-  assert.deepEqual(result[0].regions, [
-    { ...region, x0: 0.09, y0: 0.39, x1: 0.41, y1: 1 },
-    { ...region, x0: 0, y0: 0, x1: 0.41, y1: 0.21 },
-  ]);
+  assert.deepEqual(result[0].regions, regions);
+  assert.equal(result[0].regions.some(r => r.x0 <= 0.405 && r.x1 >= 0.405), false);
 });
 test("rejects malformed outputs, foreign sources and unsupported confident judgments", () => {
   for (const output of [

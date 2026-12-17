@@ -107,6 +107,79 @@ function hasCode(code: string): (error: unknown) => boolean {
     error instanceof AppError && error.code === `OPENAGENT_${code}`;
 }
 
+function mockTimeouts(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // AbortSignal.timeout uses internal timers, so route it through the test clock.
+  t.mock.method(AbortSignal, "timeout", (delay: number) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), delay);
+    return controller.signal;
+  });
+}
+
+test("OpenAgent scopes extended stream deadlines to each call on a shared client", async (t) => {
+  const responses = new Map<string, ServerResponse>();
+  const { client, requests } = await fixture(t, {
+    chat: (_request, response, body) => {
+      responses.set(JSON.parse(body.toString()).message, response);
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write(content);
+    },
+  });
+  mockTimeouts(t);
+  const worksheet = client.stream({ ...input, message: "worksheet" }, undefined, 600_000)[Symbol.asyncIterator]();
+  const chat = client.stream({ ...input, message: "chat" })[Symbol.asyncIterator]();
+  await Promise.all([worksheet.next(), chat.next()]);
+  t.mock.timers.tick(179_999);
+  responses.get("chat")!.write(content);
+  assert.equal((await chat.next()).value?.text, "answer");
+  const chatStopped = assert.rejects(chat.next(), hasCode("ABORTED"));
+  t.mock.timers.tick(1);
+  await chatStopped;
+  t.mock.timers.tick(1);
+  responses.get("worksheet")!.end(content + done);
+  assert.equal((await worksheet.next()).value?.text, "answer");
+  assert.equal((await worksheet.next()).done, true);
+  const chats = requests.filter((request) => request.path.endsWith("/stream"));
+  const chatId = JSON.parse(chats.find((request) => JSON.parse(request.body.toString()).message === "chat")!.body.toString()).context.conversationId;
+  assert.deepEqual(requests.filter((request) => request.path.endsWith("/cancel")).map((request) => request.path), [
+    `/api/v1/agent/conversations/${chatId}/cancel`,
+  ]);
+});
+
+for (const stage of ["login", "upload"] as const) {
+  test(`OpenAgent extended streams do not extend the ${stage} deadline`, async (t) => {
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => { started = resolve; });
+    let streaming!: ServerResponse;
+    const { client, requests } = await fixture(t, {
+      [stage]: () => { started(); },
+      chat: (_request, response) => {
+        streaming = response;
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.write(content);
+      },
+    });
+    mockTimeouts(t);
+    const worksheet = client.stream(input, undefined, 600_000)[Symbol.asyncIterator]();
+    if (stage === "upload") await worksheet.next();
+    const stopped = assert.rejects(
+      stage === "login" ? worksheet.next() : client.upload(new Uint8Array([1]), "image/png"),
+      hasCode("ABORTED"),
+    );
+    await ready;
+    t.mock.timers.tick(30_000);
+    await stopped;
+    if (stage === "upload") {
+      streaming.end(done);
+      assert.equal((await worksheet.next()).done, true);
+    } else {
+      assert.equal(requests.some((request) => request.path.endsWith("/stream")), false);
+    }
+    assert.equal(requests.some((request) => request.path.endsWith("/cancel")), false);
+  });
+}
+
 test("OpenAgent shares one password login and preserves Basic authorization across concurrent callers", async (t) => {
   const { client, requests } = await fixture(t, {
     login: async (_request, response) => {
@@ -337,7 +410,7 @@ for (const action of ["abort", "return"] as const) {
         response.writeHead(204).end();
       },
     });
-    const iterator = client.stream(input, abort.signal)[Symbol.asyncIterator]();
+    const iterator = client.stream(input, abort.signal, 600_000)[Symbol.asyncIterator]();
     assert.deepEqual(await iterator.next(), {
       done: false,
       value: { type: "text", text: "answer" },
@@ -616,16 +689,22 @@ test(
   "OpenAgent cancels a stalled request within the separate cancellation deadline",
   { timeout: 6_000 },
   async (t) => {
+    let cancelStarted!: () => void;
+    const cancelling = new Promise<void>((resolve) => { cancelStarted = resolve; });
     const { client, requests } = await fixture(t, {
       chat: (_request, response) => {
         response.writeHead(200, { "Content-Type": "text/event-stream" });
         response.write(content);
       },
-      cancel: () => {},
+      cancel: () => { cancelStarted(); },
     });
-    const iterator = client.stream(input)[Symbol.asyncIterator]();
+    mockTimeouts(t);
+    const iterator = client.stream(input, undefined, 600_000)[Symbol.asyncIterator]();
     await iterator.next();
-    await assert.rejects(iterator.return!(), hasCode("CANCELLATION_FAILED"));
+    const stopped = assert.rejects(iterator.return!(), hasCode("CANCELLATION_FAILED"));
+    await cancelling;
+    t.mock.timers.tick(3_000);
+    await stopped;
     assert.equal(
       requests.filter((request) => request.path.endsWith("/cancel")).length,
       1,

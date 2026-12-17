@@ -353,11 +353,12 @@ export class OpenAgentClient {
   stream(
     request: StreamRequest,
     signal?: AbortSignal,
+    responseTimeoutMs = STREAM_TIMEOUT_MS,
   ): AsyncIterable<OpenAgentPiece> {
     const returned = new AbortController();
     const boundedSignal = AbortSignal.any([
       returned.signal,
-      AbortSignal.timeout(STREAM_TIMEOUT_MS),
+      AbortSignal.timeout(responseTimeoutMs),
       ...(signal ? [signal] : []),
     ]);
     const state: { cancellation?: Promise<AppError | undefined> } = {};
