@@ -23,6 +23,7 @@ const DEFAULT_REQUESTS_PER_MINUTE = 30;
 const MS_PER_SECOND = 1000;
 const MIN_RETRY_AFTER_SECONDS = 1;
 const MODEL_PATHS = new Set([
+  API_PREFIX + "/repractice/assess",
   `${API_PREFIX}/problems/recognize`,
   `${API_PREFIX}/problems/solve`,
   `${API_PREFIX}/problems/analyze-images`,
