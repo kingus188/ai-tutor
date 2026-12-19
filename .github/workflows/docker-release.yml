@@ -17,19 +17,16 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  # 发布前仍完整重跑测试（与 CI 共用同一份并行检查），tag 校验与镜像构建排在其后。
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
   build-and-push:
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The built API is verified against a real PostgreSQL and MinIO; unit tests use in-process PGlite.
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     permissions:
       contents: read
       packages: write
@@ -58,30 +55,6 @@ jobs:
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22.19.0
-          cache: npm
-
-      # Image bytes go to S3-compatible storage; MinIO stands in for it.
-      - name: Start MinIO
-        run: |
-          docker run -d --name minio -p 127.0.0.1:9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
-          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
-          docker logs minio; exit 1
-
-      - run: npm ci
-      - run: npm test
-      - run: npm run typecheck
-      - run: npm run format:check
-      - run: npm run build
-      - run: npm run verify:public-api
-        env:
-          VERIFY_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-          VERIFY_S3_ENDPOINT: http://127.0.0.1:9000
 
       - uses: docker/setup-buildx-action@v3
 
