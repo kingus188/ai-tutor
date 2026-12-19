@@ -7,6 +7,10 @@ import type { TutoringModelsResponse } from "@ai-tutor/shared";
 import type { LanguageModel } from "ai";
 import type { BlockList } from "node:net";
 import { originalStreamMedia } from "./modules/problem/worksheet-originals";
+import {
+  practiceRoutes,
+  practiceGuard,
+} from "./modules/problem/repractice.routes";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
@@ -67,6 +71,7 @@ export function createApp(deps: AppDeps): Hono {
     return next();
   });
   app.use(`${API_PREFIX}/*`, llmRateLimit(deps.rateLimit));
+  app.use(API_PREFIX + "/repractice/*", practiceGuard);
   const limitBody = bodyLimit({
     maxSize: REQUEST_MAX_BYTES,
     onError: (c) =>
@@ -81,7 +86,8 @@ export function createApp(deps: AppDeps): Hono {
     // The worksheet handler counts bytes as it reads its larger, authenticated upload.
     if (
       c.req.method === "POST" &&
-      c.req.path === `${API_PREFIX}/problems/analyze-images`
+      (c.req.path === API_PREFIX + "/problems/analyze-images" ||
+        c.req.path.startsWith(API_PREFIX + "/repractice/"))
     )
       return next();
     if (c.req.method === "POST" && c.req.path === API_PREFIX + "/tutoring/chat")
@@ -101,6 +107,7 @@ export function createApp(deps: AppDeps): Hono {
       throw new AppError(415, "JSON_REQUIRED", "请发送JSON请求");
     return next();
   });
+  app.route(API_PREFIX + "/repractice", practiceRoutes(deps.model));
   app.get("/health", (c) => c.json({ ok: true }));
   app.get(`${API_PREFIX}/models`, (c) =>
     c.json({ models: deps.modelCatalog?.() ?? [] }),
