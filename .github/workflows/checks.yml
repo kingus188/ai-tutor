@@ -1,0 +1,134 @@
+name: Checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  TEST_SHARD_TOTAL: 4
+
+jobs:
+  test:
+    name: Test shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # Unit tests use in-process PGlite; postgres stays available for parity with
+    # the previous CI job, and S3/object-store tests need MinIO.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+
+      # Image bytes go to S3-compatible storage; MinIO stands in for it.
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
+          docker logs minio; exit 1
+
+      - run: npm ci
+
+      - name: Run server test shard
+        run: >-
+          node .github/scripts/run-server-tests.mjs
+          --shard ${{ matrix.shard }}
+          --total ${{ env.TEST_SHARD_TOTAL }}
+          --report test-shard-${{ matrix.shard }}.json
+        env:
+          TEST_S3_ENDPOINT: http://127.0.0.1:9000
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-shard-${{ matrix.shard }}
+          path: test-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The built API is verified against a real PostgreSQL and MinIO.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+
+      # Image bytes go to S3-compatible storage; MinIO stands in for it.
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
+          docker logs minio; exit 1
+
+      - run: npm ci
+
+      # The script tests remain the second half of the old root `npm test`.
+      - name: Run script tests
+        run: node --import tsx --test scripts/*.test.mjs scripts/*.test.mts
+
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm run build
+      - run: npm run verify:public-api
+        env:
+          VERIFY_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          VERIFY_S3_ENDPOINT: http://127.0.0.1:9000
+
+  test-summary:
+    name: Test summary
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: test-shard-reports
+          pattern: test-shard-*
+          merge-multiple: true
+
+      - name: Verify shard coverage and totals
+        run: >-
+          node .github/scripts/verify-test-shards.mjs
+          --reports test-shard-reports
+          --total ${{ env.TEST_SHARD_TOTAL }}
