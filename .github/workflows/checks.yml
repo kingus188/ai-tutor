@@ -18,17 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-    # Unit tests use in-process PGlite; postgres stays available for parity with
-    # the previous CI job, and S3/object-store tests need MinIO.
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    # Unit tests use in-process PGlite, so only MinIO is needed here; postgres is
+    # kept on the verify job for verify:public-api.
     steps:
       - uses: actions/checkout@v7
 
