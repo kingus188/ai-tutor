@@ -60,7 +60,7 @@ test("a failed stream keeps its full partial answer, and an earlier run's checkp
   assert.equal((await f.conversations.executions.detail("owner-a", executionId)).status, "completed");
 });
 
-test("a conversation being cleared refuses a new turn, and a running turn refuses the clear", async (t) => {
+test("a new turn acquires the conversation lock before its first await and releases it for later turns", async (t) => {
   const f = await fixture(t, () => new ReadableStream({ start(c) {
     c.enqueue({ type: "text-start", id: "a" }); c.enqueue({ type: "text-delta", id: "a", delta: "答" }); c.enqueue({ type: "text-end", id: "a" }); c.enqueue(finish); c.close();
   } }));
@@ -68,24 +68,10 @@ test("a conversation being cleared refuses a new turn, and a running turn refuse
   const id = first.headers.get("X-Conversation-Id")!;
   await first.text();
   const request = { conversationId: id, messages: [{ role: "user" as const, content: "继续" }] };
-  // begin holds the lock before its first await, so a clear started right after is refused.
   const turn = f.conversations.begin("owner-a", request);
-  await assert.rejects(f.conversations.clear("owner-a"), { code: "CONVERSATION_BUSY" });
-  (await turn).release();
-  // While a clear runs, a turn on the conversation being cleared is refused.
-  // Hold the clear's transaction open: its locks are taken before it starts.
-  let open!: () => void, entered!: () => void;
-  const gate = new Promise<void>((resolve) => { open = resolve; });
-  const waiting = new Promise<void>((resolve) => { entered = resolve; });
-  const transaction = f.db.transaction;
-  const held = t.mock.method(f.db, "transaction", async (fn: Parameters<typeof transaction>[0]) => { entered(); await gate; return transaction(fn); });
-  const clearing = f.conversations.clear("owner-a");
-  await waiting;
   await assert.rejects(f.conversations.begin("owner-a", request), { code: "CONVERSATION_BUSY" });
-  open();
-  assert.equal(await clearing, 1);
-  held.mock.restore();
-  await assert.rejects(f.conversations.begin("owner-a", request), { code: "CONVERSATION_NOT_FOUND" });
+  (await turn).release();
+  (await f.conversations.begin("owner-a", request)).release();
 });
 
 test("an execution that cannot register ends as failed, and a turn starting during shutdown is refused", async (t) => {
@@ -123,27 +109,6 @@ test("fail waits for the latest checkpoint, and a stopped run's late checkpoint 
   await executions.fail("owner-a", id, "GENERATION_FAILED");
   assert.deepEqual(await executions.detail("owner-a", id).then(({ status, answer }) => ({ status, answer })), { status: "failed", answer: "第一段第二段" });
   executions.release(id); turn.release();
-});
-
-test("clearing refuses while a first turn is still creating its conversation, and new turns wait for a clear", async (t) => {
-  const { db, conversations } = await testRepository(t);
-  // Hold the first turn inside its conversation INSERT.
-  let open!: () => void, entered!: () => void;
-  const gate = new Promise<void>((resolve) => { open = resolve; });
-  const waiting = new Promise<void>((resolve) => { entered = resolve; });
-  const run = db.run;
-  const held = t.mock.method(db, "run", async (...args: Parameters<typeof run>) => {
-    if (args[0].startsWith("INSERT INTO agent_conversations")) { entered(); await gate; }
-    return run(...args);
-  });
-  const first = conversations.begin("owner-a", { messages: [{ role: "user", content: "问题" }] });
-  await waiting;
-  await assert.rejects(conversations.clear("owner-a"), { code: "CONVERSATION_BUSY" });
-  open();
-  (await first).release();
-  held.mock.restore();
-  assert.equal(await conversations.clear("owner-a"), 1);
-  assert.deepEqual(await conversations.list("owner-a", true), []);
 });
 
 test("a stop that commits while the answer is being saved ends the stream as a cancellation, not a save failure", async (t) => {

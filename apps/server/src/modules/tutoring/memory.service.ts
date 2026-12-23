@@ -137,7 +137,7 @@ export class MemoryService {
     try {
       source = await this.repository.source(owner, conversationId, position);
     } catch (error) {
-      // The student cleared the conversation after its answer was committed.
+      // A legacy conversation may already be hidden.
       if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
         return "skipped";
       throw error;
@@ -178,7 +178,7 @@ Do not extract from the teacher's answer alone. Do not store credentials, contac
     try {
       return await this.repository.apply(owner, source, plan, snapshot);
     } catch (error) {
-      // Cleared while the model was extracting: nothing left to learn from.
+      // Recheck source visibility before saving extracted memories.
       if (error instanceof AppError && error.code === "CONVERSATION_NOT_FOUND")
         return "skipped";
       throw error;

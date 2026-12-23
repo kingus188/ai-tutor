@@ -69,7 +69,7 @@ PostgreSQL 中的 `agent_import_ledger` 记录每一行导入时的内容哈希�
 2. 确认进程已退出后，对每个 SQLite 文件取一致性备份（例如 `sqlite3 learning.sqlite ".backup /backup/learning.sqlite"`），加密后冷归档；**不要删除原文件和数据卷**。`auth.sqlite` 同样备份归档，但不作为 `--source` 导入。
 3. 准备空的 PostgreSQL 库和私有桶，按 [部署](deploy.md#对象存储图片) 配置 `.env` 中的 `DATABASE_URL` 和 `S3_*`，删除 `AGENT_DATABASE_PATH`/`LEARNING_DATABASE_PATH`。
 4. 运行迁移工具，`--source` 指向第 2 步的备份。退出码为 `0` 才继续；为 `2` 时逐项处理报告中的差异（例如修复或确认可放弃的不可解码图片），处理后重跑。
-5. 启动新版本，验证健康检查、历史会话（含图片）、追问、流式输出、停止与恢复、清空会话。
+5. Start the new version and verify health, history with images, follow-ups, streaming, stopping and resuming. Check that single and bulk conversation deletion routes are absent.
 6. 撤下维护提示。保留报告、源文件和备份。
 
 ## 回退与再次切换

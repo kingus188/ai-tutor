@@ -29,6 +29,11 @@ function migratedTemplate(): Promise<Blob> {
   return template;
 }
 
+/** Reproduce a row hidden by a previous release for compatibility tests. */
+export async function seedLegacyHidden(db: Database, id: string) {
+  await db.run("UPDATE agent_conversations SET deleted_at=1 WHERE id=$1", [id]);
+}
+
 export interface TestDatabase extends Database {
   /** Run before the database closes, latest first (e.g. stop executions). */
   onClose(cleanup: () => unknown): void;

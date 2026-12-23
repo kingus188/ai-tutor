@@ -78,14 +78,6 @@ export function tutoringRoutes(
     return options.conversations;
   };
   const router = new Hono();
-  router.delete("/conversations", async (c) =>
-    c.json({ deletedCount: await repository().clear(owner(c, true)) }),
-  );
-  router.delete("/conversations/:id", async (c) => {
-    const id = c.req.param("id");
-    await repository().remove(owner(c, true), id);
-    return c.json({ id });
-  });
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
   router.get("/conversations", async (c) => {

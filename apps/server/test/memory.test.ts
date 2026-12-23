@@ -5,7 +5,7 @@ import { createApp } from "../src/app";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
 import { MemoryService } from "../src/modules/tutoring/memory.service";
 import { memoryPlanSchema } from "../src/modules/tutoring/memory.schema";
-import { testDatabase, testRepository } from "./support/database";
+import { seedLegacyHidden, testDatabase, testRepository } from "./support/database";
 
 for (const action of ["delete", "correct", "concurrent-delete"] as const) {
   test(`manual ${action} during the main answer prevents later learning from that admitted turn`, async (t) => {
@@ -113,7 +113,7 @@ const addition = {
   sourceQuote: "喜欢分步讲解",
 };
 
-test("clearing history invalidates source memories and rejects late extraction while keeping manual corrections", async (t) => {
+test("legacy hidden history invalidates source memories and rejects late extraction while keeping manual corrections", async (t) => {
   const f = await fixture(t);
   const source = await f.saved();
   await f.repo.apply(
@@ -144,7 +144,9 @@ test("clearing history invalidates source memories and rejects late extraction w
   const before = (await f.db.one<any>(
     "SELECT count(*) AS n FROM agent_memories",
   ))!.n;
-  assert.equal(await f.conversations.clear(owner), 3);
+  for (const item of [source, manualSource, lateSource]) {
+    await seedLegacyHidden(f.db, item.conversationId);
+  }
   const remaining = await f.repo.list(owner);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].provenance, "user-correction");
@@ -618,10 +620,10 @@ test("large sources are skipped and aborted extraction never applies output", as
   assert.deepEqual(await f.repo.list(owner), []);
 });
 
-test("learning for a conversation cleared after its answer is skipped, not unavailable", async (t) => {
+test("learning for a legacy hidden conversation is skipped", async (t) => {
   const f = await fixture(t);
   const source = await f.saved();
-  await f.conversations.clear(owner);
+  await seedLegacyHidden(f.db, source.conversationId);
   assert.equal(
     await f.memory.learn(
       owner,
@@ -633,11 +635,11 @@ test("learning for a conversation cleared after its answer is skipped, not unava
   );
 });
 
-test("learning for a conversation cleared while the model extracts is skipped", async (t) => {
+test("learning for a source hidden during extraction is skipped", async (t) => {
   const f = await fixture(t);
   const source = await f.saved();
   f.output(async () => {
-    await f.conversations.clear(owner);
+    await seedLegacyHidden(f.db, source.conversationId);
     return JSON.stringify([addition]);
   });
   assert.equal(

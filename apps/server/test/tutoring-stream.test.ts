@@ -103,7 +103,7 @@ function setup(options: { reasoning?: boolean } = {}) {
     },
   });
   const app = createApp({ model });
-  const body = { messages: [{ role: "user", content: "开始" }], ...options };
+  const body = { messages: [{ role: "user" as const, content: "开始" }], ...options };
   const post = (signal?: AbortSignal) => app.request(PATH, {
     method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body), signal,
   });
@@ -459,8 +459,9 @@ test("shutdown interrupts detached work and waits for its final database writes"
   const call = await started; controller.abort();
   await bounded(repo.executions.shutdown());
   assert.equal(call.signal.aborted, true);
-  assert.equal((await repo.executions.detail("a", id)).status, "interrupted");
-  assert.equal(await repo.clear("a"), 1);
+  const saved = await repo.executions.detail("a", id);
+  assert.equal(saved.status, "interrupted");
+  (await repo.begin("a", { ...s.body, conversationId: saved.conversationId })).release();
   await pending;
 });
 
@@ -478,7 +479,7 @@ test("an offline execution still times out before its first answer and releases 
   const saved = await repo.executions.detail("a", id);
   assert.equal(saved.status, "failed"); assert.equal(saved.errorCode, "EXECUTION_TIMEOUT");
   assert.deepEqual((await repo.detail("a", saved.conversationId)).messages, []);
-  assert.equal(await repo.clear("a"), 1);
+  (await repo.begin("a", { ...s.body, conversationId: saved.conversationId })).release();
 });
 
 test("genuine upstream errors retain JSON-before-text and notice-after-text behavior", async (t) => {
