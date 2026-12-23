@@ -96,7 +96,7 @@ Portal 验证学生和会话归属后签发本次操作的 `X-Ruoyu-Learning-Tok
 
 已有引用只读不要求功能头，但需要当前授权。Portal 对 chat、resume、会话/执行详情、stop 和单个题图详情提供对应会话的 capability；一个操作内同一 ID 只读一次，最多读取 80 个不同原图，独立于模型工具额度。会话和执行详情仍返回旧客户端可用的 data URL。回放和上下文校验使用还原后的图片；缺图、无授权、上游失败或超预算都返回错误，不删图、不退回内联。未启用共享写入时，新图片写入 AI Tutor 自己的对象存储并保存为 `blob:` 引用，已识别的引用不会重新内联；对象存储不可用时返回 503 `IMAGE_STORE_UNAVAILABLE`，对象缺失或校验不符时返回 404 `IMAGE_NOT_FOUND`，均不退回内联；无 owner 的无状态聊天不调用原图服务。
 
-图片字段保存 `original:<UUID>`（BFF 持有的共享原图）或 `blob:<类型>:<sha256>`（AI Tutor 写入自己对象存储的图片，含裁剪图和未共享的原图）。durable 表保留原 SQL `format=1`：无引用时是旧写入数组；只有共享原图时是 `{version:1,originalIds:[UUID,...],writes:[...]}`；含对象存储图片时是 `{version:2,refs:["original:...","blob:..."],writes:[...]}`。两种 envelope 只替换 SDK 图片块的 `data`。未知 envelope 版本拒绝回放。**启用写入后只能回退到能读该格式的版本。** 不批量改旧历史；聊天软清空不释放共享原图。
+图片字段保存 `original:<UUID>`（BFF 持有的共享原图）或 `blob:<类型>:<sha256>`（AI Tutor 写入自己对象存储的图片，含裁剪图和未共享的原图）。durable 表保留原 SQL `format=1`：无引用时是旧写入数组；只有共享原图时是 `{version:1,originalIds:[UUID,...],writes:[...]}`；含对象存储图片时是 `{version:2,refs:["original:...","blob:..."],writes:[...]}`。两种 envelope 只替换 SDK 图片块的 `data`。未知 envelope 版本拒绝回放。**启用写入后只能回退到能读该格式的版本。** 不批量改旧历史。
 
 ## Mistake tools
 
@@ -116,11 +116,9 @@ Verification: `apps/server/test/learning-tools.test.ts` exercises callback proje
 
 ## Saved sessions
 
-`DELETE /api/v1/tutoring/conversations` requires the trusted `X-Agent-Owner` and returns `{ "deletedCount": n }`. It atomically soft-deletes all nondeleted conversations for that owner, including unfinished shells. Any active turn or running execution rejects the whole operation with `409 CONVERSATION_BUSY`; stop and wait for release before retrying explicitly. Repeated clears succeed with zero affected rows. Original messages/images, execution records and durable checkpoints remain stored. Lists omit deleted conversations; detail, continuation and execution read/stop/resume return 404. Automatic memories whose source was deleted become invalid and late extraction cannot recreate them; independent user corrections remain available. No model is invoked by clearing.
+The conversation list and detail support GET only. AI Tutor has no route for deleting individual conversations or clearing history. DELETE requests return 404 even with a valid owner. New chats, execution cancellation and memory changes leave saved conversations intact.
 
-`DELETE /api/v1/tutoring/conversations/:id` applies the same ownership, visibility and retention rules to one conversation. Success returns HTTP 200 with `{ "id": "…" }`. A running turn in that conversation returns `409 CONVERSATION_BUSY`. Missing, foreign and already hidden conversations return `404 CONVERSATION_NOT_FOUND`. Other conversations can continue streaming.
-
-On opening an existing database, the repository adds nullable `agent_conversations.deleted_at` if absent; existing rows remain visible until explicitly cleared. The column and records survive restarts. No physical cleanup, retention policy or restore endpoint is added. Rollback must preserve deletion filtering, since an older server would expose hidden records again. Deploy this provider before enabling the matching Portal UI/BFF.
+Keep the nullable column `agent_conversations.deleted_at` and its visibility filters for records hidden by older releases. Those conversations remain unavailable for listing, reading, continuation and execution replay. Automatic memories lose access to hidden sources. Independent user corrections remain available.
 
 会话保存由受信任后端显式携带 `X-Agent-Owner` 开启，标识去首尾空白后为 1–128 字符。它是后端提供的归属上下文，不是面向浏览器的身份认证。调用方必须验证用户并生成或映射稳定的归属标识，不能直接转发浏览器任意指定的值。回环与来源白名单边界仍适用。
 
@@ -213,7 +211,7 @@ Metadata and separate crop attachments commit atomically with answer/history and
 Background organization runs independently of the stream, preferring saved annotations. Text fallback has a 25-second total budget and at most three attempts. Current image questions need live preparation. Later conversation changes reject stale backfill. Metadata is bounded to 128 KiB and crop references to ten/8 MiB per turn.
 
 
-Ruoyu BFF history clear waits for Mistake to stop cleared-source tasks before reporting overall success; the Tutor DELETE alone covers Tutor history only. Already collected mistakes remain independent. Use the normal repository checks and `question-*` tests; controlled mock models do not establish real-model educational or crop quality.
+Use the normal repository checks and `question-*` tests; controlled mock models do not establish real-model educational or crop quality.
 
 ## 收图接口的容量口径（#41）
 

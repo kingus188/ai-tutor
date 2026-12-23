@@ -1183,9 +1183,8 @@ export async function importSqlite(
             }
           return converted;
         };
-        // Imported before and deleted in the target since, by an operator or by the
-        // student clearing it in the new service: it stays deleted, whatever the
-        // source did meanwhile, and nothing of it is read or uploaded again.
+        // Never restore a previously hidden conversation on a repeat import.
+        // Skip its data even if the source changed.
         const target = await reader.one<{ deleted_at: number | null }>(
           "SELECT deleted_at FROM agent_conversations WHERE id=$1",
           [id],

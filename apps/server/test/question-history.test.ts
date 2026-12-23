@@ -8,7 +8,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { createApp } from "../src/app";
 import { LEARNING_TOKEN_HEADER } from "../src/modules/tutoring/learning-tools";
-import { rejectInserts, testDatabase } from "./support/database";
+import { seedLegacyHidden, rejectInserts, testDatabase } from "./support/database";
 
 const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
 const meta = (id: string, assetId?: string): QuestionMeta => ({ version: 1, status: "prepared", problems: [{ id, subject: 2, statement: "x + 1 = 3", sourcePositions: [0], assetIds: assetId ? [assetId] : [], outcome: "unknown", knowledgePoints: [] }] });
@@ -31,7 +31,7 @@ test("history retains metadata and separate owned images across repository reope
     await legacy.complete("Answer"); legacy.release();
     assert.deepEqual((await reopened.detail("student", legacy.id)).messages, [{ role: "user", content: "Old-style question" }, { role: "assistant", content: "Answer" }]);
     assert.equal((await db.one<any>("SELECT count(*) AS n FROM agent_question_jobs"))!.n, 1);
-    await reopened.clear("student");
+    await seedLegacyHidden(db, turn.id);
     await assert.rejects(async () => await reopened.questions.asset("student", turn.id, asset.id), /不存在/);
   } finally { await db.close(); }
 });

@@ -6,7 +6,7 @@ import { ConversationRepository } from "../src/modules/tutoring/conversation.rep
 import { QuestionOrganizer } from "../src/modules/tutoring/question-organizer";
 import type { QuestionAnnotation } from "@ai-tutor/shared/question-meta";
 import { createApp } from "../src/app";
-import { testDatabase } from "./support/database";
+import { seedLegacyHidden, testDatabase } from "./support/database";
 import type { Database } from "../src/infra/db/database";
 
 const question = (): QuestionAnnotation => ({ id: randomUUID(), subject: 2, statement: "2 + 2 = ?", sourcePositions: [0], assetIds: [],
@@ -32,7 +32,7 @@ test("saved annotations organize without another model call", async (t) => {
     assert.equal(organized.status, "completed");
     assert.deepEqual(organized.events.map(({ question }) => question), [annotation]);
     assert.equal(model.doGenerateCalls.length, 0);
-    await repository.clear("student");
+    await seedLegacyHidden(db, turn.id);
     assert.deepEqual(await repository.questions.status("student", turn.id), []);
   } finally { await db.close(); }
 });
@@ -84,13 +84,13 @@ test("plain text fallback uses the explicit ordinary model and never fabricates 
   } finally { await db.close(); }
 });
 
-test("invalid extracted attempts preserve chat and retry finitely; cleared conversations cannot publish late work", async (t) => {
+test("hidden conversations cannot publish late work", async (t) => {
   const db = await testDatabase(t);
   try {
     const repository = await new ConversationRepository(db).init();
     const turn = await repository.begin("student", { messages: [{ role: "user", content: "Explain" }] });
     await turn.complete("Saved answer", undefined, { meta: { version: 1, status: "pending", problems: [] }, assets: [] }); turn.release();
-    const model = new MockLanguageModelV4({ doGenerate: async () => { await repository.clear("student"); throw new Error("Cancelled during extraction"); } });
+    const model = new MockLanguageModelV4({ doGenerate: async () => { await seedLegacyHidden(db, turn.id); throw new Error("Cancelled during extraction"); } });
     await new QuestionOrganizer(repository, model, "ordinary").run();
     assert.equal(await repository.questions.claim(), undefined);
     assert.equal((await db.one<any>("SELECT content FROM agent_messages WHERE role='assistant'"))!.content, "Saved answer");

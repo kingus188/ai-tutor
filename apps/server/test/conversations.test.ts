@@ -6,7 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { createApp } from "../src/app";
 import { ConversationRepository } from "../src/modules/tutoring/conversation.repository";
-import { rejectInserts, testDatabase, type TestDatabase } from "./support/database";
+import { seedLegacyHidden, rejectInserts, testDatabase, type TestDatabase } from "./support/database";
 
 const PATH = "/api/v1/tutoring";
 const IMAGE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAEElEQVR42mNsYGBgYmBgAAADmACE7mkcXwAAAABJRU5ErkJggg==";
@@ -34,7 +34,22 @@ test("three busy attempts preserve the original image, owner and execution for a
   assert.equal(history.messages[0].image, IMAGE);
 });
 
-test("clear soft-deletes only the owner history and blocks reads, continuation and execution replay", async (t) => {
+test("conversation history has no single or bulk deletion route, even for its owner", async (t) => {
+  const f = await fixture(t);
+  const first = await f.chat();
+  const id = first.headers.get("X-Conversation-Id")!;
+  await first.text();
+  const before = await (await f.detail(id)).json();
+  const headers = { "X-Agent-Owner": "owner-a" };
+  for (const path of ["/conversations/" + id, "/conversations"]) {
+    const response = await f.app.request(PATH + path, { method: "DELETE", headers });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await (await f.detail(id)).json(), before);
+    assert.equal((await (await f.list()).json()).length, 1);
+  }
+});
+
+test("legacy hidden conversations still block reads, continuation and execution replay", async (t) => {
   const f = await fixture(t);
   const first = await f.chat();
   const id = first.headers.get("X-Conversation-Id")!;
@@ -47,9 +62,7 @@ test("clear soft-deletes only the owner history and blocks reads, continuation a
   const retained = ["agent_conversations", "agent_messages", "agent_executions", "agent_durable_commits"];
   const counts = await Promise.all(retained.map(async (table) => (await f.db.one<any>(`SELECT count(*) AS n FROM ${table}`))!.n));
   const headers = { "X-Agent-Owner": "owner-a", "Content-Type": "application/json" };
-  const clear = () => f.app.request(`${PATH}/conversations`, { method: "DELETE", headers });
-  assert.equal((await f.app.request(`${PATH}/conversations`, { method: "DELETE" })).status, 400);
-  assert.deepEqual(await (await clear()).json(), { deletedCount: 1 });
+  await seedLegacyHidden(f.db, id);
   assert.deepEqual(await (await f.list()).json(), []);
   assert.deepEqual(await (await f.app.request(`${PATH}/conversations?includeIncomplete=true`, { headers })).json(), []);
   assert.equal((await f.detail(id)).status, 404);
@@ -60,45 +73,12 @@ test("clear soft-deletes only the owner history and blocks reads, continuation a
   assert.equal((await f.detail(otherId, "owner-b")).status, 200);
   assert.deepEqual(await Promise.all(retained.map(async (table) => (await f.db.one<any>(`SELECT count(*) AS n FROM ${table}`))!.n)), counts);
   assert.equal(typeof (await f.db.one<any>("SELECT deleted_at FROM agent_conversations WHERE id=$1", [id]))!.deleted_at, "number");
-  assert.deepEqual(await (await clear()).json(), { deletedCount: 0 });
   assert.deepEqual(await (await new ConversationRepository(f.db).init()).list("owner-a", true), []);
   const fresh = await f.chat(); await fresh.text();
   assert.equal((await (await f.list()).json()).length, 1);
 });
 
-test("single delete retains the target's data and leaves a different running turn alone", async t => {
-  const f = await fixture(t);
-  const first = await f.chat();
-  const id = first.headers.get("X-Conversation-Id")!;
-  const execution = first.headers.get("X-Execution-Id")!;
-  await first.text();
-  const running = await f.repository.begin("owner-a", { messages: [USER] });
-  const live = await f.repository.executions.start("owner-a", running.id, { messages: [USER] }, running.revision);
-  const remove = (target: string, owner = "owner-a") => f.app.request(`${PATH}/conversations/${target}`, { method: "DELETE", headers: { "X-Agent-Owner": owner } });
-  assert.equal((await remove(id, "owner-b")).status, 404);
-  assert.equal((await remove(running.id)).status, 409);
-  running.release();
-  assert.equal((await remove(running.id)).status, 409);
-  const checkpoints = () => f.db.query("SELECT seq FROM agent_durable_commits WHERE conversation_id=$1 ORDER BY seq", [id]);
-  const before = await checkpoints();
-  assert.ok(before.length);
-  assert.deepEqual(await (await remove(id)).json(), { id });
-  assert.equal((await remove(id)).status, 404);
-  assert.equal((await f.detail(id)).status, 404);
-  assert.equal((await f.chat([USER], id)).status, 404);
-  for (const [method, suffix] of [["GET", ""], ["GET", "/events"], ["POST", "/resume"]])
-    assert.equal((await f.app.request(`${PATH}/executions/${execution}${suffix}`, {method, headers: {"X-Agent-Owner":"owner-a", "Content-Type":"application/json"}, ...(method === "POST" && {body:"{}"})})).status, 404);
-  assert.deepEqual((await f.repository.list("owner-a", true)).map(c => c.id), [running.id]);
-  assert.equal((await f.repository.executions.detail("owner-a", live)).status, "running");
-  assert.deepEqual(await f.db.query("SELECT content,image FROM agent_messages WHERE conversation_id=$1 ORDER BY position", [id]), [
-    {content: USER.content, image: IMAGE}, {content: "答案=2", image: null},
-  ]);
-  assert.equal((await f.db.one("SELECT status FROM agent_executions WHERE id=$1", [execution]))?.status, "completed");
-  assert.deepEqual(await checkpoints(), before);
-  await f.repository.executions.cancel("owner-a", live);
-});
-
-test("clear blocks completed replay when deletion happens while the resume body is being read", { timeout: 5000 }, async (t) => {
+test("resume checks conversation visibility again after reading the body", { timeout: 5000 }, async (t) => {
   const f = await fixture(t);
   const first = await f.chat();
   const executionId = first.headers.get("X-Execution-Id")!;
@@ -115,31 +95,13 @@ test("clear blocks completed replay when deletion happens while the resume body 
   const init: RequestInit & { duplex: "half" } = { method: "POST", headers, body, duplex: "half" };
   const pending = f.app.request(`${PATH}/executions/${executionId}/resume`, init);
   await reading;
-  const cleared = await f.app.request(`${PATH}/conversations`, { method: "DELETE", headers: { "X-Agent-Owner": "owner-a" } });
-  assert.equal(cleared.status, 200);
-  assert.deepEqual(await cleared.json(), { deletedCount: 1 });
+  await seedLegacyHidden(f.db, first.headers.get("X-Conversation-Id")!);
   bodyController.enqueue(new TextEncoder().encode("{}"));
   bodyController.close();
   const replay = await pending;
   assert.equal(replay.status, 404);
   assert.equal((await replay.json()).error.code, "EXECUTION_NOT_FOUND");
   assert.equal(f.model.doStreamCalls.length, calls);
-});
-
-test("clear is atomic while any conversation is active, including an unfinished first turn", async (t) => {
-  const f = await fixture(t);
-  const request: TutoringChatRequest = { messages: [USER] };
-  const saved = await f.repository.begin("owner-a", request); saved.complete("saved"); saved.release();
-  const active = await f.repository.begin("owner-a", request);
-  const executionId = await f.repository.executions.start("owner-a", active.id, request, active.revision);
-  await assert.rejects(async () => await f.repository.clear("owner-a"), { code: "CONVERSATION_BUSY" });
-  assert.equal((await f.repository.list("owner-a", true)).length, 2);
-  // The durable running status still protects a turn after its in-memory lock is released.
-  active.release();
-  await assert.rejects(async () => await f.repository.clear("owner-a"), { code: "CONVERSATION_BUSY" });
-  await f.repository.executions.cancel("owner-a", executionId);
-  assert.equal(await f.repository.clear("owner-a"), 2);
-  assert.deepEqual(await f.repository.list("owner-a", true), []);
 });
 
 const USAGE = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } };
@@ -213,7 +175,7 @@ test("attention polling picks up the first saved image and later text-only turns
   assert.equal(detail.messages[5].content, "答案=2");
   assert.deepEqual((await (await list("true")).json()).map((c: { id: string; revision: number }) => [c.id, c.revision]), [[id, 3]]);
   assert.equal((await list("typo")).status, 400);
-  await f.repository.remove("owner-a", id);
+  await seedLegacyHidden(f.db, id);
   assert.deepEqual(await (await list("true")).json(), []);
 });
 

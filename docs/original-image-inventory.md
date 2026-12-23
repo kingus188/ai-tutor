@@ -14,7 +14,7 @@ node scripts/inventory-originals.mjs /path/to/pre-rollout-backup.sqlite
 
 `conversations.meanDecodedBytes` 是各表能归属到会话的图片载荷之和除以全部会话数（含纯文字及软删除会话）。`softDeletedByteFraction` 是其中属于软删除会话的字节比例，范围 0–1。分母为零时返回 `null`。找不到所属会话的载荷单列为 `unattributedDecodedBytes`，仍计入各表总数。以上均以解码后的图片字节计，不含 base64 膨胀、索引和空闲页，不等于 `.sqlite` 文件占用。
 
-清空会话仍是软删除。没有确认保留期限、是否追溯旧会话、以及学生服务和错题本的独立持有关系前，不释放图片或删除恢复日志。`VACUUM` 只能整理已释放的页，不能去重或决定哪些图片可删；不在应用启动或本盘点中执行。
+Only conversations hidden by earlier versions count as soft-deleted. 没有确认保留期限、是否追溯旧会话、以及学生服务和错题本的独立持有关系前，不释放图片或删除恢复日志。`VACUUM` 只能整理已释放的页，不能去重或决定哪些图片可删；不在应用启动或本盘点中执行。
 
 ## 对已有受管引用的离线转换
 

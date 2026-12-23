@@ -73,7 +73,10 @@ export class MemoryRepository {
   }
 
   // Conversation memories outlive their source only while the quoted user message still exists.
-  async invalidateDetached(owner: string, q?: Queryable): Promise<void> {
+  private async invalidateDetached(
+    owner: string,
+    q?: Queryable,
+  ): Promise<void> {
     // Without a caller's transaction, still through the queue: never concurrent with
     // another memory write.
     if (!q)

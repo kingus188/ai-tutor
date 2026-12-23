@@ -111,7 +111,7 @@ test("journal envelopes stay version 1 for shared originals alone and list every
   assert.equal(encodeJournal(writes(["C"]), stored), JSON.stringify(writes(["C"])));
 });
 
-test("a stopped turn with an image resumes with the same bytes, and clearing hides history without deleting objects", async (t) => {
+test("a stopped turn with an image resumes with the same bytes and keeps the stored image", async (t) => {
   const store = new MemoryObjectStore();
   const { db, conversations } = await testRepository(t, { images: store });
   let hold = true;
@@ -144,9 +144,6 @@ test("a stopped turn with an image resumes with the same bytes, and clearing hid
   const detail = await app.request(`${PATH}/conversations/${id}`, { headers });
   assert.equal((await detail.json()).messages[0].image, IMAGE);
   assert.doesNotMatch(await persistedText(db), /base64,|iVBORw0KGgo/);
-  // Clearing hides the conversation; the object stays for any other holder.
-  assert.equal((await app.request(`${PATH}/conversations`, { method: "DELETE", headers })).status, 200);
-  assert.equal((await app.request(`${PATH}/conversations/${id}`, { headers })).status, 404);
   assert.ok(store.objects.has(blobKey("owner-a", SHA)));
 });
 
