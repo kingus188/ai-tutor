@@ -184,17 +184,20 @@ try {
     await start();
     assert.equal((await post("problems/recognize", { text: "x+1=3" })).status, 200);
     assert.equal(calls, callsBeforeRestart + 1);
-    const restored = await (await fetch(`${compatBase}/api/v1/tutoring/conversations/${conversationId}`, { headers: { "X-Agent-Owner": "saved-owner" } })).json();
+    const historyUrl = `${compatBase}/api/v1/tutoring/conversations`;
+    const savedUrl = `${historyUrl}/${conversationId}`;
+    const savedOwner = { "X-Agent-Owner": "saved-owner" };
+    const restored = await (await fetch(savedUrl, { headers: savedOwner })).json();
     assert.equal(restored.title, savedTitle);
     assert.equal(restored.messages.length, 4);
     assert.equal(restored.messages[0].image, IMAGE);
-    const savedUrl = `${compatBase}/api/v1/tutoring/conversations/${conversationId}`;
-    const savedOwner = { "X-Agent-Owner": "saved-owner" };
-    const removed = await fetch(savedUrl, { method: "DELETE", headers: savedOwner });
-    assert.equal(removed.status, 200);
-    assert.deepEqual(await removed.json(), { id: conversationId });
-    assert.equal((await fetch(savedUrl, { headers: savedOwner })).status, 404);
-    // The database and object-store checks below must still find the retained photo.
+    for (const url of [savedUrl, historyUrl]) {
+      const rejected = await fetch(url, { method: "DELETE", headers: savedOwner });
+      assert.equal(rejected.status, 404);
+      const retained = await fetch(savedUrl, { headers: savedOwner });
+      assert.equal(retained.status, 200);
+      assert.deepEqual((await retained.json()).messages, restored.messages);
+    }
     const db = new pg.Client({ connectionString: databaseUrl.href });
     await db.connect();
     try {
