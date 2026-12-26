@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | GET | `/health` | 健康检查 |
 | GET | `/api/v1/models` | 可选模型 id 和 label，按优先级排列 |
+| POST | `/api/v1/tutoring/title` | Generate a title for a caller-owned first turn |
 | POST | `/api/v1/tutoring/chat` | 完整历史的流式聊天 |
 | GET | `/api/v1/tutoring/conversations` | 按 X-Agent-Owner 列出已完成会话 |
 | GET | `/api/v1/tutoring/conversations/:id` | 按归属和 ID 读取历史（含原图） |
@@ -113,6 +114,18 @@ The tools are read-only. `save_mistake` and its `POST mistakes` submission callb
 Mistake details include question text when available. For picture-only uploads, read the selected source image to recover the question. The source summary can include a review state. The BFF returns bounded existing analysis and source indices, and returns the selected original. AI Tutor applies the tutoring model-image budget and maps the original pixel region to upright coordinates. Older portal JPEG previews with explicit original dimensions remain supported. The model should read the image before presenting its content, offer guided review before revealing the answer unless explicitly asked, and cite `[查看错题来源](mistake:<UUID>)`. Ruoyu renders only these typed local references as source controls and rechecks the selected student when opening them. Other model-provided navigation remains disabled. A later deleted/inaccessible source reports unavailable without deleting the saved answer.
 
 Verification: `apps/server/test/learning-tools.test.ts` exercises callback projection and the list/detail/image/model loop and that only the read tools are offered. Run the repository's ordinary tests, type check, format check, build and packaged API verification. These are controlled tests, not deployment or real-model teaching acceptance.
+
+## Stateless conversation title
+
+A trusted backend can call `POST /api/v1/tutoring/title` after it commits the first successful answer. The route uses the existing title model selection, browser restrictions and model request rate limit. It does not read or write a conversation, allocate a chat execution or receive image data.
+
+```json
+{"captions":["Compare these two triangles"],"imageCount":2,"answer":"The SAS rule applies because…"}
+```
+
+Supply up to nine nonempty captions in input order, an integer image count from 0 to 9, and the nonempty first answer. An optional `model` follows the chat model ID syntax. A photo-only question uses an empty caption array. At least one caption or photo is required. Unknown fields are rejected.
+
+Success returns `{"title":"Triangle congruence using SAS"}` or `{"title":null}` for insufficient evidence. The title is plain text up to 80 characters. Model errors return 503 and rate limiting returns 429. Keep the provisional title on any failure. The stateless chat stream ends independently of this request.
 
 ## Saved sessions
 

@@ -5,7 +5,11 @@ import {
 import type { TutoringChatRequest } from "@ai-tutor/shared";
 import { z } from "zod";
 import type { LanguageModel } from "ai";
-import { firstQuestion, generateConversationTitle } from "./conversation-title";
+import {
+  firstQuestion,
+  generateConversationTitle,
+  titleCandidate,
+} from "./conversation-title";
 import { streamSSE } from "hono/streaming";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono, type Context } from "hono";
@@ -80,6 +84,34 @@ export function tutoringRoutes(
   const router = new Hono();
   if (options.conversations)
     router.route("/memories", memoryRoutes(options.conversations.memories));
+  // Stateless title generation for a caller that owns the conversation.
+  router.post("/title", async (c) => {
+    const input = await parseJsonBody(
+      c,
+      z
+        .strictObject({
+          captions: z.array(z.string().trim().min(1).max(4000)).max(9),
+          imageCount: z.number().int().min(0).max(9),
+          answer: z.string().trim().min(1).max(40000),
+          model: tutoringChatRequestSchema.shape.model,
+        })
+        .refine((q) => q.captions.length > 0 || q.imageCount > 0),
+    );
+    if (!options.titleModel)
+      throw new AppError(503, "TITLE_UNAVAILABLE", "标题生成暂时不可用");
+    try {
+      const title = await titleCandidate(
+        options.titleModel,
+        { captions: input.captions, images: input.imageCount },
+        input.answer,
+        [],
+        { chatModel: input.model },
+      );
+      return c.json({ title });
+    } catch {
+      throw new AppError(503, "TITLE_UNAVAILABLE", "标题生成暂时不可用");
+    }
+  });
   router.get("/conversations", async (c) => {
     const scope = owner(c, true);
     const filter = c.req.query("needsAttention");
