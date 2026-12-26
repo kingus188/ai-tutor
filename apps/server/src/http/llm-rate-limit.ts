@@ -28,6 +28,7 @@ const MODEL_PATHS = new Set([
   `${API_PREFIX}/problems/solve`,
   `${API_PREFIX}/problems/analyze-images`,
   `${API_PREFIX}/tutoring/chat`,
+  `${API_PREFIX}/tutoring/title`,
 ]);
 const MODEL_TEST_PATH = new RegExp(`^${API_PREFIX}/llm/models/[^/]+/test$`);
 const RESUME_PATH = new RegExp(
