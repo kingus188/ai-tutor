@@ -14,6 +14,12 @@ jobs:
     name: Test shard ${{ matrix.shard }}/${{ strategy.job-total }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Each matrix job sets only its own key. The summary requires all four.
+    outputs:
+      shard1: ${{ steps.report.outputs.shard1 }}
+      shard2: ${{ steps.report.outputs.shard2 }}
+      shard3: ${{ steps.report.outputs.shard3 }}
+      shard4: ${{ steps.report.outputs.shard4 }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,12 +54,17 @@ jobs:
         env:
           TEST_S3_ENDPOINT: http://127.0.0.1:9000
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: test-shard-${{ matrix.shard }}
-          path: test-shard-${{ matrix.shard }}.json
-          if-no-files-found: error
-          retention-days: 1
+      - name: Pass the compact report to the summary job
+        id: report
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const { SHARD, GITHUB_OUTPUT } = process.env;
+          const report = JSON.parse(fs.readFileSync(`test-shard-${SHARD}.json`, "utf8"));
+          fs.appendFileSync(GITHUB_OUTPUT, `shard${SHARD}=${JSON.stringify(report)}\n`);
+          NODE
 
   verify:
     name: Verify
@@ -112,11 +123,20 @@ jobs:
         with:
           node-version: 22.19.0
 
-      - uses: actions/download-artifact@v8
-        with:
-          path: test-shard-reports
-          pattern: test-shard-*
-          merge-multiple: true
+      - name: Restore the reports for the coverage verifier
+        env:
+          REPORTS: ${{ toJSON(needs.test.outputs) }}
+        run: |
+          node <<'NODE'
+          const fs = require("node:fs");
+          const reports = JSON.parse(process.env.REPORTS);
+          fs.mkdirSync("test-shard-reports");
+          for (let i = 1; i <= Number(process.env.TEST_SHARD_TOTAL); i++) {
+            const report = reports[`shard${i}`];
+            if (!report) throw new Error(`Missing report for shard ${i}`);
+            fs.writeFileSync(`test-shard-reports/test-shard-${i}.json`, report);
+          }
+          NODE
 
       - name: Verify shard coverage and totals
         run: >-

@@ -1,5 +1,7 @@
 # Deploy the private Agent API
 
+CI and tag releases pass the four server test reports through distinct matrix job outputs. The summary verifies file coverage and totals before publication. Missing, failed or skipped tests block publication. Inspect the test summary and build logs in Actions. The release pushes the image to GHCR and omits the optional Docker build record upload to Actions artifact storage.
+
 部署需要 Node.js >= 22.19、真实模型配置、一个 PostgreSQL 数据库（`DATABASE_URL`）和一个私有的 S3 兼容存储桶（`S3_*`）。不再部署 Next.js，不需要账号密钥、管理员密码或学习服务。
 
 构建和发布包：

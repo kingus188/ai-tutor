@@ -78,6 +78,9 @@ jobs:
 
       - name: 构建并推送
         uses: docker/build-push-action@v6
+        env:
+          # Keep the image and job summary independent of Actions artifact storage.
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           platforms: linux/amd64,linux/arm64
