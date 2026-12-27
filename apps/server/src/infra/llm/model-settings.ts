@@ -42,6 +42,8 @@ export async function createModelSettings(options: {
   db: Database;
   ids: string[];
   efforts?: Map<string, ReasoningEffort[]>;
+  // Read old task routes through the current provider's effort mapping.
+  storedEffort?: (id: string, effort: ReasoningEffort) => ReasoningEffort;
   worksheetModelId?: string;
   now?: () => number;
 }): Promise<ModelSettingsStore> {
@@ -52,7 +54,7 @@ export async function createModelSettings(options: {
     updated_at: number;
     updated_by: string;
   }>("SELECT value, updated_at, updated_by FROM llm_model_settings WHERE id=1");
-  let current = normalize(parse(row?.value), ids);
+  let current = normalize(parse(row?.value), ids, options.storedEffort);
   let updatedAt = row ? new Date(row.updated_at).toISOString() : null;
   let updatedBy = row?.updated_by ?? null;
 
@@ -118,7 +120,7 @@ export async function createModelSettings(options: {
         );
         return next;
       });
-      current = next;
+      current = normalize(next, ids, options.storedEffort);
       updatedAt = new Date(time).toISOString();
       updatedBy = actor.name;
       return view();
@@ -154,7 +156,11 @@ function parse(value: string | undefined): Partial<Stored> {
 }
 
 // 已保存的设置里去掉环境变量中已删除的模型，新加的模型排在最后
-function normalize(stored: Partial<Stored>, ids: string[]): Stored {
+function normalize(
+  stored: Partial<Stored>,
+  ids: string[],
+  storedEffort?: (id: string, effort: ReasoningEffort) => ReasoningEffort,
+): Stored {
   const order = (Array.isArray(stored.order) ? stored.order : []).filter(
     (id, index, all) => ids.includes(id) && all.indexOf(id) === index,
   );
@@ -172,9 +178,13 @@ function normalize(stored: Partial<Stored>, ids: string[]): Stored {
   for (const feature of taskOperations) {
     const route = stored.taskRoutes?.[feature];
     if (Array.isArray(route))
-      taskRoutes[feature] = route.filter(
-        (entry) => entry && ids.includes(entry.id),
-      );
+      taskRoutes[feature] = route
+        .filter((entry) => entry && ids.includes(entry.id))
+        .map(({ id, reasoningEffort }) => ({
+          id,
+          reasoningEffort:
+            storedEffort?.(id, reasoningEffort) ?? reasoningEffort,
+        }));
   }
   return {
     order,

@@ -20,6 +20,23 @@
 
 移除了用户登录后，主入口只允许回环监听，所有入口拒绝浏览器来源头。可选 Ruoyu 入口允许非回环监听，但必须按实际 TCP 来源配置 IP/CIDR 白名单，不能通过伪造转发头获取访问。该入口不挂载模型设置、统计和测试接口；这些管理能力只在主入口提供。应用内限额不代替网络隔离和供应商侧账单限制。
 
+## GPT upstream requests
+
+Keep the configured base URL ending in `/v1` and the existing key. AI Tutor selects the protocol from the upstream `model`, independently of the profile ID and label. Numeric GPT text names such as `gpt-6.2-sol` use `POST /responses` for streaming and non-streaming calls, including worksheet and admin probes. Image, audio, realtime, transcription and speech models are excluded. MiniMax and other Chat Completions profiles continue to use `POST /chat/completions`. Use the actual GPT model name in `model` when the profile has a local alias.
+
+Each GPT request sets `store: false` and supplies the conversation in `input`. During a tool loop the SDK replays function calls, matching outputs and available encrypted reasoning items in order. These items stay within that run. The next request does not need a stored response ID or the same gateway account. A failed GPT request follows the configured model order and never retries GPT over Chat Completions.
+
+| Upstream model | Default effort |
+| --- | --- |
+| `gpt-6-luna` | `low` |
+| `gpt-6.1-terra` | `medium` |
+| `gpt-6.2-sol` | `medium` |
+| `gpt-6.3-astra` | `high` |
+
+The selected task's effort takes precedence over `requestOverrides.reasoning.effort`, then legacy `requestOverrides.reasoning_effort`, then the model default. Other GPT-6 text names default to `medium`. The Responses adapter accepts `parallel_tool_calls` and `service_tier` and uses the smallest positive token budget across the application limits and `max_tokens`, `max_completion_tokens` and `max_output_tokens`. It sends only `max_output_tokens`. Other raw overrides, including `temperature`, `top_p`, `stream_options`, `store` and `previous_response_id`, are ignored for GPT.
+
+Before enforcing Responses-only routing at the gateway, verify each deployed client with a text follow-up, an image, a streaming tool call and a non-streaming task. Check the gateway log for GPT traffic still using Chat Completions. Test upstream failover with synthetic inputs, including replay of encrypted items between accounts.
+
 ## 混合负载与容量估算
 
 单进程默认有 4 个整卷分析名额和 10 个模型答疑名额，两类独立计数。在部署环境中显式设置正整数 `WORKSHEET_MAX_CONCURRENT` 或 `TUTORING_MAX_CONCURRENT` 可分别覆盖这两个默认值。用新配置启动后，可在日志的 `Admission limits` 行核对生效值。整卷另共享 64 MiB 在途额度。对于大小相同的完整 JSON 卷，若每份预留 B MiB，能同时容纳的份数最多为 `min(WORKSHEET_MAX_CONCURRENT, floor(64 / B))`。NDJSON 原图逐页读取，按已保留的模型图片和正在读取的行占用额度。答疑的 128 MiB 是每个 HTTP 请求的上限，聊天请求在取得答疑名额前就会解析。单题识别、解题、后台标题与记忆等也可以并行，进程没有覆盖所有路径的统一并发闸门。
