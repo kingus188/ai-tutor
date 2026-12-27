@@ -135,8 +135,10 @@ export function createChatModel({
         max_completion_tokens,
         max_output_tokens,
       });
+      // Non-text GPT variants still use the original Chat token field.
       const field =
-        isMiniMaxM4(model) || /^o[134](?:-|$)/.test(model)
+        isMiniMaxM4(model) ||
+        /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model)
           ? "max_completion_tokens"
           : "max_tokens";
       return limit ? { ...request, [field]: limit } : request;

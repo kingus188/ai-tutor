@@ -80,6 +80,8 @@ test("output token caps use the model's supported wire field for generation and 
       ["gpt-10", "max_output_tokens"],
       ["gpt-55", "max_output_tokens"],
       ["gpt-image-2", "max_tokens"],
+      ["gpt-6-audio-preview", "max_completion_tokens"],
+      ["gpt-4o-realtime-preview", "max_tokens"],
       ["qwen3-vl-plus", "max_tokens"],
     ] as const) {
       const model = createChatModel({
