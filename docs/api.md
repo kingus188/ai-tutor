@@ -66,9 +66,9 @@ JSON requests are bounded to 8 MiB, except chat (128 MiB) and worksheet JSON (64
 
 可配置 `chat`、`memory`、`title`、`recognize`、`solve` 和 `worksheet`。已配置任务仅尝试列表中启用且支持指定档位的端点。答疑、识题、解题请求点选模型时只调用本任务列表中的该端点。标题使用自己的列表，省略标题路由时才继承学生点选的答疑模型。学生模型列表仅显示答疑端点。
 
-管理接口 `GET /api/v1/llm/models` 的 `profiles[].supportedReasoningEfforts` 给出端点支持的档位。部署可在 `LLM_MODELS` 条目声明同名数组，例如 `["low","medium","high"]`。M4 自带五档，声明数组可进一步缩小可用范围。其他端点（含网关别名）未声明时仅认可旧配置中已有的思考档位。保存会拒绝重复、未知的模型和不支持的档位。新配置保存即生效并记录审计。
+The admin endpoint `GET /api/v1/llm/models` lists each profile's `supportedReasoningEfforts`. GPT-6 text models and MiniMax M4 support `low`, `medium`, `high`, `xhigh` and `max`. A profile can narrow this list in `LLM_MODELS`. For other endpoints, including gateway aliases, declare the list explicitly or only the legacy configured effort is available. Saving settings rejects duplicate or unknown models and unsupported efforts. Changes take effect immediately and are audited.
 
-省略 `taskRoutes` 会保留它，传入该字段会整体替换，传 `{}` 清除所有任务配置。未配置的任务继续使用原路由和模型级默认参数。已配置的任务优先于同名旧路由；每次调用的 `reasoning_effort` 取自实际选中的任务条目。输出预算沿用原有上限。
+Omit `taskRoutes` to preserve the current routes, supply it to replace all task routes, or send `{}` to clear them. Each task route overrides the older route for that task. The selected candidate supplies `reasoning.effort` for GPT Responses and `reasoning_effort` for Chat Completions. Existing GPT-6 routes, declared efforts and profile defaults using `none` or `minimal` resolve to `low` on read. Audit records retain the original values. New task routes must use a supported effort. Unconfigured tasks retain their original routing and profile defaults. Output limits still apply. See [GPT upstream requests](production-safeguards.md#gpt-upstream-requests).
 
 ## Chat
 

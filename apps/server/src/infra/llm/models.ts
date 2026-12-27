@@ -6,7 +6,7 @@ import { callLogMiddleware, type CallLog } from "./call-log";
 import { createModelRouter, type RoutedModels } from "./model-router";
 import { createModelSettings } from "./model-settings";
 import { llmOutputLimit } from "./output-limit";
-import { supportedEfforts } from "./reasoning";
+import { gpt6Effort, isGpt6, supportedEfforts } from "./reasoning";
 
 type ProviderModel = Parameters<typeof wrapLanguageModel>[0]["model"];
 
@@ -74,11 +74,16 @@ export async function createModels(options: {
       instrument(p, options.worksheetTimeoutMs ?? DEFAULT_WORKSHEET_TIMEOUT_MS),
     ]),
   );
+  const gpt6Ids = new Set(
+    profiles.filter((p) => isGpt6(p.model)).map((p) => p.id),
+  );
   const settings = await createModelSettings({
     db,
     worksheetModelId: options.worksheetModelId,
     ids: profiles.map((profile) => profile.id),
     efforts: new Map(profiles.map((p) => [p.id, supportedEfforts(p)])),
+    storedEffort: (id, effort) =>
+      gpt6Ids.has(id) ? gpt6Effort(effort) : effort,
     now,
   });
   const labels = new Map(

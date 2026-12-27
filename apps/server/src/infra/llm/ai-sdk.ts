@@ -1,9 +1,10 @@
+import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { getGlobalDispatcher } from "undici";
-import { RetryError } from "ai";
+import { RetryError, wrapLanguageModel } from "ai";
 import type { FilePart } from "ai";
 import { AppError } from "../../http/errors";
-import { isMiniMaxM4 } from "./reasoning";
+import { gptEffort, isGpt6, isGptText, isMiniMaxM4 } from "./reasoning";
 
 export function rethrowModelAppError(error: unknown): void {
   const lastError = RetryError.isInstance(error) ? error.lastError : error;
@@ -18,8 +19,21 @@ interface ChatModelOptions {
   responseTimeoutMs?: number;
 }
 
-// 用标准的 chat completions 协议接入：阿里云百炼、豆包、智谱、New API 等网关都支持。
-// 业务模块只依赖 AI SDK 的 LanguageModel，换厂商只改这里。
+function outputLimit(budget: unknown, overrides?: Record<string, unknown>) {
+  const limits = [
+    budget,
+    overrides?.max_tokens,
+    overrides?.max_completion_tokens,
+    overrides?.max_output_tokens,
+  ].filter(
+    (value): value is number =>
+      typeof value === "number" && Number.isSafeInteger(value) && value > 0,
+  );
+  return limits.length ? Math.min(...limits) : undefined;
+}
+
+// Select the wire protocol by the upstream model, independently of profile IDs
+// and the gateway address shared by GPT and Chat Completions providers.
 export function createChatModel({
   apiKey,
   baseURL,
@@ -42,19 +56,66 @@ export function createChatModel({
           ),
       )
     : undefined;
-  return createOpenAICompatible({
-    name: "llm",
+  const connection = {
     apiKey,
     baseURL,
-    // Some providers (MiniMax) send stream usage only when asked via
-    // stream_options.include_usage; without it streamed calls log no tokens.
-    includeUsage: true,
     ...(dispatcher && {
       fetch: (input: RequestInfo | URL, init?: RequestInit) => {
         const options = { ...init, dispatcher };
         return fetch(input, options);
       },
     }),
+  };
+  if (isGptText(model)) {
+    const defaults = requestOverrides ?? {};
+    return wrapLanguageModel({
+      model: createOpenAI(connection).responses(model),
+      middleware: {
+        specificationVersion: "v4",
+        async transformParams({ params }) {
+          return {
+            ...params,
+            temperature: undefined,
+            topP: undefined,
+            maxOutputTokens: outputLimit(params.maxOutputTokens, defaults),
+            // Some tutoring tools have optional arguments. Responses otherwise
+            // makes all properties required when normalizing function schemas.
+            tools: params.tools?.map((tool) =>
+              tool.type === "function"
+                ? { ...tool, strict: tool.strict ?? false }
+                : tool,
+            ),
+            providerOptions: {
+              ...params.providerOptions,
+              openai: {
+                // The next tool step may run on another gateway account. Let
+                // the SDK replay items instead of referencing stored responses.
+                store: false,
+                ...(isGpt6(model) && { forceReasoning: true }),
+                reasoningEffort: gptEffort(
+                  model,
+                  defaults,
+                  params.providerOptions?.llm?.reasoningEffort,
+                ),
+                ...(typeof defaults.parallel_tool_calls === "boolean" && {
+                  parallelToolCalls: defaults.parallel_tool_calls,
+                }),
+                ...(typeof defaults.service_tier === "string" && {
+                  serviceTier: defaults.service_tier,
+                }),
+              },
+            },
+          };
+        },
+      },
+    });
+  }
+  return createOpenAICompatible({
+    ...connection,
+    name: "llm",
+    // Some providers (MiniMax) send stream usage only when asked via
+    // stream_options.include_usage; without it streamed calls log no tokens.
+    includeUsage: true,
     transformRequestBody: (body) => {
       const {
         max_tokens,
@@ -69,23 +130,18 @@ export function createChatModel({
         request.reasoning_effort = body.reasoning_effort;
       // The SDK's max_tokens already includes the global and per-call limits.
       // A profile can tighten it, regardless of the spelling used by the gateway.
-      const limits = [
-        body.max_tokens,
+      const limit = outputLimit(body.max_tokens, {
         max_tokens,
         max_completion_tokens,
         max_output_tokens,
-      ].filter(
-        (value): value is number =>
-          typeof value === "number" && Number.isSafeInteger(value) && value > 0,
-      );
+      });
+      // Non-text GPT variants still use the original Chat token field.
       const field =
         isMiniMaxM4(model) ||
         /^(?:gpt-[5-9](?:[.-]|$)|o[134](?:-|$))/.test(model)
           ? "max_completion_tokens"
           : "max_tokens";
-      return limits.length
-        ? { ...request, [field]: Math.min(...limits) }
-        : request;
+      return limit ? { ...request, [field]: limit } : request;
     },
   }).chatModel(model);
 }
