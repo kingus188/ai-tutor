@@ -68,15 +68,12 @@ export async function durableChat(
   model: LanguageModel,
   request: TutoringChatRequest,
   signal?: AbortSignal,
-  saved?: Storage,
+  storage: Storage = new MemoryStorage(),
   memories: TutorMemory[] = [],
   tools?: ToolSet,
   onRetry?: () => void,
 ): Promise<AsyncIterableIterator<StreamPiece>> {
   signal?.throwIfAborted();
-  const storage = saved ?? new MemoryStorage();
-  // Saved conversations keep the administrator's effort. Every stateless turn has a mode.
-  const mode = saved ? undefined : (request.answerMode ?? "standard");
   const queue: StreamPiece[] = [];
   let wake: (() => void) | undefined;
   let ended = false;
@@ -94,13 +91,7 @@ export async function durableChat(
     request.model,
     tools,
     onRetry,
-    mode,
-  );
-  const instructions = tutorPrompt(
-    request.studentContext,
-    memories,
-    !!tools,
-    request.reviewedAnswer,
+    request.reasoningEffort,
   );
   observeModel(
     models,
@@ -153,7 +144,7 @@ export async function durableChat(
       root = await harness.root(BACKGROUND_CONTEXT, {
         agent: {
           model: MODEL_REF,
-          instructions,
+          instructions: tutorPrompt(request.studentContext, memories, !!tools),
         },
         init: (tx, id) => importTranscript(tx, id, history),
       });
@@ -190,7 +181,7 @@ export async function durableChat(
       await root.configure(
         {
           model: MODEL_REF,
-          instructions,
+          instructions: tutorPrompt(request.studentContext, memories, !!tools),
         },
         BACKGROUND_CONTEXT,
       );

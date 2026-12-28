@@ -28,7 +28,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../http/errors";
 import { attachPhotoDetails, prepareChatImages } from "./chat-images";
 import { callLabel } from "./call-log";
-import type { TurnMode } from "./model-settings";
+import type { RequestedEffort } from "@ai-tutor/shared";
 
 export const MODEL_REF = { provider: "ai-tutor", modelId: "tutor" } as const;
 
@@ -78,7 +78,7 @@ function initialMessage(model: Model<Api>): TutoringAssistantMessage {
   };
 }
 
-/** An answer and its review are consecutive. Some providers require alternating roles. */
+/** A caller's history can hold consecutive answers. Some providers require alternating roles. */
 function mergeAnswers(messages: ModelMessage[]): ModelMessage[] {
   const merged: ModelMessage[] = [];
   for (const message of messages) {
@@ -306,7 +306,7 @@ function streamModel(
   options?: StreamOptions,
   tools?: ToolSet,
   onRetry?: () => void,
-  mode?: TurnMode,
+  effort?: RequestedEffort,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const message = initialMessage(ref);
@@ -375,7 +375,7 @@ function streamModel(
         },
         allowSystemInMessages: true,
         abortSignal: controller.signal,
-        providerOptions: callLabel("chat", requestedModel, undefined, mode),
+        providerOptions: callLabel("chat", requestedModel, undefined, effort),
         temperature: options?.temperature,
         maxOutputTokens: options?.maxTokens,
         maxRetries: options?.maxRetries ?? 0,
@@ -487,7 +487,7 @@ export function createTutoringModels(
   requestedModel?: string,
   tools?: ToolSet,
   onRetry?: () => void,
-  mode?: TurnMode,
+  effort?: RequestedEffort,
 ): Models {
   const providerStream: ProviderStreams["stream"] = (ref, context, options) =>
     streamModel(
@@ -498,7 +498,7 @@ export function createTutoringModels(
       options,
       tools,
       onRetry,
-      mode,
+      effort,
     );
   const models = createModels();
   models.setProvider(

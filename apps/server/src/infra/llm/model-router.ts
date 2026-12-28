@@ -1,11 +1,11 @@
 import type { wrapLanguageModel } from "ai";
 import { AppError } from "../../http/errors";
-import { taskOperations, type ReasoningEffort } from "@ai-tutor/shared";
-import type {
-  ModelCandidate,
-  ModelSettingsStore,
-  TurnMode,
-} from "./model-settings";
+import {
+  taskOperations,
+  type ReasoningEffort,
+  type RequestedEffort,
+} from "@ai-tutor/shared";
+import type { ModelCandidate, ModelSettingsStore } from "./model-settings";
 
 type Model = ReturnType<typeof wrapLanguageModel>;
 type CallOptions = Parameters<Model["doStream"]>[0];
@@ -57,18 +57,18 @@ function plan(
     (task === "title" && !settings.get().taskRoutes?.title
       ? label?.chatModel
       : undefined);
-  const mode = label?.answerMode as TurnMode | undefined;
-  const enabled = settings.candidates(task, mode);
+  const effort = label?.effort as RequestedEffort | undefined;
+  const enabled = settings.candidates(task, effort);
   if (!enabled.length)
     throw new AppError(503, "MODEL_UNAVAILABLE", "答疑模型暂不可用");
   if (typeof requested !== "string") return enabled;
   const candidate = enabled.find((entry) => entry.id === requested);
-  // 点选的模型已启用但不支持本模式：明确不可用，不换模型也不降级
+  // 点选的模型已启用但不支持必需的思考强度：明确不可用，不换模型也不降级
   if (!candidate && settings.candidates(task).some((e) => e.id === requested))
     throw new AppError(
       503,
       "MODEL_UNAVAILABLE",
-      "所选模型暂不支持深度思考或复核",
+      "所选模型不支持要求的思考强度",
     );
   if (!candidate)
     throw new AppError(
@@ -119,7 +119,12 @@ export function createModelRouter(options: {
 
     async doStream(params) {
       const candidates = plan(params, settings);
-      const waitMs = settings.get().fallbackAfterSeconds * 1000;
+      // 必需强度的回答可能静默思考几分钟，等多久由调用方决定；报错时仍换下一个模型
+      const effort = params.providerOptions?.aiTutor?.effort as
+        RequestedEffort | undefined;
+      const waitMs = effort?.required
+        ? 0
+        : settings.get().fallbackAfterSeconds * 1000;
       let lastError: unknown;
       for (const [index, { id, reasoningEffort }] of candidates.entries()) {
         params.abortSignal?.throwIfAborted();

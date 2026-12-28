@@ -1,5 +1,5 @@
 import { wrapLanguageModel } from "ai";
-import { answerModes } from "@ai-tutor/shared";
+import { reasoningEfforts } from "@ai-tutor/shared";
 import type { Database } from "../db/database";
 import type { ModelProfile } from "../../config";
 import { createChatModel } from "./ai-sdk";
@@ -104,8 +104,11 @@ export async function createModels(options: {
       settings
         .candidates("chat")
         .map(({ id }) => ({ id, label: labels.get(id)! })),
-    answerModes: () =>
-      answerModes.filter((mode) => settings.candidates("chat", mode).length),
+    reasoningEfforts: () =>
+      reasoningEfforts.filter(
+        (level) =>
+          settings.candidates("chat", { level, required: true }).length,
+      ),
     admin: { profiles, routed, settings },
   };
 }
