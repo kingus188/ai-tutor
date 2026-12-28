@@ -142,7 +142,7 @@ export const tutoringChatRequestSchema = z
     // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
     reasoning: z.boolean().optional(),
     model: modelIdSchema,
-    // 本次回答的思考强度，由调用方决定，只用于无状态调用。不传时沿用任务路由
+    // Stateless chat prefers low when omitted. Saved conversations reject this field.
     reasoningEffort: z
       .strictObject({
         level: z.enum(reasoningEfforts),
