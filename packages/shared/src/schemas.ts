@@ -1,7 +1,7 @@
 // 请求校验规则，只给后端用。前端只引用这里推导出的类型，避免把 zod 打进前端包。
 import { z } from "zod";
 import { CHAT_IMAGE_MAX_CHARS, MESSAGE_MAX_CHARS } from "./constants";
-import { answerModes } from "./llm-admin";
+import { reasoningEfforts } from "./llm-admin";
 
 // 校验失败的提示会直接展示给学生，统一用中文
 z.config(z.locales.zhCN());
@@ -142,24 +142,14 @@ export const tutoringChatRequestSchema = z
     // true 时改为 NDJSON 事件流，额外返回上游模型的思考过程；默认仍是纯文本
     reasoning: z.boolean().optional(),
     model: modelIdSchema,
-    // 单轮回答模式，只用于无状态调用。思考深度由服务端按模式决定
-    answerMode: z.enum(answerModes).optional(),
-    // 复核时由会话的持有方提供被复核的原回答；messages 以原题结尾
-    reviewedAnswer: z
-      .string()
-      .max(ASSISTANT_MESSAGE_MAX_CHARS, "老师回复太长了，请开启新对话")
-      .transform(withoutNul)
-      .refine((value) => value.trim().length > 0, "缺少要复核的回答")
+    // 本次回答的思考强度，由调用方决定，只用于无状态调用。不传时沿用任务路由
+    reasoningEffort: z
+      .strictObject({
+        level: z.enum(reasoningEfforts),
+        required: z.boolean().optional(),
+      })
       .optional(),
   })
-  .refine(
-    (request) =>
-      (request.answerMode === "review") ===
-        (request.reviewedAnswer !== undefined) &&
-      (request.answerMode === undefined ||
-        request.messages.at(-1)?.role === "user"),
-    "回答模式与请求内容不一致",
-  )
   .refine(
     (request) =>
       request.turnSize === undefined ||

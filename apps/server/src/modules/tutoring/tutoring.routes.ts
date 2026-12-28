@@ -38,8 +38,6 @@ import {
 import type { ExecutionRepository } from "./execution.repository";
 import { TutoringAdmission, type AdmissionTicket } from "./admission";
 
-// Tells the caller which special mode this answer used. Ordinary answers omit it.
-const ANSWER_MODE_HEADER = "X-Tutor-Answer-Mode";
 const EXECUTION_DEADLINE_MS = 5 * 60_000;
 // The live execution view re-reads the snapshot; a quiet turn still gets a status event.
 const EXECUTION_EVENT_POLL_MS = 750;
@@ -167,26 +165,23 @@ export function tutoringRoutes(
     if (!scope) {
       const ticket = admission.admit();
       try {
-        const response = await streamTutoringResponse(c, tutoring, request, {
+        return await streamTutoringResponse(c, tutoring, request, {
           ...options,
           // The shared cap must not be held indefinitely by a stalled stateless turn.
           deadlineMs: EXECUTION_DEADLINE_MS,
           release: ticket.release,
         });
-        if (request.answerMode)
-          response.headers.set(ANSWER_MODE_HEADER, request.answerMode);
-        return response;
       } catch (error) {
         ticket.release();
         throw error;
       }
     }
-    // Saved conversations here have no review record or per-turn effort of their own.
-    if (request.answerMode)
+    // Conversations saved here keep the administrator's effort.
+    if (request.reasoningEffort)
       throw new AppError(
         400,
         "INVALID_REQUEST",
-        "回答模式仅支持由调用方保存会话的请求",
+        "思考强度仅支持由调用方保存会话的请求",
       );
     const executions = repository().executions;
     const clientId = resumeId

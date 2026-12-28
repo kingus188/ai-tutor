@@ -4,6 +4,7 @@ import type {
   LlmModelStats,
   LlmOperation,
   LlmUsageStats,
+  RequestedEffort,
 } from "@ai-tutor/shared";
 import { APICallError, RetryError } from "ai";
 import type { LanguageModelMiddleware } from "ai";
@@ -27,15 +28,15 @@ export function callLabel(
   operation: LlmOperation,
   model?: string,
   attempt = DEFAULT_ATTEMPT,
-  // 答疑的回答模式，路由据此决定思考深度
-  answerMode?: string,
+  // 调用方为这一轮指定的思考强度，优先于任务路由
+  effort?: RequestedEffort,
 ) {
   return {
     aiTutor: {
       operation,
       attempt,
       ...(model ? { model } : {}),
-      ...(answerMode ? { answerMode } : {}),
+      ...(effort ? { effort } : {}),
     },
   };
 }

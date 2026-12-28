@@ -83,9 +83,11 @@ export const reasoningEfforts = [
 ] as const;
 export type ReasoningEffort = (typeof reasoningEfforts)[number];
 
-// 单轮特殊回答：deep 为深度思考，review 为复核上一条回答。普通提问不带这个字段。
-export const answerModes = ["deep", "review"] as const;
-export type AnswerMode = (typeof answerModes)[number];
+// 调用方为单次答疑指定的思考强度。required 为 true 时，不支持的模型不得代答
+export type RequestedEffort = {
+  level: ReasoningEffort;
+  required?: boolean;
+};
 export interface TaskCandidate {
   id: string;
   reasoningEffort: ReasoningEffort;

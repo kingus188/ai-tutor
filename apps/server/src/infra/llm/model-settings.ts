@@ -1,5 +1,4 @@
 import type {
-  AnswerMode,
   FeatureRoutes,
   LlmModelSettings,
   LlmModelSettingsAudit,
@@ -7,6 +6,7 @@ import type {
   TaskRoutes,
   TaskOperation,
   ReasoningEffort,
+  RequestedEffort,
 } from "@ai-tutor/shared";
 import { taskOperations } from "@ai-tutor/shared";
 import type { Database } from "../db/database";
@@ -24,14 +24,14 @@ export interface ModelCandidate {
   reasoningEffort?: ReasoningEffort;
 }
 
-// 无状态答疑的每一轮都有回答模式：standard 是普通回答
-export type TurnMode = AnswerMode | "standard";
-
 export interface ModelSettingsStore {
   get(): LlmModelSettings;
   // 按优先级排列的已启用模型；第一个是默认模型，其余依次兜底
-  // mode 只用于答疑：思考深度由模式决定，优先于任务路由里的档位
-  candidates(feature?: TaskOperation, mode?: TurnMode): ModelCandidate[];
+  // effort 由调用方为单次调用指定，优先于任务路由里的档位
+  candidates(
+    feature?: TaskOperation,
+    effort?: RequestedEffort,
+  ): ModelCandidate[];
   save(
     input: SaveLlmModelSettings,
     actor: { id: string; name: string },
@@ -74,20 +74,18 @@ export async function createModelSettings(options: {
 
   const store: ModelSettingsStore = {
     get: view,
-    candidates(feature, mode) {
-      if (mode) {
+    candidates(feature, effort) {
+      if (effort) {
         const routed = store.candidates(feature);
-        // 普通回答优先用 low。没有声明支持 low 的端点保持原有设置，不能因此停服
-        if (mode === "standard")
-          return routed.map((entry) =>
-            supports(entry.id, "low")
-              ? { ...entry, reasoningEffort: "low" }
+        const { level, required } = effort;
+        // 必需的强度：跳过不支持的模型，绝不悄悄换档。否则不支持的模型保持原有设置，不因此停服
+        return routed
+          .filter(({ id }) => !required || supports(id, level))
+          .map((entry) =>
+            supports(entry.id, level)
+              ? { ...entry, reasoningEffort: level }
               : entry,
           );
-        // 深度思考和复核必须用 high：跳过不支持的模型，绝不悄悄降级
-        return routed
-          .filter(({ id }) => supports(id, "high"))
-          .map((entry) => ({ ...entry, reasoningEffort: "high" }));
       }
       const enabled = current.order.filter(
         (id) => !current.disabled.includes(id),
