@@ -165,7 +165,11 @@ export function tutoringRoutes(
     if (!scope) {
       const ticket = admission.admit();
       try {
-        return await streamTutoringResponse(c, tutoring, request, {
+        const statelessRequest: TutoringChatRequest = {
+          ...request,
+          reasoningEffort: request.reasoningEffort ?? { level: "low" },
+        };
+        return await streamTutoringResponse(c, tutoring, statelessRequest, {
           ...options,
           // The shared cap must not be held indefinitely by a stalled stateless turn.
           deadlineMs: EXECUTION_DEADLINE_MS,

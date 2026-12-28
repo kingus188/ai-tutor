@@ -88,16 +88,16 @@ Omit `taskRoutes` to preserve the current routes, supply it to replace all task 
 
 ### Reasoning effort
 
-A stateless `tutoring/chat` caller can set the effort of one answer. The caller decides what the effort is for, and the service only applies it.
+Stateless `tutoring/chat` requests default to `{"level": "low"}` when `reasoningEffort` is omitted. This preference applies to the primary model and fallbacks. A caller can override it for one answer.
 
 `reasoningEffort: {"level": "high", "required": true}`
 
-- `level` is one of the [model effort levels](#为每个任务的主备模型指定思考深度) and takes precedence over `taskRoutes.chat`. The route still selects the models and their order. Without the field, the route's effort applies.
+- `level` is one of the [model effort levels](#为每个任务的主备模型指定思考深度) and takes precedence over `taskRoutes.chat`. The route still selects the models and their order.
 - With `required: true`, models that do not support the level are skipped, including during fallback. The request returns 503 `MODEL_UNAVAILABLE` when none is left or the requested `model` does not support it. The effort is never lowered.
 - Without `required`, a model that does not support the level keeps its configured effort.
 - `GET /api/v1/models` returns `reasoningEfforts` with every level that an enabled chat model supports.
 - A model can think silently for minutes at a required effort, so `fallbackAfterSeconds` does not apply. A failed model still falls back. The caller owns the wait.
-- Requests with `X-Agent-Owner` do not accept the field.
+- Conversations saved by AI Tutor (`X-Agent-Owner`) keep the configured effort and reject this field.
 
 Consecutive assistant messages in the caller's history reach the model as one turn, because some providers require alternating roles.
 
