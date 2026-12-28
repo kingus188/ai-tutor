@@ -87,8 +87,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Tag releases are rare and the Actions cache expires when unused,
+          # so reusing existing layers is enough without exporting a new cache.
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
   publish-release:
     # 排在 build-and-push 之后：镜像没发成功就不建 Release。
