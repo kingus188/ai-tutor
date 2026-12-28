@@ -247,7 +247,7 @@ test("callers can pin one enabled model by id; it never falls back and unknown i
 
   const catalog = await app.request("/api/v1/models");
   assert.equal(catalog.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await catalog.json(), { models: [{ id: "qwen", label: "qwen" }, { id: "doubao", label: "doubao" }] });
+  assert.deepEqual(await catalog.json(), { models: [{ id: "qwen", label: "qwen" }, { id: "doubao", label: "doubao" }], answerModes: [] });
 
   // 默认按优先级；指定 doubao 时即使失败也不换成 qwen
   assert.equal(await (await post("/tutoring/chat", { messages })).text(), "qwen answer");
@@ -271,7 +271,7 @@ test("callers can pin one enabled model by id; it never falls back and unknown i
 
 test("the public model list is empty when the app has no catalog", async (t) => {
   const app = createApp({ model: new MockLanguageModelV4() });
-  assert.deepEqual(await (await app.request("/api/v1/models")).json(), { models: [] });
+  assert.deepEqual(await (await app.request("/api/v1/models")).json(), { models: [], answerModes: [] });
 });
 
 test("chat and worksheet routes are independently persistent and legacy writes preserve them", async (t) => {

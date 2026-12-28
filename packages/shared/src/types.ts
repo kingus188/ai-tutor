@@ -1,5 +1,6 @@
 import type { ChatMessage } from "./schemas";
 import type { QuestionMeta } from "./question-meta";
+import type { AnswerMode } from "./llm-admin";
 
 export type StoredChatMessage = ChatMessage & {
   position?: number;
@@ -49,6 +50,8 @@ export type TutoringStreamEvent =
 // GET /api/v1/models：可以在请求里用 model 指定的模型，按优先级排列，第一个是默认模型
 export interface TutoringModelsResponse {
   models: { id: string; label: string }[];
+  // 至少有一个已启用的答疑模型支持所需思考深度时，才列出对应的回答模式
+  answerModes: AnswerMode[];
 }
 
 export interface ApiErrorBody {

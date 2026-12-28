@@ -7,7 +7,7 @@
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | 健康检查 |
-| GET | `/api/v1/models` | 可选模型 id 和 label，按优先级排列 |
+| GET | `/api/v1/models` | 可选模型 id 和 label，按优先级排列；`answerModes` 列出当前可用的[回答模式](#answer-modes) |
 | POST | `/api/v1/tutoring/title` | Generate a title for a caller-owned first turn |
 | POST | `/api/v1/tutoring/chat` | 完整历史的流式聊天 |
 | GET | `/api/v1/tutoring/conversations` | 按 X-Agent-Owner 列出已完成会话 |
@@ -85,6 +85,26 @@ Omit `taskRoutes` to preserve the current routes, supply it to replace all task 
 请求 `Accept: text/event-stream` 时优先返回 SSE。`event` 为 `reasoning`、`text`、`done` 或 `error`；文字事件 `data` 是 `{text}`，完成事件是 `{conversationId,executionId}`，错误是安全的 `{code,message}`。`reasoning:true` 仍决定是否转发思路。拥有归属的流只有在历史与执行完成状态的事务提交后发送 `done`；无状态兼容流的完成事件只表示生成结束。EOF 不能替代 `done`，完成事件不证明答案正确。
 
 受信任后端可以提交 `studentContext:{grade?,gradeName?,displayName?}`：年级为 0–12 整数，名称分别最多 40 / 100 码点。它只提供辅导背景，不用于归属判断或知识水平证明。身份归属不进入模型提示词；背景可能进入持久执行指令。
+
+### Answer modes
+
+A stateless `tutoring/chat` caller can ask for one deep answer or one review of an earlier answer. The caller owns the conversation and sends each mode for a single turn. The service chooses the effort, and the request has no effort field.
+
+| Request | Effort | Behavior |
+|---|---|---|
+| No `answerMode` | `low` | Ordinary answer. A model that does not support `low` keeps its configured effort. |
+| `answerMode: "deep"` | `high` | Same prompt as an ordinary answer. |
+| `answerMode: "review"` with `reviewedAnswer` | `high` | `messages` holds the earlier history and ends with the original question. The model solves it independently, compares the original answer, then confirms or corrects it. |
+
+- The mode's effort takes precedence over `taskRoutes.chat`. The route still selects the models and their order.
+- Deep answers and reviews skip models that do not support `high`, including during fallback. They return 503 `MODEL_UNAVAILABLE` when none is left or the requested `model` does not support it. The effort is never lowered.
+- A successful response confirms the mode in `X-Tutor-Answer-Mode`. Ordinary answers omit the header.
+- `GET /api/v1/models` returns `answerModes: ["deep","review"]` only while an enabled chat model supports `high`, and `[]` otherwise.
+- `reviewedAnswer` takes up to 20,000 characters and is required only for a review. The final message must come from the user. Other combinations return 400.
+- Requests with `X-Agent-Owner` do not accept a mode. Their ordinary answers keep the effort in `taskRoutes.chat`.
+- An answer followed by its review reaches the model as one assistant turn, because some providers require alternating roles.
+
+High effort can delay the first output. Before you deploy, test it with the real models against the caller's first-output limit and `fallbackAfterSeconds`.
 
 ## 共享原图（已授权学生会话）
 

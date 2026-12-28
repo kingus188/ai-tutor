@@ -49,6 +49,7 @@ const dependencies = {
   model: models.model,
   titleModel: models.model,
   modelCatalog: models.catalog,
+  answerModes: models.answerModes,
   rateLimit: {
     requestsPerMinute: config.LLM_REQUESTS_PER_MINUTE,
     trustProxy: config.LLM_TRUST_PROXY,

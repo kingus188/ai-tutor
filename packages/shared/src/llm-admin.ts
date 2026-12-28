@@ -82,6 +82,10 @@ export const reasoningEfforts = [
   "max",
 ] as const;
 export type ReasoningEffort = (typeof reasoningEfforts)[number];
+
+// 单轮特殊回答：deep 为深度思考，review 为复核上一条回答。普通提问不带这个字段。
+export const answerModes = ["deep", "review"] as const;
+export type AnswerMode = (typeof answerModes)[number];
 export interface TaskCandidate {
   id: string;
   reasoningEffort: ReasoningEffort;
