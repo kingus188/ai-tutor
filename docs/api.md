@@ -68,7 +68,7 @@ JSON requests are bounded to 8 MiB, except chat (128 MiB) and worksheet JSON (64
 
 The admin endpoint `GET /api/v1/llm/models` lists each profile's `supportedReasoningEfforts`. GPT-6 text models and MiniMax M4 support `low`, `medium`, `high`, `xhigh` and `max`. A profile can narrow this list in `LLM_MODELS`. For other endpoints, including gateway aliases, declare the list explicitly or only the legacy configured effort is available. Saving settings rejects duplicate or unknown models and unsupported efforts. Changes take effect immediately and are audited.
 
-Omit `taskRoutes` to preserve the current routes, supply it to replace all task routes, or send `{}` to clear them. Each task route overrides the older route for that task. The selected candidate supplies `reasoning.effort` for GPT Responses and `reasoning_effort` for Chat Completions. Existing GPT-6 routes, declared efforts and profile defaults using `none` or `minimal` resolve to `low` on read. Audit records retain the original values. New task routes must use a supported effort. Unconfigured tasks retain their original routing and profile defaults. Output limits still apply. See [GPT upstream requests](production-safeguards.md#gpt-upstream-requests).
+Omit `taskRoutes` to preserve the current routes, supply it to replace all task routes, or send `{}` to clear them. Each task route overrides the older route for that task. The selected candidate supplies `reasoning.effort` for GPT Responses and `reasoning_effort` for Chat Completions. Existing GPT-6 routes, declared efforts and profile defaults using `none` or `minimal` resolve to `low` on read. Audit records retain the original values. New task routes must use a supported effort. Unconfigured tasks retain their original routing and profile defaults, subject to the [stateless chat effort preference](#reasoning-effort). Output limits still apply. See [GPT upstream requests](production-safeguards.md#gpt-upstream-requests).
 
 ## Chat
 
@@ -88,16 +88,16 @@ Omit `taskRoutes` to preserve the current routes, supply it to replace all task 
 
 ### Reasoning effort
 
-A stateless `tutoring/chat` caller can set the effort of one answer. The caller decides what the effort is for, and the service only applies it.
+Stateless `tutoring/chat` requests default to `{"level": "low"}` when `reasoningEffort` is omitted. This preference applies to the primary model and fallbacks. A caller can override it for one answer.
 
 `reasoningEffort: {"level": "high", "required": true}`
 
-- `level` is one of the [model effort levels](#为每个任务的主备模型指定思考深度) and takes precedence over `taskRoutes.chat`. The route still selects the models and their order. Without the field, the route's effort applies.
+- `level` is one of the [model effort levels](#为每个任务的主备模型指定思考深度) and takes precedence over `taskRoutes.chat`. The route still selects the models and their order.
 - With `required: true`, models that do not support the level are skipped, including during fallback. The request returns 503 `MODEL_UNAVAILABLE` when none is left or the requested `model` does not support it. The effort is never lowered.
 - Without `required`, a model that does not support the level keeps its configured effort.
 - `GET /api/v1/models` returns `reasoningEfforts` with every level that an enabled chat model supports.
 - A model can think silently for minutes at a required effort, so `fallbackAfterSeconds` does not apply. A failed model still falls back. The caller owns the wait.
-- Requests with `X-Agent-Owner` do not accept the field.
+- Conversations saved by AI Tutor (`X-Agent-Owner`) keep the configured effort and reject this field.
 
 Consecutive assistant messages in the caller's history reach the model as one turn, because some providers require alternating roles.
 

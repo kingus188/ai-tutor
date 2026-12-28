@@ -83,18 +83,29 @@ const minimax = { id: "minimax", model: "MiniMax-M4" };
 const low = { reasoningEffort: { level: "low" } };
 const high = { reasoningEffort: { level: "high", required: true } };
 
-test("the caller's effort overrides the administrator's for one stateless answer", async (t) => {
+test("stateless chat prefers low over the route unless the caller specifies an effort", async (t) => {
   const f = await fixture(t, [gpt, minimax]);
   await f.save({ taskRoutes: { chat: [{ id: "gpt", reasoningEffort: "max" }, { id: "minimax", reasoningEffort: "medium" }] } });
   const advertised = await f.advertised();
   for (const level of ["low", "medium", "high"]) assert.ok(advertised.includes(level));
   for (const model of ["gpt", "minimax"])
-    for (const [body, effort] of [[low, "low"], [high, "high"], [{}, model === "gpt" ? "max" : "medium"]] as const) {
+    for (const [body, effort] of [[low, "low"], [high, "high"], [{}, "low"], [{ reasoningEffort: { level: "medium" } }, "medium"]] as const) {
       const response = await f.ask({ ...body, model });
       assert.equal(response.status, 200);
       assert.match(await response.text(), /event: done/);
       assert.equal(f.calls.at(-1)!.effort, effort);
     }
+});
+
+test("omitted effort prefers low on fallback and preserves a route without low support", async (t) => {
+  const f = await fixture(t, [gpt, minimax, { id: "alias", model: "alias", supportedReasoningEfforts: ["high"] }], { fail: ["gpt-6.2-sol"] });
+  assert.match(await (await f.ask({})).text(), /event: done/);
+  assert.deepEqual([...new Set(f.calls.map((c) => `${c.model}:${c.effort}`))], ["gpt-6.2-sol:low", "MiniMax-M4:low"]);
+
+  await f.save({ taskRoutes: { chat: [{ id: "alias", reasoningEffort: "high" }] } });
+  assert.match(await (await f.ask({})).text(), /event: done/);
+  assert.equal(f.calls.at(-1)!.model, "alias");
+  assert.equal(f.calls.at(-1)!.effort, "high");
 });
 
 test("a required effort skips models that lack it, while a preferred one keeps them", async (t) => {
