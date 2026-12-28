@@ -27,8 +27,17 @@ export function callLabel(
   operation: LlmOperation,
   model?: string,
   attempt = DEFAULT_ATTEMPT,
+  // 答疑的回答模式，路由据此决定思考深度
+  answerMode?: string,
 ) {
-  return { aiTutor: { operation, attempt, ...(model ? { model } : {}) } };
+  return {
+    aiTutor: {
+      operation,
+      attempt,
+      ...(model ? { model } : {}),
+      ...(answerMode ? { answerMode } : {}),
+    },
+  };
 }
 
 export interface CallLogEntry {

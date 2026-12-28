@@ -49,6 +49,7 @@ export interface AppDeps {
   learningUrl?: string;
   questionsEnabled?: boolean;
   modelCatalog?: () => TutoringModelsResponse["models"];
+  answerModes?: () => TutoringModelsResponse["answerModes"];
   llmAdmin?: {
     log: CallLog;
     models?: Omit<LlmAdminModels, "actor">;
@@ -110,7 +111,10 @@ export function createApp(deps: AppDeps): Hono {
   app.route(API_PREFIX + "/repractice", practiceRoutes(deps.model));
   app.get("/health", (c) => c.json({ ok: true }));
   app.get(`${API_PREFIX}/models`, (c) =>
-    c.json({ models: deps.modelCatalog?.() ?? [] }),
+    c.json({
+      models: deps.modelCatalog?.() ?? [],
+      answerModes: deps.answerModes?.() ?? [],
+    } satisfies TutoringModelsResponse),
   );
   app.route(
     `${API_PREFIX}/problems`,

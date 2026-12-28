@@ -28,6 +28,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AppError } from "../../http/errors";
 import { attachPhotoDetails, prepareChatImages } from "./chat-images";
 import { callLabel } from "./call-log";
+import type { TurnMode } from "./model-settings";
 
 export const MODEL_REF = { provider: "ai-tutor", modelId: "tutor" } as const;
 
@@ -75,6 +76,26 @@ function initialMessage(model: Model<Api>): TutoringAssistantMessage {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
   };
+}
+
+/** An answer and its review are consecutive. Some providers require alternating roles. */
+function mergeAnswers(messages: ModelMessage[]): ModelMessage[] {
+  const merged: ModelMessage[] = [];
+  for (const message of messages) {
+    const previous = merged.at(-1);
+    if (
+      previous?.role === "assistant" &&
+      message.role === "assistant" &&
+      typeof previous.content === "string" &&
+      typeof message.content === "string"
+    )
+      merged[merged.length - 1] = {
+        ...previous,
+        content: `${previous.content}\n\n${message.content}`,
+      };
+    else merged.push(message);
+  }
+  return merged;
 }
 
 function toMessages(context: TranscriptContext): ModelMessage[] {
@@ -285,6 +306,7 @@ function streamModel(
   options?: StreamOptions,
   tools?: ToolSet,
   onRetry?: () => void,
+  mode?: TurnMode,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const message = initialMessage(ref);
@@ -324,7 +346,7 @@ function streamModel(
 
   async function run() {
     try {
-      const messages = toMessages(context);
+      const messages = mergeAnswers(toMessages(context));
       const detail = await prepareChatImages(messages, controller.signal);
       const availableTools = detail
         ? { ...tools, inspect_chat_photo: detail }
@@ -353,7 +375,7 @@ function streamModel(
         },
         allowSystemInMessages: true,
         abortSignal: controller.signal,
-        providerOptions: callLabel("chat", requestedModel),
+        providerOptions: callLabel("chat", requestedModel, undefined, mode),
         temperature: options?.temperature,
         maxOutputTokens: options?.maxTokens,
         maxRetries: options?.maxRetries ?? 0,
@@ -465,9 +487,19 @@ export function createTutoringModels(
   requestedModel?: string,
   tools?: ToolSet,
   onRetry?: () => void,
+  mode?: TurnMode,
 ): Models {
   const providerStream: ProviderStreams["stream"] = (ref, context, options) =>
-    streamModel(model, requestedModel, ref, context, options, tools, onRetry);
+    streamModel(
+      model,
+      requestedModel,
+      ref,
+      context,
+      options,
+      tools,
+      onRetry,
+      mode,
+    );
   const models = createModels();
   models.setProvider(
     createProvider({
