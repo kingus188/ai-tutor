@@ -34,8 +34,14 @@ jobs:
           node-version: 22.19.0
           cache: npm
 
-      # Image bytes go to S3-compatible storage; MinIO stands in for it.
+      - name: Check whether this shard needs MinIO
+        id: s3
+        run: echo "needs-s3=$(node .github/scripts/run-server-tests.mjs --shard ${{ matrix.shard }} --total ${{ env.TEST_SHARD_TOTAL }} --needs-s3)" >> "$GITHUB_OUTPUT"
+
+      # Image bytes go to S3-compatible storage; MinIO stands in for it,
+      # and only shards that run S3-backed tests start it.
       - name: Start MinIO
+        if: steps.s3.outputs.needs-s3 == 'true'
         run: |
           docker run -d --name minio -p 127.0.0.1:9000:9000 \
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
@@ -119,10 +125,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22.19.0
-
+      # The verifier uses only Node built-ins, so the runner's preinstalled
+      # Node avoids a setup-node step on this short job.
       - name: Restore the reports for the coverage verifier
         env:
           REPORTS: ${{ toJSON(needs.test.outputs) }}

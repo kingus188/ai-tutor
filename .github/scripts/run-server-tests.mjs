@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { filesForShard, listServerTestFiles } from "./test-shards.mjs";
+import { filesForShard, listServerTestFiles, shardNeedsS3 } from "./test-shards.mjs";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const serverDir = join(root, "apps", "server");
@@ -14,6 +14,7 @@ function parseArgs(argv) {
   let total;
   let report;
   let list = false;
+  let needsS3 = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -24,6 +25,7 @@ function parseArgs(argv) {
     else if (arg === "--total") total = Number(next());
     else if (arg === "--report") report = next();
     else if (arg === "--list") list = true;
+    else if (arg === "--needs-s3") needsS3 = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (shard === undefined) throw new Error("--shard is required");
@@ -32,7 +34,7 @@ function parseArgs(argv) {
   if (!Number.isInteger(shard) || shard < 1 || shard > total) {
     throw new Error(`--shard must be between 1 and ${total}, got ${shard}`);
   }
-  return { shard, total, report, list };
+  return { shard, total, report, list, needsS3 };
 }
 
 let args;
@@ -42,13 +44,17 @@ try {
   console.error(error.message);
   process.exit(2);
 }
-const { shard, total, report, list } = args;
+const { shard, total, report, list, needsS3 } = args;
 
 const allFiles = listServerTestFiles(serverDir);
 const files = filesForShard(allFiles, shard, total);
 if (files.length === 0) {
   console.error(`Shard ${shard}/${total} has no test files (${allFiles.length} discovered)`);
   process.exit(1);
+}
+if (needsS3) {
+  console.log(shardNeedsS3(files) ? "true" : "false");
+  process.exit(0);
 }
 if (list) {
   console.log(JSON.stringify({ shard, total, files }, null, 2));
