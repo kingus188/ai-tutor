@@ -89,16 +89,9 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The built API is verified against a real PostgreSQL and MinIO.
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    # The built API is verified against a real PostgreSQL and MinIO. Both run as
+    # background containers started alongside npm ci, avoiding the runner's
+    # serial service-container initialization before steps begin.
     steps:
       - uses: actions/checkout@v7
 
@@ -107,17 +100,23 @@ jobs:
           node-version: 24.24.0
           cache: npm
 
-      # Image bytes go to S3-compatible storage; MinIO stands in for it. Start it
-      # in the background to overlap the image pull with npm ci.
-      - name: Install dependencies and start MinIO
+      # Image bytes go to S3-compatible storage; MinIO stands in for it. Start
+      # PostgreSQL and MinIO in the background to overlap image pulls with npm ci.
+      - name: Install dependencies and start PostgreSQL and MinIO
         run: |
           set -euo pipefail
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null &
+          postgres_pid=$!
           docker run -d --name minio -p 127.0.0.1:9000:9000 \
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
             pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
           minio_pid=$!
           npm ci
+          wait "$postgres_pid"
           wait "$minio_pid"
+          for i in $(seq 1 60); do docker exec postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+          docker exec postgres pg_isready -U postgres
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
           docker logs minio
           exit 1
