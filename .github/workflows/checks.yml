@@ -31,7 +31,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.19.0
+          node-version: 24.24.0
           cache: npm
 
       - name: Check whether this shard needs MinIO
@@ -91,7 +91,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.19.0
+          node-version: 24.24.0
           cache: npm
 
       # Image bytes go to S3-compatible storage; MinIO stands in for it.
