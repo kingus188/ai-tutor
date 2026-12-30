@@ -38,18 +38,27 @@ jobs:
         id: s3
         run: echo "needs-s3=$(node .github/scripts/run-server-tests.mjs --shard ${{ matrix.shard }} --total ${{ env.TEST_SHARD_TOTAL }} --needs-s3)" >> "$GITHUB_OUTPUT"
 
-      # Image bytes go to S3-compatible storage; MinIO stands in for it,
-      # and only shards that run S3-backed tests start it.
-      - name: Start MinIO
-        if: steps.s3.outputs.needs-s3 == 'true'
+      # Image bytes go to S3-compatible storage; MinIO stands in for it, and only
+      # shards that run S3-backed tests start it. Starting the container in the
+      # background overlaps the image pull with npm ci.
+      - name: Install dependencies and start MinIO if needed
+        env:
+          NEEDS_S3: ${{ steps.s3.outputs.needs-s3 }}
         run: |
-          docker run -d --name minio -p 127.0.0.1:9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
-          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
-          docker logs minio; exit 1
-
-      - run: npm ci
+          set -euo pipefail
+          if [ "$NEEDS_S3" = "true" ]; then
+            docker run -d --name minio -p 127.0.0.1:9000:9000 \
+              -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+              pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
+            minio_pid=$!
+          fi
+          npm ci
+          if [ "$NEEDS_S3" = "true" ]; then
+            wait "$minio_pid"
+            for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
+            docker logs minio
+            exit 1
+          fi
 
       - name: Run server test shard
         run: >-
@@ -94,16 +103,20 @@ jobs:
           node-version: 24.24.0
           cache: npm
 
-      # Image bytes go to S3-compatible storage; MinIO stands in for it.
-      - name: Start MinIO
+      # Image bytes go to S3-compatible storage; MinIO stands in for it. Start it
+      # in the background to overlap the image pull with npm ci.
+      - name: Install dependencies and start MinIO
         run: |
+          set -euo pipefail
           docker run -d --name minio -p 127.0.0.1:9000:9000 \
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data
-          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:9000/minio/health/live && exit 0; sleep 1; done
-          docker logs minio; exit 1
-
-      - run: npm ci
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
+          minio_pid=$!
+          npm ci
+          wait "$minio_pid"
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
+          docker logs minio
+          exit 1
 
       # The script tests remain the second half of the old root `npm test`.
       - name: Run script tests
