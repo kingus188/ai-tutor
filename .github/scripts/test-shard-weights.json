@@ -4,7 +4,7 @@
   "test/allowed-clients.test.ts": 56,
   "test/api.test.ts": 289,
   "test/conversations.test.ts": 23074,
-  "test/durable-restart.test.ts": 28270,
+  "test/durable-restart.test.ts": 15000,
   "test/durable-storage.test.ts": 3839,
   "test/image-analysis.test.ts": 1842,
   "test/image-store.test.ts": 5698,
