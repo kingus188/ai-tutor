@@ -59,7 +59,7 @@ export interface AppDeps {
 // Loopback or a source-restricted BFF listener; callers own authentication.
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
-  app.use(logger());
+  if (process.env.NODE_ENV !== "test") app.use(logger());
   if (deps.allowedClients)
     app.use("*", allowedClientsOnly(deps.allowedClients));
   app.use("*", async (c, next) => {

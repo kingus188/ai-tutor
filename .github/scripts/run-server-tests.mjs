@@ -91,7 +91,7 @@ console.log(
 let stdout = "";
 const child = spawn(process.execPath, [tsxCli, `--test-concurrency=${testConcurrency}`, "--test", ...files], {
   cwd: serverDir,
-  env: process.env,
+  env: { ...process.env, NODE_ENV: "test" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 child.stdout.setEncoding("utf8");
