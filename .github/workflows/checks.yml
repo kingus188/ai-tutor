@@ -51,22 +51,40 @@ jobs:
         run: echo "needs-s3=$(node .github/scripts/run-server-tests.mjs --shard ${{ matrix.shard }} --total ${{ env.TEST_SHARD_TOTAL }} --needs-s3)" >> "$GITHUB_OUTPUT"
 
       # Image bytes go to S3-compatible storage; MinIO stands in for it, and only
-      # shards that run S3-backed tests start it. Starting the container in the
-      # background overlaps the image pull with npm ci.
+      # shards that run S3-backed tests start it. Cache the image tar so repeated
+      # runs load it instead of pulling it, overlapping the load with npm ci.
+      - name: Restore cached MinIO image
+        id: minio_cache
+        if: steps.s3.outputs.needs-s3 == 'true'
+        uses: actions/cache@v6
+        with:
+          path: /tmp/minio-image.tar
+          key: minio-image-RELEASE.2026-08-04T00-00-00Z-v1
+
       - name: Install dependencies and start MinIO if needed
         env:
           NEEDS_S3: ${{ steps.s3.outputs.needs-s3 }}
+          MINIO_CACHE_HIT: ${{ steps.minio_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           if [ "$NEEDS_S3" = "true" ]; then
-            docker run -d --name minio -p 127.0.0.1:9000:9000 \
-              -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-              pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
-            minio_pid=$!
+            if [ "$MINIO_CACHE_HIT" = "true" ] && [ -f /tmp/minio-image.tar ]; then
+              docker load -i /tmp/minio-image.tar >/dev/null &
+              image_pid=$!
+            else
+              docker pull pgsty/minio:RELEASE.2026-08-04T00-00-00Z >/dev/null &
+              image_pid=$!
+            fi
           fi
           npm ci --no-audit --no-fund --prefer-offline
           if [ "$NEEDS_S3" = "true" ]; then
-            wait "$minio_pid"
+            wait "$image_pid"
+            docker run -d --name minio -p 127.0.0.1:9000:9000 \
+              -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+              pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null
+            if [ "$MINIO_CACHE_HIT" != "true" ] || [ ! -f /tmp/minio-image.tar ]; then
+              docker save -o /tmp/minio-image.tar pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+            fi
             for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
             docker logs minio
             exit 1
@@ -108,21 +126,46 @@ jobs:
           node-version: 24.24.0
           cache: npm
 
-      # Image bytes go to S3-compatible storage; MinIO stands in for it. Start
-      # PostgreSQL and MinIO in the background to overlap image pulls with npm ci.
+      # Cache the service images and overlap image load/pull with npm ci.
+      - name: Restore cached service images
+        id: image_cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            /tmp/postgres-image.tar
+            /tmp/minio-image.tar
+          key: service-images-v1-postgres-18-alpine-minio-RELEASE.2026-08-04T00-00-00Z
+
       - name: Install dependencies and start PostgreSQL and MinIO
+        env:
+          IMAGE_CACHE_HIT: ${{ steps.image_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
-            -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null &
-          postgres_pid=$!
-          docker run -d --name minio -p 127.0.0.1:9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
-          minio_pid=$!
+          cache_ok=false
+          if [ "$IMAGE_CACHE_HIT" = "true" ] && [ -f /tmp/postgres-image.tar ] && [ -f /tmp/minio-image.tar ]; then
+            cache_ok=true
+            docker load -i /tmp/postgres-image.tar >/dev/null &
+            postgres_pid=$!
+            docker load -i /tmp/minio-image.tar >/dev/null &
+            minio_pid=$!
+          else
+            docker pull postgres:18-alpine >/dev/null &
+            postgres_pid=$!
+            docker pull pgsty/minio:RELEASE.2026-08-04T00-00-00Z >/dev/null &
+            minio_pid=$!
+          fi
           npm ci --no-audit --no-fund --prefer-offline
           wait "$postgres_pid"
           wait "$minio_pid"
+          docker run -d --name postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_PASSWORD=postgres postgres:18-alpine >/dev/null
+          docker run -d --name minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null
+          if [ "$cache_ok" != true ]; then
+            docker save -o /tmp/postgres-image.tar postgres:18-alpine
+            docker save -o /tmp/minio-image.tar pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+          fi
           # The image briefly serves only a Unix-socket init server; require TCP
           # readiness so the final server is accepting connections.
           postgres_ready=false
