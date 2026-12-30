@@ -23,6 +23,7 @@
   "test/question-organizer.test.ts": 6564,
   "test/question-tools.test.ts": 42,
   "test/repractice.test.ts": 239,
+  "test/request-effort.test.ts": 11800,
   "test/sqlite-import.test.ts": 18059,
   "test/stateless-title.test.ts": 66,
   "test/task-model-routes.test.ts": 4173,
