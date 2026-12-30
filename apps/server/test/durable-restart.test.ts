@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { ConversationDetail } from "@ai-tutor/shared";
 
 interface Result {
@@ -18,7 +18,15 @@ interface Result {
   interruptedInputs: number;
 }
 
-for (const shared of [false, true]) test(`a new process restores ${shared ? 'shared' : 'inline'} originals and resumes one admitted input after SIGKILL`, { timeout: 30_000 }, async (t) => {
+test("durable restart recovery", { concurrency: true }, async (t) => {
+  await Promise.all([false, true].map((shared) => t.test(
+    `a new process restores ${shared ? "shared" : "inline"} originals and resumes one admitted input after SIGKILL`,
+    { timeout: 30_000 },
+    (t) => runCase(shared, t),
+  )));
+});
+
+async function runCase(shared: boolean, t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "agent-durable-restart-"));
   const children = new Set<ReturnType<typeof fork>>();
   t.after(async () => {
@@ -65,4 +73,4 @@ for (const shared of [false, true]) test(`a new process restores ${shared ? 'sha
   assert.equal(resumed.inputs, 3);
   assert.equal(resumed.pending, 0);
   assert.equal(resumed.interruptedInputs, 1);
-});
+}
