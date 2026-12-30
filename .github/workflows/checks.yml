@@ -133,13 +133,26 @@ jobs:
           docker logs minio
           exit 1
 
-      # The script tests remain the second half of the old root `npm test`.
-      - name: Run script tests
-        run: node --import tsx --test scripts/*.test.mjs scripts/*.test.mts
+      # Independent static checks and the build run concurrently; all must pass
+      # before the built API is verified against PostgreSQL and MinIO.
+      - name: Run script tests, typecheck, format and build
+        run: |
+          set -euo pipefail
+          pids=()
+          node --import tsx --test scripts/*.test.mjs scripts/*.test.mts &
+          pids+=($!)
+          npm run typecheck &
+          pids+=($!)
+          npm run format:check &
+          pids+=($!)
+          npm run build &
+          pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
-      - run: npm run typecheck
-      - run: npm run format:check
-      - run: npm run build
       - run: npm run verify:public-api
         env:
           VERIFY_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
