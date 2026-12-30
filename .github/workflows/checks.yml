@@ -29,9 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Server tests run PGlite WASM; Node 24 can abort in V8
+      # (Check failed: jit_page.has_value()) under parallel test files, so keep
+      # the test shards on Node 22. Verify runs no PGlite and uses the runner's
+      # preinstalled Node 24 to avoid a per-job download.
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.24.0
+          node-version: 22.19.0
           cache: npm
 
       - name: Check whether this shard needs MinIO
