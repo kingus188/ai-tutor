@@ -115,8 +115,20 @@ jobs:
           npm ci
           wait "$postgres_pid"
           wait "$minio_pid"
-          for i in $(seq 1 60); do docker exec postgres pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
-          docker exec postgres pg_isready -U postgres
+          # The image briefly serves only a Unix-socket init server; require TCP
+          # readiness so the final server is accepting connections.
+          postgres_ready=false
+          for i in $(seq 1 60); do
+            if docker exec postgres pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then
+              postgres_ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$postgres_ready" != true ]; then
+            docker logs postgres
+            exit 1
+          fi
           for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
           docker logs minio
           exit 1
