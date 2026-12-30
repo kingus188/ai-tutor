@@ -29,6 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Cache the Node 22 runtime so setup-node does not download it in every
+      # shard; the first miss populates the cache from the post-job save.
+      - name: Cache Node 22.19.0 runtime
+        uses: actions/cache@v6
+        with:
+          path: /opt/hostedtoolcache/node/22.19.0
+          key: node-22.19.0-linux-x64
+
       # Server tests run PGlite WASM; Node 24 can abort in V8
       # (Check failed: jit_page.has_value()) under parallel test files, so keep
       # the test shards on Node 22. Verify runs no PGlite and uses the runner's
