@@ -2,6 +2,7 @@
 // test/*.test.ts so new test files are picked up without editing a list.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { filesForShard, listServerTestFiles, shardNeedsS3 } from "./test-shards.mjs";
@@ -80,10 +81,15 @@ if (!tsxCli) {
   process.exit(1);
 }
 
-console.log(`SHARD ${shard}/${total} (${files.length}/${allFiles.length} files): ${files.join(" ")}`);
+// Node leaves one CPU idle by default; use every available core, bounded by
+// the number of test files in this shard.
+const testConcurrency = Math.min(files.length, Math.max(1, availableParallelism()));
+console.log(
+  `SHARD ${shard}/${total} (${files.length}/${allFiles.length} files, concurrency ${testConcurrency}): ${files.join(" ")}`,
+);
 
 let stdout = "";
-const child = spawn(process.execPath, [tsxCli, "--test", ...files], {
+const child = spawn(process.execPath, [tsxCli, `--test-concurrency=${testConcurrency}`, "--test", ...files], {
   cwd: serverDir,
   env: process.env,
   stdio: ["ignore", "pipe", "pipe"],
