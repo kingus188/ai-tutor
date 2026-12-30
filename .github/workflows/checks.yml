@@ -64,7 +64,7 @@ jobs:
               pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
             minio_pid=$!
           fi
-          npm ci
+          npm ci --no-audit --no-fund --prefer-offline
           if [ "$NEEDS_S3" = "true" ]; then
             wait "$minio_pid"
             for i in $(seq 1 60); do curl -fs http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1 && exit 0; sleep 1; done
@@ -120,7 +120,7 @@ jobs:
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
             pgsty/minio:RELEASE.2026-08-04T00-00-00Z server /data >/dev/null &
           minio_pid=$!
-          npm ci
+          npm ci --no-audit --no-fund --prefer-offline
           wait "$postgres_pid"
           wait "$minio_pid"
           # The image briefly serves only a Unix-socket init server; require TCP
