@@ -1,5 +1,5 @@
-// Run one shard of apps/server tests. The shard file list is derived from
-// test/*.test.ts so new test files are picked up without editing a list.
+// Run one shard of apps/server tests. The shard file list is discovered from
+// test/**/*.test.ts so new test files are picked up without editing a list.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";

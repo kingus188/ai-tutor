@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -93,5 +94,62 @@ test("--needs-s3 reports the same shard selection as the shard files", () => {
       { encoding: "utf8" },
     ).trim();
     assert.equal(output, shardNeedsS3(filesForShard(allFiles, shard, 4)) ? "true" : "false");
+  }
+});
+
+test("discovers server test files recursively and deterministically", () => {
+  const tempServerDir = mkdtempSync(join(tmpdir(), "ai-tutor-discovery-"));
+  try {
+    mkdirSync(join(tempServerDir, "test", "nested", "deeper"), { recursive: true });
+    mkdirSync(join(tempServerDir, "test", "support"), { recursive: true });
+    writeFileSync(join(tempServerDir, "test", "zeta.test.ts"), "");
+    writeFileSync(join(tempServerDir, "test", "nested", "beta.test.ts"), "");
+    writeFileSync(join(tempServerDir, "test", "nested", "deeper", "alpha.test.ts"), "");
+    writeFileSync(join(tempServerDir, "test", "support", "database.ts"), "");
+    writeFileSync(join(tempServerDir, "test", "test-app.ts"), "");
+    const files = listServerTestFiles(tempServerDir);
+    assert.deepEqual(files, [
+      "test/nested/beta.test.ts",
+      "test/nested/deeper/alpha.test.ts",
+      "test/zeta.test.ts",
+    ]);
+    const seen = new Map();
+    for (let shard = 1; shard <= 4; shard += 1) {
+      for (const file of filesForShard(files, shard, 4)) {
+        assert.ok(!seen.has(file), `${file} appears in shards ${seen.get(file)} and ${shard}`);
+        seen.set(file, shard);
+      }
+    }
+    assert.deepEqual([...seen.keys()].sort(), files);
+  } finally {
+    rmSync(tempServerDir, { recursive: true, force: true });
+  }
+});
+
+test("rejects unsupported test-like server test names instead of silently skipping them", () => {
+  for (const name of ["future.test.mts", "future.test.mjs", "future.spec.ts"]) {
+    const tempServerDir = mkdtempSync(join(tmpdir(), "ai-tutor-discovery-"));
+    try {
+      mkdirSync(join(tempServerDir, "test", "nested"), { recursive: true });
+      writeFileSync(join(tempServerDir, "test", "valid.test.ts"), "");
+      writeFileSync(join(tempServerDir, "test", "nested", name), "");
+      const escaped = name.replace(/\./g, "\\.");
+      assert.throws(() => listServerTestFiles(tempServerDir), {
+        message: new RegExp(`Unsupported server test file "test/nested/${escaped}"`),
+      });
+    } finally {
+      rmSync(tempServerDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("rejects an empty server test directory", () => {
+  const tempServerDir = mkdtempSync(join(tmpdir(), "ai-tutor-discovery-"));
+  try {
+    mkdirSync(join(tempServerDir, "test"), { recursive: true });
+    writeFileSync(join(tempServerDir, "test", "support.ts"), "");
+    assert.throws(() => listServerTestFiles(tempServerDir), /No \*\.test\.ts files discovered/);
+  } finally {
+    rmSync(tempServerDir, { recursive: true, force: true });
   }
 });

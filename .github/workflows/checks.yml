@@ -250,3 +250,25 @@ jobs:
           node .github/scripts/verify-test-shards.mjs
           --reports test-shard-reports
           --total ${{ env.TEST_SHARD_TOTAL }}
+
+  # Stable required check for branch protection: every upstream job must succeed.
+  # always() keeps this job running when an upstream job fails or is skipped.
+  gate:
+    name: CI gate
+    needs: [test, verify, test-summary]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all upstream jobs to succeed
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          SUMMARY_RESULT: ${{ needs.test-summary.result }}
+        run: |
+          set -eu
+          if [ "$TEST_RESULT" != "success" ] || [ "$VERIFY_RESULT" != "success" ] || [ "$SUMMARY_RESULT" != "success" ]; then
+            echo "Required checks failed: test=$TEST_RESULT verify=$VERIFY_RESULT test-summary=$SUMMARY_RESULT" >&2
+            exit 1
+          fi
+          echo "All required checks passed: test, verify, test-summary"

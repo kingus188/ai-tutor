@@ -7,6 +7,7 @@ import { filesForShard, listServerTestFiles } from "./test-shards.mjs";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const serverDir = join(root, "apps", "server");
+const COUNT_FIELDS = ["tests", "pass", "fail", "skipped", "cancelled"];
 
 function parseArgs(argv) {
   let reports;
@@ -39,6 +40,7 @@ const reportsDir = resolve(root, args.reports);
 const problems = [];
 const covered = new Map();
 const results = [];
+const countOrZero = (value) => (Number.isInteger(value) ? value : 0);
 
 for (let shard = 1; shard <= args.total; shard += 1) {
   const reportPath = join(reportsDir, `test-shard-${shard}.json`);
@@ -53,6 +55,10 @@ for (let shard = 1; shard <= args.total; shard += 1) {
     problems.push(`shard ${shard}: unreadable report: ${error.message}`);
     continue;
   }
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    problems.push(`shard ${shard}: report must be a JSON object`);
+    continue;
+  }
   if (report.shard !== shard || report.total !== args.total) {
     problems.push(`shard ${shard}: report is for ${report.shard}/${report.total}`);
   }
@@ -60,14 +66,27 @@ for (let shard = 1; shard <= args.total; shard += 1) {
     problems.push(`shard ${shard}: exitCode=${report.exitCode} signal=${report.signal}`);
   }
   if (report.hasSummary !== true) problems.push(`shard ${shard}: test runner summary missing`);
+  if (!COUNT_FIELDS.every((field) => Number.isInteger(report[field]) && report[field] >= 0)) {
+    problems.push(
+      `shard ${shard}: invalid counts tests=${report.tests} pass=${report.pass} fail=${report.fail} skipped=${report.skipped} cancelled=${report.cancelled}`,
+    );
+  }
   if (!(report.tests > 0)) problems.push(`shard ${shard}: no tests executed`);
   if (report.fail !== 0 || report.cancelled !== 0) {
     problems.push(`shard ${shard}: fail=${report.fail} cancelled=${report.cancelled}`);
   }
   if (report.skipped !== 0) problems.push(`shard ${shard}: skipped=${report.skipped} (no test may be skipped)`);
   if (report.tests !== report.pass) problems.push(`shard ${shard}: tests=${report.tests} but pass=${report.pass}`);
+  if (report.discoveredFiles !== allFiles.length) {
+    problems.push(
+      `shard ${shard}: discoveredFiles=${report.discoveredFiles} but ${allFiles.length} test files were discovered`,
+    );
+  }
   const expected = filesForShard(allFiles, shard, args.total);
-  const actual = Array.isArray(report.files) ? report.files : [];
+  const hasStringFiles =
+    Array.isArray(report.files) && report.files.every((file) => typeof file === "string");
+  if (!hasStringFiles) problems.push(`shard ${shard}: files must be an array of strings`);
+  const actual = hasStringFiles ? report.files : [];
   if (JSON.stringify(expected) !== JSON.stringify(actual)) {
     problems.push(
       `shard ${shard}: files do not match the expected partition (expected ${expected.length}, got ${actual.length})`,
@@ -89,16 +108,17 @@ for (const file of covered.keys()) {
 
 const totals = results.reduce(
   (sum, report) => ({
-    tests: sum.tests + report.tests,
-    pass: sum.pass + report.pass,
-    skipped: sum.skipped + report.skipped,
+    tests: sum.tests + countOrZero(report.tests),
+    pass: sum.pass + countOrZero(report.pass),
+    skipped: sum.skipped + countOrZero(report.skipped),
   }),
   { tests: 0, pass: 0, skipped: 0 },
 );
 
 for (const report of results) {
+  const fileCount = Array.isArray(report.files) ? report.files.length : 0;
   console.log(
-    `shard ${report.shard}/${report.total}: ${report.files.length} files, ${report.tests} tests, ${report.pass} passed, ${report.skipped} skipped`,
+    `shard ${report.shard}/${report.total}: ${fileCount} files, ${countOrZero(report.tests)} tests, ${countOrZero(report.pass)} passed, ${countOrZero(report.skipped)} skipped`,
   );
 }
 console.log(
@@ -108,7 +128,7 @@ console.log(
 if (process.env.GITHUB_STEP_SUMMARY) {
   const rows = results.map(
     (report) =>
-      `| ${report.shard}/${report.total} | ${report.files.length} | ${report.tests} | ${report.pass} | ${report.skipped} |`,
+      `| ${report.shard}/${report.total} | ${Array.isArray(report.files) ? report.files.length : 0} | ${countOrZero(report.tests)} | ${countOrZero(report.pass)} | ${countOrZero(report.skipped)} |`,
   );
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
